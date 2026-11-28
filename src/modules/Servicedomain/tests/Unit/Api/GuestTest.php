@@ -43,10 +43,13 @@ test('gets tlds', function (): void {
 test('gets pricing', function (): void {
     $guestApi = apiEndpoint(new Guest());
     $api = apiEndpoint(new Guest());
+    $tld = new Model_Tld();
+    $tld->loadBean(new Tests\Helpers\DummyBean());
+    $tld->active = true;
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock->shouldReceive('tldFindOneByTld')
         ->atLeast()->once()
-        ->andReturn(new Model_Tld());
+        ->andReturn($tld);
     $serviceMock->shouldReceive('tldToApiArray')
         ->atLeast()->once()
         ->andReturn([]);
@@ -86,6 +89,30 @@ test('throws exception when getting pricing for tld not found', function (): voi
 
     expect(fn () => $guestApi->pricing($data))
         ->toThrow(FOSSBilling\InformationException::class);
+});
+
+test('throws exception when getting pricing for inactive tld', function (): void {
+    $guestApi = apiEndpoint(new Guest());
+    $tld = new Model_Tld();
+    $tld->loadBean(new Tests\Helpers\DummyBean());
+    $tld->active = false;
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('tldFindOneByTld')
+        ->once()
+        ->andReturn($tld);
+    $serviceMock->shouldReceive('tldToApiArray')
+        ->never();
+
+    $di = container();
+    $guestApi->setDi($di);
+    $guestApi->setService($serviceMock);
+
+    $data = [
+        'tld' => '.com',
+    ];
+
+    expect(fn () => $guestApi->pricing($data))
+        ->toThrow(FOSSBilling\InformationException::class, 'TLD is not active.');
 });
 
 test('checks domain availability', function (): void {
@@ -339,6 +366,7 @@ test('throws exception when checking domain cannot be transferred', function ():
 test('omits timestamps from the guest TLD pricing response', function (): void {
     $tld = new Model_Tld();
     $tld->loadBean(new Tests\Helpers\DummyBean());
+    $tld->active = true;
     $tld->tld = '.com';
     $tld->created_at = '2026-07-19 10:00:00';
     $tld->updated_at = '2026-07-19 10:01:00';
