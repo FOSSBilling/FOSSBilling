@@ -104,7 +104,10 @@ class ServiceCancelRequest implements InjectionAwareInterface
      */
     public function pendingList(): array
     {
-        return $this->cancelRequestRepository->getPendingList();
+        return array_map(
+            static fn (array $row): array => DateTimeFormat::formatFields($row, 'created_at', 'expires_at'),
+            $this->cancelRequestRepository->getPendingList(),
+        );
     }
 
     /**
