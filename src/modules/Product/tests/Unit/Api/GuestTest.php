@@ -116,7 +116,7 @@ test('gets category list', function (): void {
 test('gets category pairs', function (): void {
     $api = apiEndpoint(new Guest());
     $serviceMock = Mockery::mock(Service::class);
-    $serviceMock->shouldReceive('getProductCategoryPairs')->atLeast()->once()->andReturn([]);
+    $serviceMock->shouldReceive('getEnabledVisibleProductCategoryPairs')->atLeast()->once()->andReturn([]);
 
     $api->setService($serviceMock);
     $result = $api->category_get_pairs([]);

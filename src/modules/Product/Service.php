@@ -671,6 +671,17 @@ class Service implements InjectionAwareInterface
         return $this->getProductCategoryRepository()->getPairs();
     }
 
+    /**
+     * Category pairs for the public catalog: only categories that contain at
+     * least one enabled, visible, non-addon product.
+     *
+     * @return array<int, string|null>
+     */
+    public function getEnabledVisibleProductCategoryPairs(): array
+    {
+        return $this->getProductCategoryRepository()->getEnabledVisiblePairs();
+    }
+
     public function updateCategory(ProductCategory $productCategory, $title = null, $description = null, $icon_url = null, $priority = null): bool
     {
         $this->validateIconUrl($icon_url);
