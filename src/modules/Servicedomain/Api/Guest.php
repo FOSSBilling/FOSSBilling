@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Servicedomain\Api;
 
 use Box\Mod\Servicedomain\Entity\Tld;
+use FOSSBilling\Core\Utils\Normalizer;
 use FOSSBilling\Core\Validation\Api\RequiredParams;
 
 /**
@@ -22,8 +23,8 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
     /**
      * Get configured TLDs which can be ordered. Shows only enabled TLDs.
      *
-     * @optional bool $allow_register - shows only these TLDs which can be registered
-     * @optional bool $allow_transfer - shows only these TLDs which can be transferred
+     * @optional bool $allow_register - filter by registration flag: truthy shows only registrable TLDs, falsy shows only non-registrable ones. Omit to disable filtering
+     * @optional bool $allow_transfer - filter by transfer flag: truthy shows only transferable TLDs, falsy shows only non-transferable ones. Omit to disable filtering
      *
      * @return array - list of TLDs
      */
@@ -35,11 +36,11 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
         $criteria = ['active' => true];
 
         if ($allow_register !== null) {
-            $criteria['allowRegister'] = (bool) $allow_register;
+            $criteria['allowRegister'] = Normalizer::normalizeBoolean($allow_register);
         }
 
         if ($allow_transfer !== null) {
-            $criteria['allowTransfer'] = (bool) $allow_transfer;
+            $criteria['allowTransfer'] = Normalizer::normalizeBoolean($allow_transfer);
         }
 
         $tlds = $this->getDi()['em']->getRepository(Tld::class)->findBy($criteria, ['id' => 'ASC']);
