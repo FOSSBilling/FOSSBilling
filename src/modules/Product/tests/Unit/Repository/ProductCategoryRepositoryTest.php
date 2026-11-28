@@ -18,7 +18,7 @@ use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMSetup;
 use Doctrine\ORM\Tools\SchemaTool;
 
-function productCategoryRepositoryCreateRepository(): ProductCategoryRepository
+function productCategoryRepositoryCreateEntityManager(): EntityManager
 {
     $config = ORMSetup::createAttributeMetadataConfig(
         paths: [dirname(__DIR__, 3) . '/Entity'],
@@ -28,7 +28,13 @@ function productCategoryRepositoryCreateRepository(): ProductCategoryRepository
     $config->setProxyNamespace('FOSSBillingTestProxies');
 
     $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $entityManager = new EntityManager($connection, $config);
+
+    return new EntityManager($connection, $config);
+}
+
+function productCategoryRepositoryCreateRepository(?EntityManager $entityManager = null): ProductCategoryRepository
+{
+    $entityManager ??= productCategoryRepositoryCreateEntityManager();
 
     return new ProductCategoryRepository($entityManager, $entityManager->getClassMetadata(ProductCategory::class));
 }
@@ -62,8 +68,7 @@ test('enabled visible category query avoids a joined product paginator root', fu
 });
 
 test('enabled visible category pairs exclude categories without a visible product', function (): void {
-    $repository = productCategoryRepositoryCreateRepository();
-    $entityManager = $repository->getEntityManager();
+    $entityManager = productCategoryRepositoryCreateEntityManager();
     (new SchemaTool($entityManager))->createSchema([
         $entityManager->getClassMetadata(ProductCategory::class),
         $entityManager->getClassMetadata(Product::class),
@@ -86,6 +91,7 @@ test('enabled visible category pairs exclude categories without a visible produc
     $entityManager->flush();
 
     $visibleId = (int) $visible->getId();
+    $repository = productCategoryRepositoryCreateRepository($entityManager);
     expect($repository->getEnabledVisiblePairs())->toBe([$visibleId => 'Visible']);
     expect($repository->getPairs())->toHaveCount(5);
 });
