@@ -103,7 +103,7 @@ class Guest extends \FOSSBilling\Api\AbstractApi
         }
 
         if (!$this->getService()->isDomainAvailable($tld, $sld)) {
-            throw new \FOSSBilling\InformationException('Domain is not available.');
+            throw new \FOSSBilling\InformationException('Domain is not available.', null, 708);
         }
 
         return true;
@@ -131,7 +131,7 @@ class Guest extends \FOSSBilling\Api\AbstractApi
             throw new \FOSSBilling\InformationException('TLD is not active.');
         }
         if (!$this->getService()->canBeTransferred($tld, $data['sld'])) {
-            throw new \FOSSBilling\InformationException('Domain cannot be transferred.');
+            throw new \FOSSBilling\InformationException('Domain cannot be transferred.', null, 711);
         }
 
         return true;

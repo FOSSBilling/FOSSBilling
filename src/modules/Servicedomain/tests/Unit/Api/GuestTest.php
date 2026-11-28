@@ -12,6 +12,8 @@ declare(strict_types=1);
 
 use Box\Mod\Servicedomain\Api\Guest;
 use Box\Mod\Servicedomain\Service;
+use FOSSBilling\Http\ApiResponseFactory;
+use Symfony\Component\HttpFoundation\Response;
 
 use function Tests\Helpers\container;
 
@@ -182,7 +184,7 @@ test('throws exception when checking sld not valid', function (): void {
     ];
 
     expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0);
 });
 
 test('throws exception when checking tld not found', function (): void {
@@ -212,10 +214,10 @@ test('throws exception when checking tld not found', function (): void {
     ];
 
     expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0);
 });
 
-test('throws exception when checking domain not available', function (): void {
+test('reports a taken domain with its own error code', function (): void {
     $guestApi = apiEndpoint(new Guest());
     $api = apiEndpoint(new Guest());
     $tld = new Model_Tld();
@@ -245,8 +247,20 @@ test('throws exception when checking domain not available', function (): void {
         'sld' => 'example',
     ];
 
-    expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(FOSSBilling\Exception::class);
+    try {
+        $guestApi->check($data);
+        $this->fail('Expected exception was not thrown');
+    } catch (FOSSBilling\InformationException $exception) {
+        expect($exception->getMessage())->toBe('Domain is not available.')
+            ->and($exception->getCode())->toBe(708);
+
+        $response = (new ApiResponseFactory())->create(null, $exception);
+        expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+            ->and(json_decode((string) $response->getContent(), true))->toBe([
+                'result' => null,
+                'error' => ['message' => 'Domain is not available.', 'code' => 708],
+            ]);
+    }
 });
 
 test('throws exception when checking an inactive tld', function (): void {
@@ -273,7 +287,7 @@ test('throws exception when checking an inactive tld', function (): void {
     $guestApi->setService($serviceMock);
 
     expect(fn (): bool => $guestApi->check(['tld' => '.com', 'sld' => 'example']))
-        ->toThrow(FOSSBilling\InformationException::class, 'TLD is not active');
+        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0 && $e->getMessage() === 'TLD is not active');
 });
 
 test('checks if domain can be transferred', function (): void {
@@ -330,10 +344,10 @@ test('throws exception when checking transfer for tld not found', function (): v
     ];
 
     expect(fn (): bool => $guestApi->can_be_transferred($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0);
 });
 
-test('throws exception when checking domain cannot be transferred', function (): void {
+test('reports a refused transfer with its own error code', function (): void {
     $guestApi = apiEndpoint(new Guest());
     $api = apiEndpoint(new Guest());
     $tld = new Model_Tld();
@@ -359,8 +373,20 @@ test('throws exception when checking domain cannot be transferred', function ():
         'sld' => 'example',
     ];
 
-    expect(fn (): bool => $guestApi->can_be_transferred($data))
-        ->toThrow(FOSSBilling\Exception::class);
+    try {
+        $guestApi->can_be_transferred($data);
+        $this->fail('Expected exception was not thrown');
+    } catch (FOSSBilling\InformationException $exception) {
+        expect($exception->getMessage())->toBe('Domain cannot be transferred.')
+            ->and($exception->getCode())->toBe(711);
+
+        $response = (new ApiResponseFactory())->create(null, $exception);
+        expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+            ->and(json_decode((string) $response->getContent(), true))->toBe([
+                'result' => null,
+                'error' => ['message' => 'Domain cannot be transferred.', 'code' => 711],
+            ]);
+    }
 });
 
 test('omits timestamps from the guest TLD pricing response', function (): void {

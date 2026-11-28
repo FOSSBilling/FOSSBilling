@@ -118,7 +118,23 @@ test('API response factory maps standard HTTP status codes and custom applicatio
     [701, Response::HTTP_BAD_REQUEST],
     [740, Response::HTTP_NOT_FOUND],
     [879, Response::HTTP_BAD_REQUEST],
+    // Negative domain availability answers must not change the HTTP status.
+    [708, Response::HTTP_OK],
+    [711, Response::HTTP_OK],
 ]);
+
+test('API response factory reports exceptions without a code as 9999 with HTTP 200', function (): void {
+    $response = (new ApiResponseFactory())->create(null, new FOSSBilling\Exception('Domain availability could not be determined. TLD is not configured.'));
+
+    expect($response->getStatusCode())->toBe(Response::HTTP_OK)
+        ->and(json_decode((string) $response->getContent(), true))->toBe([
+            'result' => null,
+            'error' => [
+                'message' => 'Domain availability could not be determined. TLD is not configured.',
+                'code' => 9999,
+            ],
+        ]);
+});
 
 test('API response factory preserves the application code for colliding codes', function (): void {
     $response = (new ApiResponseFactory())->create(null, new FOSSBilling\Exception('Domain product exists', null, 413));
