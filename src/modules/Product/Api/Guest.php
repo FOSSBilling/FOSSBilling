@@ -97,6 +97,6 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
      */
     public function category_get_pairs($data)
     {
-        return $this->getService()->getProductCategoryPairs($data);
+        return $this->getService()->getEnabledVisibleProductCategoryPairs();
     }
 }

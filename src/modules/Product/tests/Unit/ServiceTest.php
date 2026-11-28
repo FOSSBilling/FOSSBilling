@@ -1277,6 +1277,23 @@ test('get product category pairs', function (): void {
     expect($result)->toEqual($expectArray);
 });
 
+test('get enabled visible product category pairs', function (): void {
+    $service = new Service();
+    $expectArray = [
+        '1' => 'title4test',
+    ];
+
+    $categoryRepo = Mockery::mock(ProductCategoryRepository::class);
+    $categoryRepo->shouldReceive('getEnabledVisiblePairs')->once()->andReturn($expectArray);
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories(null, null, null, null, $categoryRepo);
+
+    $service->setDi($di);
+    $result = $service->getEnabledVisibleProductCategoryPairs();
+    expect($result)->toEqual($expectArray);
+});
+
 test('update category', function (): void {
     $service = new Service();
     $model = productTestCreateProductCategoryEntity(1);
