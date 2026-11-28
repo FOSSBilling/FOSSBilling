@@ -22,6 +22,7 @@ use Box\Mod\Servicedomain\Repository\DomainRepository;
 use Box\Mod\Servicedomain\Repository\TldRegistrarRepository;
 use Box\Mod\Servicedomain\Repository\TldRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\SortOptions;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Filesystem;
@@ -714,9 +715,9 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             'period' => $model->getPeriod(),
             'privacy' => $model->getPrivacy(),
             'locked' => $model->isLocked(),
-            'registered_at' => $this->formatDateTime($model->getRegisteredAt()),
-            'expires_at' => $this->formatDateTime($model->getExpiresAt()),
-            'synced_at' => $this->formatDateTime($model->getSyncedAt()),
+            'registered_at' => DateTimeFormat::format($model->getRegisteredAt()),
+            'expires_at' => DateTimeFormat::format($model->getExpiresAt()),
+            'synced_at' => DateTimeFormat::format($model->getSyncedAt()),
             'contact' => [
                 'first_name' => $model->getContactFirstName(),
                 'last_name' => $model->getContactLastName(),
@@ -1567,11 +1568,6 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         }
 
         return new \DateTimeImmutable('@' . (int) $timestamp);
-    }
-
-    private function formatDateTime(?\DateTimeInterface $dateTime): ?string
-    {
-        return $dateTime?->format('Y-m-d H:i:s');
     }
 
     private function getExistingRegistrar(?TldRegistrar $registrar): TldRegistrar

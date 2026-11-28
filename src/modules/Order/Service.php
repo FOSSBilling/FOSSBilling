@@ -55,6 +55,7 @@ use Box\Mod\Staff\Entity\Admin;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
@@ -668,13 +669,13 @@ class Service implements InjectionAwareInterface
             'notes' => $model->getNotes(),
             'suspension_grace_days' => $model->getSuspensionGraceDays(),
             'referred_by' => $model->getReferredBy(),
-            'expires_at' => $model->getExpiresAt()?->format('Y-m-d H:i:s'),
-            'activated_at' => $model->getActivatedAt()?->format('Y-m-d H:i:s'),
-            'suspended_at' => $model->getSuspendedAt()?->format('Y-m-d H:i:s'),
-            'unsuspended_at' => $model->getUnsuspendedAt()?->format('Y-m-d H:i:s'),
-            'canceled_at' => $model->getCanceledAt()?->format('Y-m-d H:i:s'),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'expires_at' => DateTimeFormat::format($model->getExpiresAt()),
+            'activated_at' => DateTimeFormat::format($model->getActivatedAt()),
+            'suspended_at' => DateTimeFormat::format($model->getSuspendedAt()),
+            'unsuspended_at' => DateTimeFormat::format($model->getUnsuspendedAt()),
+            'canceled_at' => DateTimeFormat::format($model->getCanceledAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
 
         $data['config'] = $model->getConfig() ?? [];
@@ -778,7 +779,16 @@ class Service implements InjectionAwareInterface
         $result = [];
         foreach ($orders as $order) {
             $clientId = $order['client_id'];
-            $data = $order;
+            $data = DateTimeFormat::formatFields(
+                $order,
+                'activated_at',
+                'expires_at',
+                'suspended_at',
+                'unsuspended_at',
+                'canceled_at',
+                'created_at',
+                'updated_at',
+            );
             $data['config'] = json_decode($order['config'] ?? 'null', true, 512, JSON_THROW_ON_ERROR) ?? [];
             $data['total'] = $this->calculateTotal($order['price'], $order['quantity']);
             $data['title'] = $order['title'];

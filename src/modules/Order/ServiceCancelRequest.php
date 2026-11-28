@@ -15,6 +15,7 @@ use Box\Mod\Client\Entity\Client;
 use Box\Mod\Order\Entity\ClientOrderCancelRequest;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Repository\ClientOrderCancelRequestRepository;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
@@ -103,7 +104,10 @@ class ServiceCancelRequest implements InjectionAwareInterface
      */
     public function pendingList(): array
     {
-        return $this->cancelRequestRepository->getPendingList();
+        return array_map(
+            static fn (array $row): array => DateTimeFormat::formatFields($row, 'created_at', 'expires_at'),
+            $this->cancelRequestRepository->getPendingList(),
+        );
     }
 
     /**
@@ -118,8 +122,8 @@ class ServiceCancelRequest implements InjectionAwareInterface
             'type' => $request->getType(),
             'reason' => $request->getReason(),
             'status' => $request->getStatus(),
-            'created_at' => $request->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $request->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($request->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($request->getUpdatedAt()),
         ];
     }
 

@@ -20,6 +20,7 @@ use Box\Mod\Servicehosting\Entity\ServiceHostingServer;
 use Box\Mod\Servicehosting\Repository\ServiceHostingHpRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingServerRepository;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Exception\BaseException;
 use FOSSBilling\Core\Exception\InformationException;
@@ -769,8 +770,8 @@ class Service implements InjectionAwareInterface
             $result['config'] = $model->getConfig() ?? [];
             $result['port'] = \FOSSBilling\Core\Utils\Normalizer::normalizePort($model->getPort());
             $result['passwordLength'] = $model->getPasswordLength();
-            $result['created_at'] = $this->formatDateTime($model->getCreatedAt());
-            $result['updated_at'] = $this->formatDateTime($model->getUpdatedAt());
+            $result['created_at'] = DateTimeFormat::format($model->getCreatedAt());
+            $result['updated_at'] = DateTimeFormat::format($model->getUpdatedAt());
 
             $secretFields = $this->getServerManagerSecretFields((string) $model->getManager());
             foreach ($secretFields as $field) {
@@ -799,8 +800,8 @@ class Service implements InjectionAwareInterface
         if ($identity instanceof \Box\Mod\Staff\Entity\Admin) {
             $result['ip'] = $model->getIp();
             $result['username'] = $model->getUsername();
-            $result['created_at'] = $this->formatDateTime($model->getCreatedAt());
-            $result['updated_at'] = $this->formatDateTime($model->getUpdatedAt());
+            $result['created_at'] = DateTimeFormat::format($model->getCreatedAt());
+            $result['updated_at'] = DateTimeFormat::format($model->getUpdatedAt());
         }
 
         return $result;
@@ -878,8 +879,8 @@ class Service implements InjectionAwareInterface
         if ($identity instanceof \Box\Mod\Staff\Entity\Admin) {
             $result['ip'] = $account['ip'];
             $result['username'] = $account['username'];
-            $result['created_at'] = $account['created_at'];
-            $result['updated_at'] = $account['updated_at'];
+            $result['created_at'] = DateTimeFormat::format($account['created_at']);
+            $result['updated_at'] = DateTimeFormat::format($account['updated_at']);
         }
 
         return $result;
@@ -1491,8 +1492,8 @@ class Service implements InjectionAwareInterface
             'max_addon' => $model->getMaxAddon(),
             'config' => $model->getConfig(),
 
-            'created_at' => $this->formatDateTime($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTime($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
     }
 
@@ -1806,11 +1807,6 @@ class Service implements InjectionAwareInterface
         $array = array_filter($array, fn ($ip): bool => (bool) filter_var($ip, FILTER_VALIDATE_IP));
 
         return array_values($array);
-    }
-
-    private function formatDateTime(?\DateTimeInterface $dateTime): ?string
-    {
-        return $dateTime?->format('Y-m-d H:i:s');
     }
 
     private function getServerSecretField(ServiceHostingServer $model, string $field): ?string

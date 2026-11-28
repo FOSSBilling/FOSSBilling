@@ -340,3 +340,19 @@ test('throws exception when checking domain cannot be transferred', function ():
     expect(fn (): bool => $guestApi->can_be_transferred($data))
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
+
+test('omits timestamps from the guest TLD pricing response', function (): void {
+    $tld = new Tld();
+    $tld->setTld('.com');
+    $tld->setCreatedAt(new DateTimeImmutable('2026-07-19 10:00:00'));
+    $tld->setUpdatedAt(new DateTimeImmutable('2026-07-19 10:01:00'));
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn($tld);
+    $api = apiEndpoint(new Guest());
+    $api->setService($service);
+
+    expect($api->pricing(['tld' => '.com']))->toHaveKey('tld', '.com')
+        ->not->toHaveKey('created_at')
+        ->not->toHaveKey('updated_at');
+});

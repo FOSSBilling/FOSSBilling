@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Support;
 
 use Box\Mod\Client\Entity\Client;
+use FOSSBilling\Core\Api\DateTimeFormat;
 
 /**
  * A ticket limit per client.
@@ -58,7 +59,9 @@ final class TicketLimit
             ':days' => __pluralTrans(':count day', ':count days', $days, [':count' => $days]),
         ]);
 
-        return ['max' => $max, 'days' => $days, 'limit' => $limit, 'left' => max(0, $max - count($times)), 'date' => date('Y-m-d H:i:s', strtotime((string) $from) + $days * 86400)];
+        $availableAt = (new \DateTimeImmutable())->setTimestamp(strtotime((string) $from) + $days * 86400);
+
+        return ['max' => $max, 'days' => $days, 'limit' => $limit, 'left' => max(0, $max - count($times)), 'date' => DateTimeFormat::format($availableAt)];
     }
 
     /** Refuses the client's new ticket when none is left. */

@@ -57,6 +57,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Dompdf\Dompdf;
 use Dompdf\Options;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
@@ -261,10 +262,10 @@ class Service implements InjectionAwareInterface
             'subtotal' => $subtotal,
             'total' => $subtotal + $tax,
             'status' => $invoice->getStatus(),
-            'due_at' => $invoice->getDueAt()?->format('Y-m-d H:i:s'),
-            'paid_at' => $invoice->getPaidAt()?->format('Y-m-d H:i:s'),
-            'created_at' => $invoice->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $invoice->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'due_at' => DateTimeFormat::format($invoice->getDueAt()),
+            'paid_at' => DateTimeFormat::format($invoice->getPaidAt()),
+            'created_at' => DateTimeFormat::format($invoice->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($invoice->getUpdatedAt()),
             'buyer' => [
                 'first_name' => $invoice->getBuyerFirstName(),
                 'last_name' => $invoice->getBuyerLastName(),
@@ -340,12 +341,12 @@ class Service implements InjectionAwareInterface
             'replaced_by_invoice_id' => $invoice->getReplacedByInvoiceId(),
             'taxname' => $invoice->getTaxname(),
             'taxrate' => $invoice->getTaxrate(),
-            'due_at' => $invoice->getDueAt()?->format('Y-m-d H:i:s'),
-            'reminded_at' => $invoice->getRemindedAt()?->format('Y-m-d H:i:s'),
-            'paid_at' => $invoice->getPaidAt()?->format('Y-m-d H:i:s'),
-            'created_at' => $invoice->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $invoice->getUpdatedAt()?->format('Y-m-d H:i:s'),
-            'hash_expires_at' => $invoice->getHashExpiresAt()?->format('Y-m-d H:i:s'),
+            'due_at' => DateTimeFormat::format($invoice->getDueAt()),
+            'reminded_at' => DateTimeFormat::format($invoice->getRemindedAt()),
+            'paid_at' => DateTimeFormat::format($invoice->getPaidAt()),
+            'created_at' => DateTimeFormat::format($invoice->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($invoice->getUpdatedAt()),
+            'hash_expires_at' => DateTimeFormat::format($invoice->getHashExpiresAt()),
         ];
 
         $items = $this->getInvoiceItemRepository()->findByInvoiceId((int) $row['id']);
@@ -575,7 +576,7 @@ class Service implements InjectionAwareInterface
                 $orderData = [
                     'id' => $order->getId(),
                     'title' => $order->getTitle(),
-                    'expires_at' => $expiresAt?->format('Y-m-d H:i:s'),
+                    'expires_at' => DateTimeFormat::format($expiresAt),
                 ];
 
                 if ($product) {
@@ -914,7 +915,7 @@ class Service implements InjectionAwareInterface
             'admin_id' => $event->getAdminId(),
             'client_id' => $event->getClientId(),
             'snapshot' => $event->getSnapshot(),
-            'created_at' => $event->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($event->getCreatedAt()),
         ], $events);
     }
 
@@ -3147,7 +3148,7 @@ class Service implements InjectionAwareInterface
     {
         $row = GatewayRefundAttempt::pending($this->di['em']->getConnection(), (int) $invoice->getId());
 
-        return $row === null ? null : ['id' => $row['id'], 'created_at' => $row['created_at']];
+        return $row === null ? null : ['id' => $row['id'], 'created_at' => DateTimeFormat::format($row['created_at'])];
     }
 
     /** Staff confirmed in PayPal that no money was returned. */
