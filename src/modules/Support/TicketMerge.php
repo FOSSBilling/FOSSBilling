@@ -14,6 +14,7 @@ namespace Box\Mod\Support;
 use Box\Mod\Support\Entity\SupportTicket;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use FOSSBilling\Core\Api\DateTimeFormat;
 
 /**
  * Ticket merging (ticket list bulk action, the ticket page's Manage tab,
@@ -213,7 +214,7 @@ final class TicketMerge
             return [];
         }
 
-        return array_map(static fn (array $r): array => ['id' => (int) $r['ticket_id'], 'subject' => (string) $r['subject'], 'merged_at' => (string) $r['merged_at']], $rows);
+        return array_map(static fn (array $r): array => ['id' => (int) $r['ticket_id'], 'subject' => (string) $r['subject'], 'merged_at' => DateTimeFormat::format((string) $r['merged_at'])], $rows);
     }
 
     /**

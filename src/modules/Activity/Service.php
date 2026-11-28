@@ -23,6 +23,7 @@ use Box\Mod\Staff\Event\AfterAdminLoginEvent;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Types\Types;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Enums\ExtensionType;
 use FOSSBilling\Core\SortOptions;
@@ -309,7 +310,7 @@ class Service implements InjectionAwareInterface
         return [
             'id' => $model->getId(),
             'ip' => $model->getIp(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
             'client' => [
                 'id' => $client['id'],
                 'first_name' => $client['first_name'],

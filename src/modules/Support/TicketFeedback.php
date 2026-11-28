@@ -13,6 +13,7 @@ namespace Box\Mod\Support;
 
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Utils\Normalizer;
 
@@ -352,7 +353,7 @@ final class TicketFeedback
             }
         }
 
-        return ['created_at' => (string) $rows[0]['created_at'], 'staff' => $staff, 'comments' => $generic];
+        return ['created_at' => DateTimeFormat::format((string) $rows[0]['created_at']), 'staff' => $staff, 'comments' => $generic];
     }
 
     /**
@@ -422,7 +423,7 @@ final class TicketFeedback
                 'name' => trim((string) ($row['name'] ?? '')),
                 'rating' => $row['rating'] === null ? null : (int) $row['rating'],
                 'comments' => (string) $row['comments'],
-                'created_at' => (string) $row['created_at'],
+                'created_at' => DateTimeFormat::format((string) $row['created_at']),
             ];
         }
 
