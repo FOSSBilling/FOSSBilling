@@ -18,6 +18,7 @@ use Box\Mod\Invoice\Entity\PayGatewayCustomer;
 use Box\Mod\Invoice\Entity\Subscription;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Repository\PayGatewayCustomerRepository;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
@@ -171,7 +172,7 @@ class ServiceSavedCards implements InjectionAwareInterface
         return [
             'payment_method' => (string) $row->getDefaultPaymentMethod(),
             'card' => (string) $row->getDefaultCard(),
-            'auto_pay_at' => $row->getAutoPayAt()?->format('Y-m-d H:i:s') ?? '',
+            'auto_pay_at' => DateTimeFormat::format($row->getAutoPayAt()) ?? '',
         ];
     }
 

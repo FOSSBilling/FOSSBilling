@@ -32,7 +32,7 @@ afterEach(function (): void {
     Mockery::close();
 });
 
-test('batch enriches hosting accounts with orders and clients', function (): void {
+test('batch formats hosting timestamps and enriches accounts with orders and clients', function (string $createdAt, string $updatedAt): void {
     $service = new Service();
     $account = [
         'id' => 10,
@@ -44,8 +44,8 @@ test('batch enriches hosting accounts with orders and clients', function (): voi
         'reseller' => 0,
         'ip' => '192.0.2.10',
         'username' => 'example',
-        'created_at' => '2026-07-19 10:00:00',
-        'updated_at' => '2026-07-19 10:01:00',
+        'created_at' => $createdAt,
+        'updated_at' => $updatedAt,
     ];
 
     $connection = Mockery::mock(Connection::class);
@@ -80,11 +80,16 @@ test('batch enriches hosting accounts with orders and clients', function (): voi
             'id' => 10,
             'server_id' => 2,
             'plan_id' => 3,
+            'created_at' => '2026-07-19 10:00:00',
+            'updated_at' => '2026-07-19 10:01:00',
             'client' => ['id' => 7, 'email' => 'client@example.com'],
             'order' => ['id' => 50, 'service_id' => 10, 'title' => 'Example hosting'],
         ])
         ->and($result[0]['order'])->not->toHaveKey('client');
-});
+})->with([
+    'legacy SQL rows' => ['2026-07-19 10:00:00', '2026-07-19 10:01:00'],
+    'SQL rows with microseconds' => ['2026-07-19 10:00:00.123456', '2026-07-19 10:01:00.654321'],
+]);
 
 test('batch returns hosting accounts without orders', function (): void {
     $service = new Service();

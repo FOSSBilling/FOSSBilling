@@ -47,18 +47,17 @@ test('getDi returns dependency injection container', function (): void {
     expect($getDi)->toEqual($di);
 });
 
-test('getCronInfo returns cron information array', function (): void {
+test('getCronInfo formats the last execution timestamp', function (): void {
     $systemServiceMock = Mockery::mock(Box\Mod\System\Service::class);
     $systemServiceMock->shouldReceive('getParamValue')
-        ->atLeast()->once();
+        ->once()->with('last_cron_exec')->andReturn('2026-07-19 10:00:00.123456');
 
     $di = container();
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $systemServiceMock);
     $service = new Service();
     $service->setDi($di);
 
-    $result = $service->getCronInfo();
-    expect($result)->toBeArray();
+    expect($service->getCronInfo())->toHaveKey('last_cron_exec', '2026-07-19 10:00:00');
 });
 
 test('getLastExecutionTime returns string timestamp', function (): void {
