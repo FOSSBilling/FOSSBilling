@@ -67,6 +67,10 @@ class Guest extends \FOSSBilling\Api\AbstractApi
             throw new \FOSSBilling\InformationException('TLD not found');
         }
 
+        if (!$model->active) {
+            throw new \FOSSBilling\InformationException('TLD is not active.');
+        }
+
         return $this->getService()->tldToApiArray($model);
     }
 
