@@ -69,6 +69,16 @@ class ProductRepository extends EntityRepository
                 ->setParameter('type', $data['type']);
         }
 
+        if (!empty($data['status'])) {
+            $qb->andWhere('p.status = :status')
+                ->setParameter('status', $data['status']);
+        }
+
+        if (!($data['show_hidden'] ?? true)) {
+            $qb->andWhere('p.hidden = :hidden')
+                ->setParameter('hidden', false);
+        }
+
         $rows = $qb->orderBy('p.id', 'ASC')
             ->getQuery()
             ->getArrayResult();
