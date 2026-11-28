@@ -194,7 +194,7 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'priority' => $model->getPriority(),
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
             'addons' => $addons,
 
             'price_starting_from' => $starting_from,
@@ -244,6 +244,17 @@ class Service implements InjectionAwareInterface
         ];
 
         return array_intersect_key($config, array_flip($publicConfigKeys));
+    }
+
+    /**
+     * Serializes a product config for API output, encoding an empty config
+     * as a JSON object (`{}`) instead of an array (`[]`).
+     *
+     * @return array|object
+     */
+    private function formatConfigForApi(array $config): array|object
+    {
+        return $config === [] ? (object) $config : $config;
     }
 
     private function getPublicPricing(array $pricing): array
@@ -1313,7 +1324,7 @@ class Service implements InjectionAwareInterface
             'icon_url' => $model->getIconUrl(),
 
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
         ];
 
         if (!$isAdmin) {
