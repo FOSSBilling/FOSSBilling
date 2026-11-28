@@ -252,7 +252,6 @@ class Service implements InjectionAwareInterface
     /**
      * Serializes a product config for API output, encoding an empty config
      * as a JSON object (`{}`) instead of an array (`[]`).
-     * @return array|object
      */
     private function formatConfigForApi(array $config): array|object
     {
