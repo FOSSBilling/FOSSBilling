@@ -184,7 +184,9 @@ test('throws exception when checking sld not valid', function (): void {
     ];
 
     expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0);
+        ->toThrow(function (FOSSBilling\InformationException $e): void {
+            expect($e->getCode())->toBe(0);
+        });
 });
 
 test('throws exception when checking tld not found', function (): void {
@@ -214,7 +216,9 @@ test('throws exception when checking tld not found', function (): void {
     ];
 
     expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0);
+        ->toThrow(function (FOSSBilling\InformationException $e): void {
+            expect($e->getCode())->toBe(0);
+        });
 });
 
 test('reports a taken domain with its own error code', function (): void {
@@ -287,7 +291,10 @@ test('throws exception when checking an inactive tld', function (): void {
     $guestApi->setService($serviceMock);
 
     expect(fn (): bool => $guestApi->check(['tld' => '.com', 'sld' => 'example']))
-        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0 && $e->getMessage() === 'TLD is not active');
+        ->toThrow(function (FOSSBilling\InformationException $e): void {
+            expect($e->getCode())->toBe(0);
+            expect($e->getMessage())->toBe('Domain availability could not be determined. TLD is not active.');
+        });
 });
 
 test('checks if domain can be transferred', function (): void {
@@ -344,7 +351,9 @@ test('throws exception when checking transfer for tld not found', function (): v
     ];
 
     expect(fn (): bool => $guestApi->can_be_transferred($data))
-        ->toThrow(fn (FOSSBilling\InformationException $e): bool => $e->getCode() === 0);
+        ->toThrow(function (FOSSBilling\InformationException $e): void {
+            expect($e->getCode())->toBe(0);
+        });
 });
 
 test('reports a refused transfer with its own error code', function (): void {
