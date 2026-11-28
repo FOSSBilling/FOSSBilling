@@ -19,6 +19,7 @@ use Box\Mod\Staff\Repository\AdminGroupMemberRepository;
 use Box\Mod\Staff\Repository\AdminGroupRepository;
 use Box\Mod\Support\Entity\Helpdesk;
 use Box\Mod\Support\Entity\SupportTicket;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\i18n;
 use FOSSBilling\InjectionAwareInterface;
 use FOSSBilling\PaginationOptions;
@@ -493,8 +494,8 @@ class Service implements InjectionAwareInterface
             'status' => $model->status,
             'signature' => $model->signature,
             'timezone' => $model->timezone,
-            'created_at' => $model->created_at,
-            'updated_at' => $model->updated_at,
+            'created_at' => DateTimeFormat::format($model->created_at),
+            'updated_at' => DateTimeFormat::format($model->updated_at),
         ];
 
         $data['groups'] = array_map(
@@ -936,7 +937,7 @@ class Service implements InjectionAwareInterface
         $result = [
             'id' => $model->id,
             'ip' => $model->ip,
-            'created_at' => $model->created_at,
+            'created_at' => DateTimeFormat::format($model->created_at),
         ];
         if ($model->admin_id) {
             $adminModel = $this->di['db']->load('Admin', $model->admin_id);

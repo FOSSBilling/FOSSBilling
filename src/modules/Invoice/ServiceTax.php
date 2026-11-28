@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice;
 
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InjectionAwareInterface;
 
 class ServiceTax implements InjectionAwareInterface
@@ -128,6 +129,6 @@ class ServiceTax implements InjectionAwareInterface
 
     public function toApiArray(\Model_Tax $model, $deep = false, $identity = null)
     {
-        return $this->di['db']->toArray($model);
+        return DateTimeFormat::formatFields($this->di['db']->toArray($model), 'created_at', 'updated_at');
     }
 }

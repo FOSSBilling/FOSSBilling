@@ -13,6 +13,7 @@ namespace Box\Mod\Staff\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Staff\Repository\AdminGroupMemberRepository::class)]
@@ -44,7 +45,7 @@ class AdminGroupMember implements ApiArrayInterface
             'id' => $this->getId(),
             'admin_id' => $this->getAdminId(),
             'admin_group_id' => $this->getAdminGroup()->getId(),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
         ];
     }
 

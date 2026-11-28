@@ -13,6 +13,7 @@ namespace Box\Mod\Staff\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Staff\Repository\AdminGroupRepository::class)]
@@ -64,8 +65,8 @@ class AdminGroup implements ApiArrayInterface
             'depth' => max(count($pathNames) - 1, 0),
             'permissions' => $this->getPermissions(),
             'protected' => $this->isProtected(),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 

@@ -13,6 +13,7 @@ namespace Box\Mod\Support\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 use FOSSBilling\Interfaces\TimestampInterface;
 
@@ -50,8 +51,8 @@ class CannedResponse implements ApiArrayInterface, TimestampInterface
             'support_pr_category_id' => $this->getSupportPrCategoryId(),
             'title' => $this->title,
             'content' => $this->content,
-            'created_at' => $this->createdAt?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->updatedAt?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->createdAt),
+            'updated_at' => DateTimeFormat::format($this->updatedAt),
             'category' => $this->category instanceof CannedResponseCategory ? [
                 'id' => $this->category->getId(),
                 'title' => $this->category->getTitle(),

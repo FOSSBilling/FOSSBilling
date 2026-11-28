@@ -15,6 +15,7 @@ use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 use FOSSBilling\Interfaces\TimestampInterface;
 use FOSSBilling\Tools;
@@ -72,8 +73,8 @@ class Helpdesk implements ApiArrayInterface, TimestampInterface
                 'can_reopen' => $this->canReopen,
                 'close_after' => $this->closeAfter,
                 'signature' => $this->signature,
-                'created_at' => $this->createdAt?->format('Y-m-d H:i:s'),
-                'updated_at' => $this->updatedAt?->format('Y-m-d H:i:s'),
+                'created_at' => DateTimeFormat::format($this->createdAt),
+                'updated_at' => DateTimeFormat::format($this->updatedAt),
             ];
         }
 

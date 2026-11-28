@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Servicedomain;
 
 use Box\Mod\Product\Entity\Product;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\SecretConfig;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
@@ -655,9 +656,9 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             'period' => $model->period,
             'privacy' => $model->privacy,
             'locked' => $model->locked,
-            'registered_at' => $model->registered_at,
-            'expires_at' => $model->expires_at,
-            'synced_at' => $model->synced_at,
+            'registered_at' => DateTimeFormat::format($model->registered_at),
+            'expires_at' => DateTimeFormat::format($model->expires_at),
+            'synced_at' => DateTimeFormat::format($model->synced_at),
             'contact' => [
                 'first_name' => $model->contact_first_name,
                 'last_name' => $model->contact_last_name,

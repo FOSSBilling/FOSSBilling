@@ -14,6 +14,7 @@ namespace Box\Mod\Support\Entity;
 use Box\Mod\Support\Repository\SupportTicketMessageHistoryRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Doctrine\TimestampTrait;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 use FOSSBilling\Interfaces\TimestampInterface;
@@ -54,7 +55,7 @@ class SupportTicketMessageHistory implements ApiArrayInterface, TimestampInterfa
             'support_ticket_message_id' => $this->message?->getId(),
             'admin_id' => $this->adminId,
             'content' => $this->content,
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
         ];
     }
 

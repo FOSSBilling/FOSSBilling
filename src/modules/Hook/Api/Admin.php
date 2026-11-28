@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Hook\Api;
 
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\PaginationOptions;
 
 class Admin extends \FOSSBilling\Api\AbstractApi
@@ -31,7 +32,13 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $service = $this->getService();
         [$sql, $params] = $service->getSearchQuery($data);
 
-        return $this->getDi()['pager']->getPaginatedResultSet($sql, $params, PaginationOptions::fromArray($data));
+        $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, PaginationOptions::fromArray($data));
+        $pager['list'] = array_map(
+            static fn (array $row): array => DateTimeFormat::formatFields($row, 'created_at', 'updated_at'),
+            $pager['list'],
+        );
+
+        return $pager;
     }
 
     /**

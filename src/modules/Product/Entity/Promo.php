@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Product\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Doctrine\TimestampTrait;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 use FOSSBilling\Interfaces\TimestampInterface;
@@ -100,10 +101,10 @@ class Promo implements ApiArrayInterface, TimestampInterface
             'products' => $this->products,
             'periods' => $this->periods,
             'client_groups' => $this->clientGroups,
-            'start_at' => $this->startAt?->format('Y-m-d H:i:s'),
-            'end_at' => $this->endAt?->format('Y-m-d H:i:s'),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'start_at' => DateTimeFormat::format($this->startAt),
+            'end_at' => DateTimeFormat::format($this->endAt),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 

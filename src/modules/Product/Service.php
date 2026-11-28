@@ -29,6 +29,7 @@ use Box\Mod\Product\Repository\PromoRepository;
 use Box\Mod\Staff\Entity\Admin;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InjectionAwareInterface;
 use FOSSBilling\PaginationOptions;
 
@@ -211,8 +212,8 @@ class Service implements InjectionAwareInterface
 
             // Exposed publicly so the XML sitemap can render accurate <lastmod>
             // values without falling back to the current date.
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
 
         if ($isAdmin) {
@@ -800,8 +801,8 @@ class Service implements InjectionAwareInterface
             'description' => $model->getDescription(),
             'icon_url' => $model->getIconUrl(),
             'priority' => $model->getPriority(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'price_starting_from' => $min_price,
             'type' => $type,
             'products' => $products,
@@ -1243,8 +1244,8 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'plugin' => $model->getPlugin(),
             'allow_quantity_select' => $model->isAllowQuantitySelect(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'icon_url' => $model->getIconUrl(),
 
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
@@ -1642,7 +1643,7 @@ class Service implements InjectionAwareInterface
             $result['order'] = [
                 'id' => (int) $result['client_order_id'],
                 'title' => $order['title'] ?? null,
-                'created_at' => $order['created_at'] ?? null,
+                'created_at' => DateTimeFormat::format($order['created_at'] ?? null),
             ];
         }
 
@@ -1663,7 +1664,7 @@ class Service implements InjectionAwareInterface
                 'id' => (int) $result['invoice_id'],
                 'serie_nr' => $serieNr,
                 'status' => $invoice['status'] ?? null,
-                'created_at' => $invoice['created_at'] ?? null,
+                'created_at' => DateTimeFormat::format($invoice['created_at'] ?? null),
             ];
         }
 
@@ -2071,15 +2072,6 @@ class Service implements InjectionAwareInterface
             'plugin' => $product->getPlugin(),
             'type' => $product->getType(),
         ];
-    }
-
-    private function formatDateTimeValue(mixed $value): ?string
-    {
-        if ($value instanceof \DateTimeInterface) {
-            return $value->format('Y-m-d H:i:s');
-        }
-
-        return $value !== null ? (string) $value : null;
     }
 
     public function isPromoApplicableToProduct(Promo $promo, Product $product, ?array $config = null): bool

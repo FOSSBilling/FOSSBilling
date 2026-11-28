@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice\Api;
 
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InformationException;
 use FOSSBilling\PaginationOptions;
 use FOSSBilling\Validation\Api\RequiredParams;
@@ -1005,7 +1006,13 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $taxService = $this->getDi()['mod_service']('Invoice', 'Tax');
         [$sql, $params] = $taxService->getSearchQuery($data);
 
-        return $this->getDi()['pager']->getPaginatedResultSet($sql, $params, PaginationOptions::fromArray($data));
+        $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, PaginationOptions::fromArray($data));
+        $pager['list'] = array_map(
+            static fn (array $row): array => DateTimeFormat::formatFields($row, 'created_at', 'updated_at'),
+            $pager['list'],
+        );
+
+        return $pager;
     }
 
     /**

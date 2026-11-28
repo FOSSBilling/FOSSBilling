@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice;
 
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InjectionAwareInterface;
 
 class ServiceSubscription implements InjectionAwareInterface
@@ -93,8 +94,8 @@ class ServiceSubscription implements InjectionAwareInterface
             'amount' => $model->amount,
             'currency' => $model->currency,
             'status' => $model->status,
-            'created_at' => $model->created_at,
-            'updated_at' => $model->updated_at,
+            'created_at' => DateTimeFormat::format($model->created_at),
+            'updated_at' => DateTimeFormat::format($model->updated_at),
         ];
         $client = $this->di['db']->load('Client', $model->client_id);
         if ($client instanceof \Model_Client) {

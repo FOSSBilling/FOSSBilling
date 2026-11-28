@@ -14,6 +14,7 @@ namespace Box\Mod\Support\Entity;
 use Box\Mod\Support\Repository\SupportTicketNoteRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Doctrine\TimestampTrait;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 use FOSSBilling\Interfaces\TimestampInterface;
@@ -53,8 +54,8 @@ class SupportTicketNote implements ApiArrayInterface, TimestampInterface
             'support_ticket_id' => $this->ticket?->getId(),
             'admin_id' => $this->adminId,
             'note' => $this->note,
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 

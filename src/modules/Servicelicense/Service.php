@@ -16,6 +16,7 @@ use Box\Mod\Order\Entity\Order;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Servicelicense\Entity\ServiceLicense;
 use Box\Mod\Servicelicense\Repository\ServiceLicenseRepository;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InjectionAwareInterface;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Finder\Finder;
@@ -346,10 +347,10 @@ class Service implements InjectionAwareInterface
         $orderService = $this->di['mod_service']('order');
         $o = $orderService->getServiceOrder($model);
         if ($o instanceof Order) {
-            return $o->getExpiresAt()?->format('Y-m-d H:i:s');
+            return DateTimeFormat::format($o->getExpiresAt());
         }
 
-        return date('Y-m-d H:i:s');
+        return DateTimeFormat::format(new \DateTimeImmutable());
     }
 
     public function toApiArray(ServiceLicense $model, $deep = false, $identity = null): array
@@ -364,7 +365,7 @@ class Service implements InjectionAwareInterface
             'hosts' => $model->getAllowedHosts(),
             'paths' => $model->getAllowedPaths(),
             'versions' => $model->getAllowedVersions(),
-            'pinged_at' => $model->getPingedAt()?->format('Y-m-d H:i:s'),
+            'pinged_at' => DateTimeFormat::format($model->getPingedAt()),
         ];
         if ($identity instanceof \Model_Admin) {
             $result['plugin'] = $model->getPlugin();

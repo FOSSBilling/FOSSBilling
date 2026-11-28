@@ -19,6 +19,7 @@ use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Client\Entity\ClientGroup;
 use Box\Mod\Client\Entity\ClientPasswordReset;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InformationException;
 use FOSSBilling\PaginationOptions;
 use FOSSBilling\Tools;
@@ -521,7 +522,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
                 'description' => $item['description'],
                 'amount' => $item['amount'],
                 'currency' => $item['currency'],
-                'created_at' => $item['created_at'],
+                'created_at' => DateTimeFormat::format($item['created_at']),
             ];
         }
 
@@ -606,7 +607,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             $pager['list'][$key] = [
                 'id' => $item['id'],
                 'ip' => $item['ip'],
-                'created_at' => $item['created_at'],
+                'created_at' => DateTimeFormat::format($item['created_at']),
                 'client' => [
                     'id' => $item['client_id'],
                     'first_name' => $item['first_name'],
@@ -713,8 +714,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         return [
             'id' => $model->getId(),
             'title' => $model->getTitle(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
     }
 

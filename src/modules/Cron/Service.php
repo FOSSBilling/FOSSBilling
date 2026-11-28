@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Cron;
 
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Config;
 use FOSSBilling\Environment;
 use Symfony\Component\Filesystem\Path;
@@ -52,7 +53,7 @@ class Service
 
         return [
             'cron_path' => Path::join(PATH_ROOT, 'cron.php'),
-            'last_cron_exec' => $service->getParamValue('last_cron_exec'),
+            'last_cron_exec' => DateTimeFormat::format($service->getParamValue('last_cron_exec')),
         ];
     }
 

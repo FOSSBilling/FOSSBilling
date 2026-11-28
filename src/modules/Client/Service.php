@@ -20,6 +20,7 @@ use Box\Mod\Client\Repository\ClientGroupRepository;
 use Box\Mod\Client\Repository\ClientPasswordResetRepository;
 use Box\Mod\Client\Repository\ClientRepository;
 use Box\Mod\Staff\Entity\Admin;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Doctrine\RowLock;
 use FOSSBilling\i18n;
 use FOSSBilling\InformationException;
@@ -664,8 +665,8 @@ class Service implements InjectionAwareInterface
                 'tax_exempt' => $client->tax_exempt,
                 'ip' => $client->ip,
                 'group' => $group ? $group->title : null,
-                'created_at' => $client->created_at,
-                'updated_at' => $client->updated_at,
+                'created_at' => DateTimeFormat::format($client->created_at),
+                'updated_at' => DateTimeFormat::format($client->updated_at),
             ];
 
             if ($includeSensitive) {

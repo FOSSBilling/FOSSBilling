@@ -1125,9 +1125,9 @@ test('throws exception when checking availability not allowed to register', func
         ->toThrow(FOSSBilling\Exception::class);
 });
 
-test('syncs expiration date from the registrar', function (): void {
+test('serializes the registrar expiration in the legacy format', function (int|string $timestamp): void {
     $whois = new Registrar_Domain();
-    $whois->setExpirationTime((new DateTime('2030-06-15 00:00:00', new DateTimeZone('UTC')))->getTimestamp());
+    $whois->setExpirationTime($timestamp);
 
     $adapter = Mockery::mock(Registrar_Adapter_Custom::class);
     $adapter->shouldReceive('getDomainDetails')
@@ -1151,8 +1151,16 @@ test('syncs expiration date from the registrar', function (): void {
 
     $service->syncExpirationDate($model);
 
-    expect($model->expires_at)->toBe('2030-06-15 00:00:00');
-});
+    expect($model->expires_at)->toBe('2030-06-15 00:00:00')
+        ->and($service->toApiArray($model))->toMatchArray([
+            'registered_at' => null,
+            'expires_at' => '2030-06-15 00:00:00',
+            'synced_at' => null,
+        ]);
+})->with([
+    'Unix seconds' => [(new DateTimeImmutable('2030-06-15 00:00:00'))->getTimestamp()],
+    'numeric string from registrar' => [(string) (new DateTimeImmutable('2030-06-15 00:00:00'))->getTimestamp()],
+]);
 
 test('preserves the existing expiration date when the registrar has none', function (): void {
     $whois = new Registrar_Domain();

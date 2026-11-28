@@ -14,6 +14,7 @@ namespace Box\Mod\Invoice;
 use Box\Mod\Currency\Entity\Currency;
 use Dompdf\Dompdf;
 use Dompdf\Options;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Environment;
 use FOSSBilling\Http\ResponseFactory;
 use FOSSBilling\i18n;
@@ -252,10 +253,10 @@ class Service implements InjectionAwareInterface
             'subtotal' => $subtotal,
             'total' => $subtotal + $tax,
             'status' => $row['status'],
-            'due_at' => $row['due_at'],
-            'paid_at' => $row['paid_at'] ?? null,
-            'created_at' => $row['created_at'],
-            'updated_at' => $row['updated_at'],
+            'due_at' => DateTimeFormat::format($row['due_at']),
+            'paid_at' => DateTimeFormat::format($row['paid_at'] ?? null),
+            'created_at' => DateTimeFormat::format($row['created_at']),
+            'updated_at' => DateTimeFormat::format($row['updated_at']),
             'buyer' => [
                 'first_name' => $row['buyer_first_name'],
                 'last_name' => $row['buyer_last_name'],
@@ -333,7 +334,7 @@ class Service implements InjectionAwareInterface
         $result['serie_nr'] = $result['serie'] . sprintf('%0' . $this->getInvoiceNumberPadding() . 's', $nr);
 
         $result['hash'] = $row['hash'];
-        $result['hash_expires_at'] = $row['hash_expires_at'] ?? null;
+        $result['hash_expires_at'] = DateTimeFormat::format($row['hash_expires_at'] ?? null);
         $result['gateway_id'] = $row['gateway_id'] ?? null;
         $result['taxname'] = $row['taxname'];
         $result['taxrate'] = $row['taxrate'];
@@ -346,10 +347,10 @@ class Service implements InjectionAwareInterface
         $result['notes'] = $row['notes'];
         $result['text_1'] = $row['text_1'] ?? null;
         $result['text_2'] = $row['text_2'] ?? null;
-        $result['due_at'] = $row['due_at'];
-        $result['paid_at'] = $row['paid_at'] ?? null;
-        $result['created_at'] = $row['created_at'];
-        $result['updated_at'] = $row['updated_at'];
+        $result['due_at'] = DateTimeFormat::format($row['due_at']);
+        $result['paid_at'] = DateTimeFormat::format($row['paid_at'] ?? null);
+        $result['created_at'] = DateTimeFormat::format($row['created_at']);
+        $result['updated_at'] = DateTimeFormat::format($row['updated_at']);
         $result['lines'] = $lines;
 
         $result['buyer'] = [
@@ -399,7 +400,7 @@ class Service implements InjectionAwareInterface
         } else {
             $result['client'] = null;
         }
-        $result['reminded_at'] = $row['reminded_at'] ?? null;
+        $result['reminded_at'] = DateTimeFormat::format($row['reminded_at'] ?? null);
         $result['approved'] = (bool) ($row['approved'] ?? false);
         $result['income'] = ($row['base_income'] ?? 0) - ($row['base_refund'] ?? 0);
         $result['refund'] = $row['refund'] ?? 0;
@@ -454,7 +455,7 @@ class Service implements InjectionAwareInterface
                 $orderData = [
                     'id' => $order->id,
                     'title' => $order->title,
-                    'expires_at' => $order->expires_at,
+                    'expires_at' => DateTimeFormat::format($order->expires_at),
                 ];
 
                 if ($product) {

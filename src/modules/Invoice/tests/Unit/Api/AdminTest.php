@@ -1326,7 +1326,7 @@ test('gets tax list', function (): void {
         ->andReturn(25);
     $paginatorMock->shouldReceive('getPaginatedResultSet')
         ->atLeast()->once()
-        ->andReturn([]);
+        ->andReturn(['list' => [['created_at' => '2026-07-19 10:00:00.123456']]]);
 
     $di = container();
     $di['pager'] = $paginatorMock;
@@ -1335,7 +1335,7 @@ test('gets tax list', function (): void {
     $api->setDi($di);
 
     $result = $api->tax_get_list([]);
-    expect($result)->toBeArray();
+    expect($result['list'])->toBe([['created_at' => '2026-07-19 10:00:00']]);
 });
 
 test('deletes invoices in batch', function (): void {

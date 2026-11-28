@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Formbuilder;
 
 use Doctrine\DBAL\Connection;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InjectionAwareInterface;
 
 class Service implements InjectionAwareInterface
@@ -272,15 +273,17 @@ class Service implements InjectionAwareInterface
         }
         $result['fields'] = $this->fieldsJsonDecode($this->getFormFields($result['id']));
 
-        return $result;
+        return DateTimeFormat::formatFields($result, 'created_at', 'updated_at');
     }
 
     public function getFormFields($formId)
     {
-        return $this->getDbal()->executeQuery(
+        $rows = $this->getDbal()->executeQuery(
             'SELECT * FROM form_field WHERE form_id = ? ORDER BY id ASC',
             [$formId]
         )->fetchAllAssociative();
+
+        return array_map(static fn (array $row): array => DateTimeFormat::formatFields($row, 'created_at', 'updated_at'), $rows);
     }
 
     private function fieldsJsonDecode($fields)
@@ -340,7 +343,7 @@ class Service implements InjectionAwareInterface
             $result['options'] = json_decode($result['options'] ?? '');
         }
 
-        return $result;
+        return DateTimeFormat::formatFields($result, 'created_at', 'updated_at');
     }
 
     public function removeForm($form_id): bool

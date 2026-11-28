@@ -13,6 +13,7 @@ namespace Box\Mod\Servicehosting;
 
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Product\Entity\Product;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Exception;
 use FOSSBilling\InformationException;
 use FOSSBilling\InjectionAwareInterface;
@@ -747,8 +748,8 @@ class Service implements InjectionAwareInterface
             $result['config'] = json_decode($model->config ?? '', true) ?? [];
             $result['port'] = Tools::normalizePort($model->port);
             $result['passwordLength'] = $model->passwordLength;
-            $result['created_at'] = $model->created_at;
-            $result['updated_at'] = $model->updated_at;
+            $result['created_at'] = DateTimeFormat::format($model->created_at);
+            $result['updated_at'] = DateTimeFormat::format($model->updated_at);
 
             $secretFields = $this->getServerManagerSecretFields((string) $model->manager);
             foreach ($secretFields as $field) {
@@ -777,8 +778,8 @@ class Service implements InjectionAwareInterface
         if ($identity instanceof \Model_Admin) {
             $result['ip'] = $model->ip;
             $result['username'] = $model->username;
-            $result['created_at'] = $model->created_at;
-            $result['updated_at'] = $model->updated_at;
+            $result['created_at'] = DateTimeFormat::format($model->created_at);
+            $result['updated_at'] = DateTimeFormat::format($model->updated_at);
         }
 
         return $result;
@@ -856,8 +857,8 @@ class Service implements InjectionAwareInterface
         if ($identity instanceof \Model_Admin) {
             $result['ip'] = $account['ip'];
             $result['username'] = $account['username'];
-            $result['created_at'] = $account['created_at'];
-            $result['updated_at'] = $account['updated_at'];
+            $result['created_at'] = DateTimeFormat::format($account['created_at']);
+            $result['updated_at'] = DateTimeFormat::format($account['updated_at']);
         }
 
         return $result;
@@ -1473,8 +1474,8 @@ class Service implements InjectionAwareInterface
             'max_addon' => $model->max_addon,
             'config' => json_decode($model->config ?? '', true),
 
-            'created_at' => $model->created_at,
-            'updated_at' => $model->updated_at,
+            'created_at' => DateTimeFormat::format($model->created_at),
+            'updated_at' => DateTimeFormat::format($model->updated_at),
         ];
     }
 

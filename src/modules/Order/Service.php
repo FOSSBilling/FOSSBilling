@@ -21,6 +21,7 @@ use Box\Mod\Order\Repository\OrderRepository;
 use Box\Mod\Order\Repository\OrderStatusRepository;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Staff\Entity\Admin;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InformationException;
 use FOSSBilling\InjectionAwareInterface;
 use FOSSBilling\Validation\PriceValidator;
@@ -688,13 +689,13 @@ class Service implements InjectionAwareInterface
             'notes' => $this->orderNotes($model),
             'config' => $this->orderConfig($model),
             'referred_by' => $model instanceof Order ? $model->getReferredBy() : $model->referred_by,
-            'expires_at' => $model instanceof Order ? $model->getExpiresAt()?->format('Y-m-d H:i:s') : $model->expires_at,
-            'activated_at' => $model instanceof Order ? $model->getActivatedAt()?->format('Y-m-d H:i:s') : $model->activated_at,
-            'suspended_at' => $model instanceof Order ? $model->getSuspendedAt()?->format('Y-m-d H:i:s') : $model->suspended_at,
-            'unsuspended_at' => $model instanceof Order ? $model->getUnsuspendedAt()?->format('Y-m-d H:i:s') : $model->unsuspended_at,
-            'canceled_at' => $model instanceof Order ? $model->getCanceledAt()?->format('Y-m-d H:i:s') : $model->canceled_at,
-            'created_at' => $model instanceof Order ? $model->getCreatedAt()?->format('Y-m-d H:i:s') : $model->created_at,
-            'updated_at' => $model instanceof Order ? $model->getUpdatedAt()?->format('Y-m-d H:i:s') : $model->updated_at,
+            'expires_at' => DateTimeFormat::format($model instanceof Order ? $model->getExpiresAt() : $model->expires_at),
+            'activated_at' => DateTimeFormat::format($model instanceof Order ? $model->getActivatedAt() : $model->activated_at),
+            'suspended_at' => DateTimeFormat::format($model instanceof Order ? $model->getSuspendedAt() : $model->suspended_at),
+            'unsuspended_at' => DateTimeFormat::format($model instanceof Order ? $model->getUnsuspendedAt() : $model->unsuspended_at),
+            'canceled_at' => DateTimeFormat::format($model instanceof Order ? $model->getCanceledAt() : $model->canceled_at),
+            'created_at' => DateTimeFormat::format($model instanceof Order ? $model->getCreatedAt() : $model->created_at),
+            'updated_at' => DateTimeFormat::format($model instanceof Order ? $model->getUpdatedAt() : $model->updated_at),
         ];
 
         $data['config'] = json_decode($this->orderConfig($model) ?? '', true) ?? [];
@@ -798,7 +799,16 @@ class Service implements InjectionAwareInterface
         $result = [];
         foreach ($orders as $order) {
             $clientId = $order['client_id'];
-            $data = $order;
+            $data = DateTimeFormat::formatFields(
+                $order,
+                'activated_at',
+                'expires_at',
+                'suspended_at',
+                'unsuspended_at',
+                'canceled_at',
+                'created_at',
+                'updated_at',
+            );
             $data['config'] = json_decode($order['config'] ?? '', true) ?? [];
             $data['total'] = $this->calculateTotal($order['price'], $order['quantity']);
             $data['title'] = $order['title'];

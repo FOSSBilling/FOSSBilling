@@ -13,6 +13,7 @@ namespace Box\Mod\Activity;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Types\Types;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InjectionAwareInterface;
 
 class Service implements InjectionAwareInterface
@@ -243,7 +244,7 @@ class Service implements InjectionAwareInterface
         return [
             'id' => $model->id,
             'ip' => $model->ip,
-            'created_at' => $model->created_at,
+            'created_at' => DateTimeFormat::format($model->created_at),
             'client' => [
                 'id' => $client['id'],
                 'first_name' => $client['first_name'],

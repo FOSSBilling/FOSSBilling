@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice;
 
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Environment;
 use FOSSBilling\InjectionAwareInterface;
 use FOSSBilling\Tools;
@@ -297,8 +298,8 @@ class ServiceTransaction implements InjectionAwareInterface
             'error' => $model->error,
             'error_code' => $model->error_code,
             'note' => $model->note,
-            'created_at' => $model->created_at,
-            'updated_at' => $model->updated_at,
+            'created_at' => DateTimeFormat::format($model->created_at),
+            'updated_at' => DateTimeFormat::format($model->updated_at),
         ];
         if ($deep) {
             $result['ipn'] = json_decode($model->ipn ?? '', true) ?? [];
@@ -328,8 +329,8 @@ class ServiceTransaction implements InjectionAwareInterface
             'error' => $row['error'],
             'error_code' => $row['error_code'],
             'note' => $row['note'],
-            'created_at' => $row['created_at'],
-            'updated_at' => $row['updated_at'],
+            'created_at' => DateTimeFormat::format($row['created_at']),
+            'updated_at' => DateTimeFormat::format($row['updated_at']),
         ];
     }
 

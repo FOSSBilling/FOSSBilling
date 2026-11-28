@@ -29,6 +29,7 @@ use Box\Mod\Support\Repository\SupportTicketMessageHistoryRepository;
 use Box\Mod\Support\Repository\SupportTicketMessageRepository;
 use Box\Mod\Support\Repository\SupportTicketNoteRepository;
 use Box\Mod\Support\Repository\SupportTicketRepository;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\InformationException;
 use FOSSBilling\Tools;
 use FOSSBilling\Twig\Markdown\FOSSBillingMarkdown;
@@ -455,6 +456,8 @@ class Service implements \FOSSBilling\InjectionAwareInterface
      */
     private function ticketToApiArray(array $data, \Model_Admin|\Model_Client|null $identity = null): array
     {
+        $data = DateTimeFormat::formatFields($data, 'created_at', 'updated_at');
+
         if (!empty($data['access_hash'])) {
             $data['hash'] = $data['access_hash'];
         }
@@ -820,8 +823,8 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             'support_ticket_id' => $model->getSupportTicket()?->getId(),
             'admin_id' => $model->getAdminId(),
             'note' => $model->getNote(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
         $data['author'] = $this->noteGetAuthorDetails($model);
 

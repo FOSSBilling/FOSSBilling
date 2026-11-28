@@ -14,6 +14,7 @@ namespace Box\Mod\Support\Entity;
 use Box\Mod\Support\KbSearch;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 use FOSSBilling\Interfaces\TimestampInterface;
 
@@ -71,9 +72,9 @@ class KbArticle implements ApiArrayInterface, TimestampInterface
             'slug' => $this->slug,
             'title' => $this->title,
             'views' => $this->views,
-            'created_at' => $this->createdAt?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->createdAt),
             'status' => $this->status,
-            'updated_at' => $this->updatedAt?->format('Y-m-d H:i:s'),
+            'updated_at' => DateTimeFormat::format($this->updatedAt),
             'category' => [
                 'id' => $category->getId(),
                 'slug' => $category->getSlug(),

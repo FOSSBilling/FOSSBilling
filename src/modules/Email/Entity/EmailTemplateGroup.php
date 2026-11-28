@@ -13,6 +13,7 @@ namespace Box\Mod\Email\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Email\Repository\EmailTemplateGroupRepository::class)]
@@ -44,7 +45,7 @@ class EmailTemplateGroup implements ApiArrayInterface
             'id' => $this->getId(),
             'email_template_id' => $this->getEmailTemplate()->getId(),
             'admin_group_id' => $this->getAdminGroupId(),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
         ];
     }
 

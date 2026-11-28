@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Box\Mod\Massmailer\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Massmailer\Repository\MassmailerMessageRepository::class)]
@@ -67,9 +68,9 @@ class MassmailerMessage implements ApiArrayInterface
             'content' => $this->content,
             'filter' => json_decode($this->filter ?? '', true) ?? [],
             'status' => $this->status,
-            'sent_at' => $this->sentAt,
-            'created_at' => $this->createdAt,
-            'updated_at' => $this->updatedAt,
+            'sent_at' => DateTimeFormat::format($this->sentAt),
+            'created_at' => DateTimeFormat::format($this->createdAt),
+            'updated_at' => DateTimeFormat::format($this->updatedAt),
         ];
     }
 

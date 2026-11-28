@@ -33,7 +33,7 @@ test('getList returns array', function (): void {
     /** @var Mockery\Expectation $expectation2 */
     $expectation2 = $paginatorMock->shouldReceive('getPaginatedResultSet');
     $expectation2->atLeast()->once();
-    $expectation2->andReturn([]);
+    $expectation2->andReturn(['list' => [['created_at' => '2026-07-19 10:00:00.123456']]]);
 
     $di = container();
     $di['pager'] = $paginatorMock;
@@ -41,7 +41,7 @@ test('getList returns array', function (): void {
     $api->setDi($di);
     $api->setService($serviceMock);
     $result = $api->get_list([]);
-    expect($result)->toBeArray();
+    expect($result['list'])->toBe([['created_at' => '2026-07-19 10:00:00']]);
 });
 
 test('call fires event', function (): void {

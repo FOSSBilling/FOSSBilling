@@ -616,7 +616,7 @@ test('gets order status history', function (): void {
     $serviceMock->shouldReceive('getOrderStatusSearchQuery')->atLeast()->once()->andReturn(['query', []]);
 
     $paginatorMock = Mockery::mock(FOSSBilling\Pagination::class);
-    $paginatorMock->shouldReceive('getPaginatedResultSet')->atLeast()->once()->andReturn([]);
+    $paginatorMock->shouldReceive('getPaginatedResultSet')->atLeast()->once()->andReturn(['list' => [['created_at' => '2026-07-19 10:00:00.123456']]]);
 
     $di = container();
     $di['pager'] = $paginatorMock;
@@ -626,7 +626,7 @@ test('gets order status history', function (): void {
 
     $result = $apiMock->status_history_get_list([]);
 
-    expect($result)->toBeArray();
+    expect($result['list'])->toBe([['created_at' => '2026-07-19 10:00:00']]);
 });
 
 test('adds order status history', function (): void {

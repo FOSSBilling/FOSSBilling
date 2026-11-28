@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\News\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
+use FOSSBilling\Api\DateTimeFormat;
 use FOSSBilling\Doctrine\TimestampTrait;
 use FOSSBilling\Interfaces\ApiArrayInterface;
 use FOSSBilling\Interfaces\TimestampInterface;
@@ -96,11 +97,11 @@ class Post implements ApiArrayInterface, TimestampInterface
             'slug' => $this->getSlug(),
             'image' => $this->getImage(),
             'section' => $this->getSection(),
-            'publish_at' => $this->getPublishAt()?->format('Y-m-d H:i:s'),
-            'published_at' => $this->getPublishedAt()?->format('Y-m-d H:i:s'),
-            'expires_at' => $this->getExpiresAt()?->format('Y-m-d H:i:s'),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'publish_at' => DateTimeFormat::format($this->getPublishAt()),
+            'published_at' => DateTimeFormat::format($this->getPublishedAt()),
+            'expires_at' => DateTimeFormat::format($this->getExpiresAt()),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
             'author' => $this->adminData, /* @todo Doctrine: Replace with actual Admin entity and remove $adminData once it's migrated to Doctrine. */
             'excerpt' => $excerpt,
         ];
