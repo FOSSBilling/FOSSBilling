@@ -275,7 +275,10 @@ test('propagates service failures when checking domain availability', function (
     $guestApi->setService($serviceMock);
 
     expect(fn (): bool => $guestApi->check(['tld' => '.com', 'sld' => 'example']))
-        ->toThrow(fn (FOSSBilling\Core\Exception\BaseException $e): bool => $e === $failure && $e->getCode() === $expectedCode);
+        ->toThrow(function (FOSSBilling\Core\Exception\BaseException $e) use ($failure, $expectedCode): void {
+            expect($e)->toBe($failure);
+            expect($e->getCode())->toBe($expectedCode);
+        });
 })->with([
     'TLD does not allow registration' => [new FOSSBilling\Core\Exception\InformationException('Domain cannot be registered', null, 403), 403],
     'registrar cannot determine availability' => [new Registrar_Exception('Unable to determine the availability of :domain via RDAP', [':domain' => 'example']), 0],
@@ -408,7 +411,10 @@ test('propagates service failures when checking a transfer', function (Throwable
     $guestApi->setService($serviceMock);
 
     expect(fn (): bool => $guestApi->can_be_transferred(['tld' => '.com', 'sld' => 'example']))
-        ->toThrow(fn (FOSSBilling\Core\Exception\BaseException $e): bool => $e === $failure && $e->getCode() === $expectedCode);
+        ->toThrow(function (FOSSBilling\Core\Exception\BaseException $e) use ($failure, $expectedCode): void {
+            expect($e)->toBe($failure);
+            expect($e->getCode())->toBe($expectedCode);
+        });
 })->with([
     'TLD does not allow transfers' => [new FOSSBilling\Core\Exception\InformationException('Domain cannot be transferred', null, 403), 403],
     'registrar cannot determine transferability' => [new Registrar_Exception('Failed to :action: with the :type: registrar, check the error logs for further details', [':action:' => 'domains/validate-transfer', ':type:' => 'ResellerClub']), 0],
