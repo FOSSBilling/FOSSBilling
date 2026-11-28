@@ -76,7 +76,7 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
      * Check if domain is available for registration. Domain registrar must be
      * configured in order to get correct results.
      *
-     * @return true
+     * @return bool - true if the domain is available, false - if it is already registered
      */
     #[RequiredParams([
         'tld' => 'TLD is missing',
@@ -100,18 +100,14 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
             throw new \FOSSBilling\Core\Exception\InformationException('Domain availability could not be determined. TLD is not active.');
         }
 
-        if (!$this->getService()->isDomainAvailable($tld, $sld)) {
-            throw new \FOSSBilling\Core\Exception\InformationException('Domain is not available.');
-        }
-
-        return true;
+        return $this->getService()->isDomainAvailable($tld, $sld);
     }
 
     /**
      * Check if domain can be transferred. Domain registrar must be
      * configured in order to get correct results.
      *
-     * @return true
+     * @return bool - true if the domain can be transferred, false - if the registrar refused the transfer
      */
     #[RequiredParams([
         'tld' => 'TLD is missing',
@@ -128,10 +124,7 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
         if (!$tld->isActive()) {
             throw new \FOSSBilling\Core\Exception\InformationException('TLD is not active.');
         }
-        if (!$this->getService()->canBeTransferred($tld, $data['sld'])) {
-            throw new \FOSSBilling\Core\Exception\InformationException('Domain cannot be transferred.');
-        }
 
-        return true;
+        return $this->getService()->canBeTransferred($tld, $data['sld']);
     }
 }
