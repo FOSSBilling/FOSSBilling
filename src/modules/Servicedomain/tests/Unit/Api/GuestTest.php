@@ -98,6 +98,29 @@ test('throws exception when getting pricing for tld not found', function (): voi
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
+test('throws exception when getting pricing for inactive tld', function (): void {
+    $guestApi = apiEndpoint(new Guest());
+    $tld = new Tld();
+    $tld->setActive(false);
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('tldFindOneByTld')
+        ->once()
+        ->andReturn($tld);
+    $serviceMock->shouldReceive('tldToApiArray')
+        ->never();
+
+    $di = container();
+    $guestApi->setDi($di);
+    $guestApi->setService($serviceMock);
+
+    $data = [
+        'tld' => '.com',
+    ];
+
+    expect(fn () => $guestApi->pricing($data))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'TLD is not active.');
+});
+
 test('checks domain availability', function (): void {
     $guestApi = apiEndpoint(new Guest());
     $api = apiEndpoint(new Guest());
