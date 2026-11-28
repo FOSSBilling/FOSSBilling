@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Servicedomain\Api;
 
+use FOSSBilling\Tools;
 use FOSSBilling\Validation\Api\RequiredParams;
 
 /**
@@ -21,8 +22,8 @@ class Guest extends \FOSSBilling\Api\AbstractApi
     /**
      * Get configured TLDs which can be ordered. Shows only enabled TLDs.
      *
-     * @optional bool $allow_register - shows only these TLDs which can be registered
-     * @optional bool $allow_transfer - shows only these TLDs which can be transferred
+     * @optional bool $allow_register - filter by registration flag: truthy shows only registrable TLDs, falsy shows only non-registrable ones. Omit to disable filtering
+     * @optional bool $allow_transfer - filter by transfer flag: truthy shows only transferable TLDs, falsy shows only non-transferable ones. Omit to disable filtering
      *
      * @return array - list of TLDs
      */
@@ -35,11 +36,11 @@ class Guest extends \FOSSBilling\Api\AbstractApi
         $where[] = 'active = 1';
 
         if ($allow_register !== null) {
-            $where[] = 'allow_register = 1';
+            $where[] = 'allow_register = ' . (int) Tools::normalizeBoolean($allow_register);
         }
 
         if ($allow_transfer !== null) {
-            $where[] = 'allow_transfer = 1';
+            $where[] = 'allow_transfer = ' . (int) Tools::normalizeBoolean($allow_transfer);
         }
 
         $query = implode(' AND ', $where);
