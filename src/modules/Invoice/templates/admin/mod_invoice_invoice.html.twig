@@ -262,7 +262,7 @@
                         </a>
                         <div class="modal fade" id="transactionModal" tabindex="-1" aria-labelledby="transactionModalLabel" aria-hidden="true">
                         <div class="modal-dialog">
-                            <form class="modal-content" method="post" action="{{ 'invoice/mark_as_paid'|api_url(query: { 'id': invoice.id, 'execute': 1 }) }}" name="transactionForm" {{ fb_api_form({action: 'invoice/mark_as_paid'|api_url(query: {id: invoice.id, execute: 1}), reload: true}) }}>
+                            <form class="modal-content" method="post" action="{{ 'invoice/mark_as_paid'|api_url(query: { 'id': invoice.id, 'execute': 1 }) }}" name="transactionForm" {{ fb_api_form({action: 'invoice/mark_as_paid'|api_url(query: {id: invoice.id, execute: 1}), reload: true, timeoutMs: 120000, timeoutMessage: 'Provisioning is taking longer than expected. Wait a minute and refresh to check the invoice status before retrying.'|trans}) }}>
                             <div class="modal-header">
                                 <h5 class="modal-title" id="transactionModalLabel">{{ 'Mark as Paid'|trans }}</h5>
                                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ 'Close'|trans }}"></button>
