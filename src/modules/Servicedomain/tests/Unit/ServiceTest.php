@@ -1006,7 +1006,7 @@ test('throws exception when checking transfer not allowed', function (): void {
     $tldModel->setAllowTransfer(false);
 
     expect(fn () => $service->canBeTransferred($tldModel, 'example'))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+        ->toThrow(fn (FOSSBilling\Core\Exception\InformationException $e): bool => $e->getCode() === 403);
 });
 
 test('throws registrar not found when checking transfer without registrar', function (): void {
@@ -1094,7 +1094,7 @@ test('throws exception when checking availability not allowed to register', func
     $model->setAllowRegister(false);
 
     expect(fn () => $service->isDomainAvailable($model, 'example'))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+        ->toThrow(fn (FOSSBilling\Core\Exception\InformationException $e): bool => $e->getCode() === 403);
 });
 
 test('serializes the registrar expiration in the legacy format', function (int|string $timestamp): void {
