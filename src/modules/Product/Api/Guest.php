@@ -41,6 +41,8 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
     {
         $data['products_only'] = true;
         $data['active_only'] = true;
+        $data['status'] = 'enabled';
+        $data['show_hidden'] = false;
         $service = $this->getService();
 
         return $service->getPairs($data);
