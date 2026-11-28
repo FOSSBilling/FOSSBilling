@@ -22,8 +22,8 @@ class Guest extends \FOSSBilling\Api\AbstractApi
     /**
      * Get configured TLDs which can be ordered. Shows only enabled TLDs.
      *
-     * @optional bool $allow_register - filter by registration flag: truthy shows only registrable TLDs, falsy shows only non-registrable ones. Omit to disable filtering
-     * @optional bool $allow_transfer - filter by transfer flag: truthy shows only transferable TLDs, falsy shows only non-transferable ones. Omit to disable filtering
+     * @optional bool $allow_register - filter by registration flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only registrable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-registrable ones. Unrecognized values behave as truthy; omit to disable filtering
+     * @optional bool $allow_transfer - filter by transfer flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only transferable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-transferable ones. Unrecognized values behave as truthy; omit to disable filtering
      *
      * @return array - list of TLDs
      */
@@ -36,11 +36,11 @@ class Guest extends \FOSSBilling\Api\AbstractApi
         $where[] = 'active = 1';
 
         if ($allow_register !== null) {
-            $where[] = 'allow_register = ' . (int) Tools::normalizeBoolean($allow_register);
+            $where[] = 'allow_register = ' . (int) Tools::normalizeBoolean($allow_register, true);
         }
 
         if ($allow_transfer !== null) {
-            $where[] = 'allow_transfer = ' . (int) Tools::normalizeBoolean($allow_transfer);
+            $where[] = 'allow_transfer = ' . (int) Tools::normalizeBoolean($allow_transfer, true);
         }
 
         $query = implode(' AND ', $where);
