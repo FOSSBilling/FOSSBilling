@@ -69,6 +69,22 @@ test('getSearchQueryBuilder sorts by allowlisted columns', function (array $data
     'invalid direction falls back to ascending' => [['sort' => 'title', 'direction' => 'sideways'], 'ORDER BY p.title ASC, p.id ASC', true],
 ]);
 
+test('getPairs applies status and hidden filters only when requested', function (): void {
+    $entityManager = productSearchEntityManager();
+    (new SchemaTool($entityManager))->createSchema([$entityManager->getClassMetadata(Product::class)]);
+
+    $entityManager->persist((new Product())->setTitle('Visible')->setPriority(1));
+    $entityManager->persist((new Product())->setTitle('Disabled')->setPriority(2)->setStatus('disabled'));
+    $entityManager->persist((new Product())->setTitle('Hidden')->setPriority(3)->setHidden(true));
+    $entityManager->persist((new Product())->setTitle('Inactive')->setPriority(4)->setActive(false));
+    $entityManager->flush();
+
+    $repository = $entityManager->getRepository(Product::class);
+
+    expect(array_values($repository->getPairs([])))->toBe(['Visible', 'Disabled', 'Hidden']);
+    expect(array_values($repository->getPairs(['status' => 'enabled', 'show_hidden' => false])))->toBe(['Visible']);
+});
+
 test('paginated product pricing fetches payments and periods without per-product queries', function (): void {
     $logger = new class extends AbstractLogger {
         /** @var list<string> */

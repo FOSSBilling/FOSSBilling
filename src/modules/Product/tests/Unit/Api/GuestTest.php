@@ -87,6 +87,19 @@ test('gets paginated product list', function (): void {
     expect($result)->toBeArray();
 });
 
+test('gets product pairs', function (): void {
+    $api = apiEndpoint(new Guest());
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('getPairs')
+        ->once()
+        ->with(['products_only' => true, 'active_only' => true, 'status' => 'enabled', 'show_hidden' => false])
+        ->andReturn([]);
+
+    $api->setService($serviceMock);
+    $result = $api->get_pairs([]);
+    expect($result)->toBeArray();
+});
+
 test('gets category list', function (): void {
     $api = apiEndpoint(new Guest());
     $serviceMock = Mockery::mock(Service::class);
