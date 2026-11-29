@@ -1764,15 +1764,33 @@ class Service implements InjectionAwareInterface
     {
         $config = $product->getConfig() ?? [];
         $freeTlds = $config['free_tlds'] ?? [];
+        $serviceDomainService = $this->di['mod_service']('Servicedomain');
         $result = [];
-        foreach ($freeTlds as $tld) {
-            $result[] = ['tld' => $tld];
+        $seen = [];
+        foreach ((array) $freeTlds as $tld) {
+            if (!is_string($tld) || $tld === '') {
+                continue;
+            }
+
+            try {
+                $model = $serviceDomainService->tldFindOneByTld($tld);
+            } catch (InformationException) {
+                continue;
+            }
+            if (!$model instanceof \Box\Mod\Servicedomain\Entity\Tld) {
+                continue;
+            }
+            $id = $model->getId();
+            if (isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+            $result[] = $serviceDomainService->tldToApiArray($model, $identity);
         }
 
         if (empty($result)) {
             $tlds = $this->di['em']->getRepository(\Box\Mod\Servicedomain\Entity\Tld::class)
                 ->findBy(['active' => true, 'allowRegister' => true], ['id' => 'ASC']);
-            $serviceDomainService = $this->di['mod_service']('Servicedomain');
             foreach ($tlds as $model) {
                 $result[] = $serviceDomainService->tldToApiArray($model, $identity);
             }
