@@ -1771,6 +1771,7 @@ class Service implements InjectionAwareInterface
             if (!is_string($tld) || $tld === '') {
                 continue;
             }
+
             try {
                 $model = $serviceDomainService->tldFindOneByTld($tld);
             } catch (InformationException) {
