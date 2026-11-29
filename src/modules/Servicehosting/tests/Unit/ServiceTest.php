@@ -1372,7 +1372,7 @@ test('get free tlds skips entries that fail tld normalization', function (): voi
     $tldModel->id = 1;
 
     $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
-    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with(' ')->andThrow(new \FOSSBilling\InformationException('TLD is invalid.'));
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with(' ')->andThrow(new FOSSBilling\InformationException('TLD is invalid.'));
     $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn($tldModel);
     $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->with($tldModel, null)->andReturn($fullRow);
 
