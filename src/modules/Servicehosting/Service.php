@@ -1746,7 +1746,11 @@ class Service implements InjectionAwareInterface
             if (!is_string($tld) || $tld === '') {
                 continue;
             }
-            $model = $serviceDomainService->tldFindOneByTld($tld);
+            try {
+                $model = $serviceDomainService->tldFindOneByTld($tld);
+            } catch (\FOSSBilling\InformationException) {
+                continue;
+            }
             if (!$model instanceof \Model_Tld) {
                 continue;
             }
