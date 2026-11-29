@@ -1278,15 +1278,108 @@ test('get free tlds', function (): void {
     $config = [
         'free_tlds' => ['.com'],
     ];
+
+    $fullRow = [
+        'id' => 1,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => 1,
+        'allow_register' => 1,
+    ];
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn(
+        (function (): Model_Tld {
+            $model = new Model_Tld();
+            $model->loadBean(new Tests\Helpers\DummyBean());
+            $model->id = 1;
+
+            return $model;
+        })()
+    );
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->andReturn($fullRow);
+
     $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
 
     $service->setDi($di);
     $product = new Box\Mod\Product\Entity\Product();
     $product->setConfig(json_encode($config));
 
     $result = $service->getFreeTlds($product);
-    expect($result)->toBeArray();
-    expect($result)->not->toBeEmpty();
+    expect($result)->toBe([$fullRow]);
+});
+
+test('get free tlds skips unknown entries and duplicates', function (): void {
+    $service = new Service();
+    $config = [
+        'free_tlds' => ['.com', '.unknown', '.com', '', null],
+    ];
+
+    $fullRow = [
+        'id' => 1,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => 1,
+        'allow_register' => 1,
+    ];
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->twice()->with('.com')->andReturn(
+        (function (): Model_Tld {
+            $model = new Model_Tld();
+            $model->loadBean(new Tests\Helpers\DummyBean());
+            $model->id = 1;
+
+            return $model;
+        })()
+    );
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.unknown')->andReturn(null);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->andReturn($fullRow);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
+
+    $service->setDi($di);
+    $product = new Box\Mod\Product\Entity\Product();
+    $product->setConfig(json_encode($config));
+
+    $result = $service->getFreeTlds($product);
+    expect($result)->toBe([$fullRow]);
+});
+
+test('get free tlds keeps explicitly configured inactive tlds', function (): void {
+    $service = new Service();
+    $config = [
+        'free_tlds' => ['.com'],
+    ];
+
+    $inactiveRow = [
+        'id' => 2,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => 0,
+        'allow_register' => 1,
+    ];
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn(
+        (function (): Model_Tld {
+            $model = new Model_Tld();
+            $model->loadBean(new Tests\Helpers\DummyBean());
+            $model->id = 2;
+
+            return $model;
+        })()
+    );
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->andReturn($inactiveRow);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
+
+    $service->setDi($di);
+    $product = new Box\Mod\Product\Entity\Product();
+    $product->setConfig(json_encode($config));
+
+    $result = $service->getFreeTlds($product);
+    expect($result)->toBe([$inactiveRow]);
 });
 
 test('get server manager secret fields', function (string $manager, array $expected): void {
