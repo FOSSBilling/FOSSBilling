@@ -1536,7 +1536,52 @@ test('get free tlds', function (): void {
 test('get free tlds skips unknown entries and duplicates', function (): void {
     $service = new Service();
     $config = [
-        'free_tlds' => ['.com', '.unknown', '.com', '', null],
+        'free_tlds' => ['.com', '.nu', '.com', '.unknown', '', null],
+    ];
+
+    $comRow = [
+        'id' => 1,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => true,
+        'allow_register' => true,
+    ];
+    $nuRow = [
+        'id' => 2,
+        'tld' => '.nu',
+        'price_registration' => '0.00',
+        'active' => true,
+        'allow_register' => true,
+    ];
+    $comTld = new Box\Mod\Servicedomain\Entity\Tld();
+    $comTld->setTld('.com');
+    setEntityId($comTld, 1);
+    $nuTld = new Box\Mod\Servicedomain\Entity\Tld();
+    $nuTld->setTld('.nu');
+    setEntityId($nuTld, 2);
+
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->twice()->with('.com')->andReturn($comTld);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.nu')->andReturn($nuTld);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.unknown')->andReturn(null);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->with($comTld, null)->andReturn($comRow);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->with($nuTld, null)->andReturn($nuRow);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
+
+    $service->setDi($di);
+    $product = new Product();
+    $product->setConfig($config);
+
+    $result = $service->getFreeTlds($product);
+    expect($result)->toBe([$comRow, $nuRow]);
+});
+
+test('get free tlds skips entries that fail tld normalization', function (): void {
+    $service = new Service();
+    $config = [
+        'free_tlds' => [' ', '.com'],
     ];
 
     $fullRow = [
@@ -1548,11 +1593,12 @@ test('get free tlds skips unknown entries and duplicates', function (): void {
     ];
     $tldModel = new Box\Mod\Servicedomain\Entity\Tld();
     $tldModel->setTld('.com');
+    setEntityId($tldModel, 1);
 
     $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
-    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->twice()->with('.com')->andReturn($tldModel);
-    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.unknown')->andReturn(null);
-    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->andReturn($fullRow);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with(' ')->andThrow(new FOSSBilling\Core\Exception\InformationException('TLD is invalid.'));
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn($tldModel);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->with($tldModel, null)->andReturn($fullRow);
 
     $di = container();
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
