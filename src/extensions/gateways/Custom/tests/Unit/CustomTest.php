@@ -84,7 +84,7 @@ test('implements the Gateway contract and declares subscription support with zer
     expect($adapter)->toBeInstanceOf(Gateway::class)
         ->and($adapter)->toBeInstanceOf(SupportsSubscriptions::class)
         ->and($adapter)->toBeInstanceOf(ContextAware::class)
-        ->and($adapter)->not->toBeInstanceOf(FOSSBilling\InjectionAwareInterface::class);
+        ->and($adapter)->not->toBeInstanceOf(FOSSBilling\Core\Container\InjectionAwareInterface::class);
 });
 
 test('checkout renders the single-payment template for a one-time payment', function (): void {

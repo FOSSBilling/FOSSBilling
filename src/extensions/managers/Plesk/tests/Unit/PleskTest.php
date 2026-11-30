@@ -152,7 +152,7 @@ test('getLoginUrl passes the trusted client IP to Plesk session creation', funct
 });
 
 test('getLoginUrl prefers the client IP set via setSsoClientIp over the request globals', function (): void {
-    expect($this->manager)->toBeInstanceOf(Server_SsoClientIpInterface::class);
+    expect($this->manager)->toBeInstanceOf(FOSSBilling\Core\Extension\Contract\Server\SsoClientIpInterface::class);
 
     $this->manager->setSsoClientIp('192.0.2.7');
 

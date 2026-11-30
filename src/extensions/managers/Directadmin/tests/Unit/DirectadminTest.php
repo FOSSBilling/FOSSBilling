@@ -57,7 +57,7 @@ test('password changes keep credentials in the POST body', function (): void {
         return new MockResponse('error=0');
     });
     $manager = createDirectadminManager($httpClient);
-    $account = (new Server_Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
     $password = 'test-password@123';
 
     expect($manager->changeAccountPassword($account, $password))->toBeTrue()
@@ -79,9 +79,9 @@ test('failed password changes do not expose credentials in logs or transport err
     $password = 'test-password@123';
 
     try {
-        $manager->changeAccountPassword((new Server_Account())->setUsername('example'), $password);
+        $manager->changeAccountPassword((new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example'), $password);
         test()->fail('Expected a transport error');
-    } catch (Server_Exception $exception) {
+    } catch (FOSSBilling\Core\Extension\Contract\Server\Exception $exception) {
         expect($exception->getMessage())->toContain('Could not connect to server')
             ->not->toContain($password)
             ->not->toContain(urlencode($password))
@@ -267,7 +267,7 @@ test('suspendAccount fetches account info with a GET request', function (): void
         return new MockResponse(str_contains($url, 'CMD_API_SHOW_USER_CONFIG') ? 'suspended=no' : '');
     });
     $manager = createDirectadminManager($httpClient);
-    $account = (new Server_Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     expect($manager->suspendAccount($account))->toBeTrue()
         ->and($requests[0]['method'])->toBe('GET')

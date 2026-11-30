@@ -135,7 +135,7 @@ test('createAccount skips addpkg when the package is already listed (legacy form
         return new MockResponse(json_encode(['status' => 1]));
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount(new Server_Package(), false);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), false);
 
     expect($manager->createAccount($account))->toBeTrue();
 
@@ -159,7 +159,7 @@ test('createAccount skips addpkg when listpkgs uses the modern data.pkg format',
         return new MockResponse(json_encode(['status' => 1]));
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount(new Server_Package(), false);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), false);
 
     expect($manager->createAccount($account))->toBeTrue();
 
@@ -191,7 +191,7 @@ test('createAccount updates the existing package via editpkg when addpkg reports
         return new MockResponse(json_encode(['status' => 1]));
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount(new Server_Package(), false);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), false);
 
     expect($manager->createAccount($account))->toBeTrue();
 
@@ -223,7 +223,7 @@ test('createAccount still creates the account when editpkg also fails after alre
         return new MockResponse(json_encode(['status' => 1]));
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount(new Server_Package(), false);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), false);
 
     expect($manager->createAccount($account))->toBeTrue();
 
@@ -244,10 +244,10 @@ test('createAccount rethrows addpkg failures unrelated to already-exists', funct
         return new MockResponse(json_encode(['status' => 1]));
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount(new Server_Package(), false);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), false);
 
     // The WHM reason stays in the logs; API callers only see the generic message.
-    expect(fn () => $manager->createAccount($account))->toThrow(Server_Exception::class, 'Failed to addpkg on the cPanel server');
+    expect(fn () => $manager->createAccount($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'Failed to addpkg on the cPanel server');
 });
 
 test('addpkg already-exists does not leak the WHM reason to callers', function (): void {
@@ -260,7 +260,7 @@ test('addpkg already-exists does not leak the WHM reason to callers', function (
     try {
         $ref->invoke($manager, 'addpkg', ['name' => 'admin_FOSSBilling']);
         expect(false)->toBeTrue('Expected Server_PackageExistsException was not thrown');
-    } catch (Server_PackageExistsException $e) {
+    } catch (FOSSBilling\Core\Extension\Contract\Server\PackageExistsException $e) {
         expect($e->getMessage())->not->toContain('already exists')
             ->and($e->getMessage())->toContain('Failed to addpkg');
     }
@@ -276,15 +276,15 @@ test('already-exists responses only use the package exception for addpkg', funct
     try {
         $ref->invoke($manager, $action);
         $this->fail('Expected a WHM exception');
-    } catch (Server_Exception $e) {
+    } catch (FOSSBilling\Core\Extension\Contract\Server\Exception $e) {
         expect($e::class)->toBe($exceptionClass)
             ->and($e->getMessage())->toContain('Failed to ' . $action)
             ->and($e->getMessage())->not->toContain('already exists');
     }
 })->with([
-    'package creation' => ['addpkg', Server_PackageExistsException::class],
-    'account creation' => ['createacct', Server_Exception::class],
-    'reseller setup' => ['setupreseller', Server_Exception::class],
+    'package creation' => ['addpkg', FOSSBilling\Core\Extension\Contract\Server\PackageExistsException::class],
+    'account creation' => ['createacct', FOSSBilling\Core\Extension\Contract\Server\Exception::class],
+    'reseller setup' => ['setupreseller', FOSSBilling\Core\Extension\Contract\Server\Exception::class],
 ]);
 
 test('WHM refuses invalid recovery steps without sending requests', function (string $step, bool $reseller): void {
@@ -292,9 +292,9 @@ test('WHM refuses invalid recovery steps without sending requests', function (st
         $this->fail('Invalid recovery must not contact WHM');
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount(new Server_Package(), $reseller);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), $reseller);
 
-    expect(fn () => $manager->resumeAccountProvisioning($account, $step))->toThrow(Server_Exception::class, 'Invalid WHM provisioning step');
+    expect(fn () => $manager->resumeAccountProvisioning($account, $step))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'Invalid WHM provisioning step');
 })->with([
     ['createacct', true],
     ['setupreseller', false],
@@ -309,12 +309,12 @@ test('WHM preserves the pending setup step when the transport fails', function (
         throw new Symfony\Component\HttpClient\Exception\TransportException('Connection lost');
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount((new Server_Package())->setCustomValues(['acl' => 'reseller_basic']), true);
+    $account = createWhmAccount((new FOSSBilling\Core\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']), true);
 
     try {
         $manager->resumeAccountProvisioning($account, $step);
         $this->fail('Expected a partial provisioning exception');
-    } catch (Server_PartialProvisioningException $e) {
+    } catch (FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException $e) {
         expect($e->nextStep)->toBe($step)
             ->and($e->getMessage())->not->toContain('Connection lost');
     }
@@ -326,8 +326,8 @@ test('WHM refuses to checkpoint an account that existed before provisioning', fu
     ])));
     $manager = createWhmManager($client);
 
-    expect(fn () => $manager->prepareAccountCreation(createWhmAccount(new Server_Package(), true)))
-        ->toThrow(Server_Exception::class, 'The hosting account already exists');
+    expect(fn () => $manager->prepareAccountCreation(createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), true)))
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'The hosting account already exists');
 });
 
 test('WHM does not resume provisioning from an unverified lookup', function (array $response, string $step): void {
@@ -341,10 +341,10 @@ test('WHM does not resume provisioning from an unverified lookup', function (arr
     $manager = createWhmManager($client);
 
     try {
-        $manager->resumeAccountProvisioning(createWhmAccount(new Server_Package(), true), $step);
+        $manager->resumeAccountProvisioning(createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), true), $step);
         $this->fail('Expected an account verification failure');
-    } catch (Server_Exception $e) {
-        expect($e::class)->toBe(Server_Exception::class);
+    } catch (FOSSBilling\Core\Extension\Contract\Server\Exception $e) {
+        expect($e::class)->toBe(FOSSBilling\Core\Extension\Contract\Server\Exception::class);
     }
 })->with([
     'permission denied' => [['metadata' => ['result' => 0, 'reason' => 'Permission denied']]],
@@ -365,13 +365,13 @@ test('WHM refuses reseller recovery when the account has disappeared', function 
         return new MockResponse(json_encode(['metadata' => ['result' => 1], 'data' => ['acct' => []]]));
     });
     $manager = createWhmManager($client);
-    $account = createWhmAccount((new Server_Package())->setCustomValues(['acl' => 'reseller_basic']), true);
+    $account = createWhmAccount((new FOSSBilling\Core\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']), true);
 
     try {
         $manager->resumeAccountProvisioning($account, $step);
         $this->fail('Expected an account verification failure');
-    } catch (Server_Exception $e) {
-        expect($e::class)->toBe(Server_Exception::class)
+    } catch (FOSSBilling\Core\Extension\Contract\Server\Exception $e) {
+        expect($e::class)->toBe(FOSSBilling\Core\Extension\Contract\Server\Exception::class)
             ->and($actions)->toBe(['listaccts']);
     }
 })->with(['setupreseller', 'setacls']);
