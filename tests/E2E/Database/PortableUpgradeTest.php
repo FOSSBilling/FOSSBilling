@@ -106,7 +106,7 @@ test('portable installation, upgrades and schema drift preserve database behavio
         $connection->executeStatement('ALTER TABLE product_category DROP COLUMN priority');
         $connection->insert('product_category', ['id' => 70, 'title' => 'First']);
         $connection->insert('product_category', ['id' => 80, 'title' => 'Second']);
-        $categoryPriorities = static fn (): array => array_map('intval', $connection->fetchFirstColumn(
+        $categoryPriorities = static fn (): array => array_map(intval(...), $connection->fetchFirstColumn(
             'SELECT priority FROM product_category WHERE id IN (70, 80) ORDER BY id'
         ));
 
@@ -121,7 +121,6 @@ test('portable installation, upgrades and schema drift preserve database behavio
         $this->assertFalse($patcher->schemaSyncFailed(), json_encode($logger->calls, JSON_THROW_ON_ERROR));
         $priority = $schema->introspectTableByUnquotedName('product_category')->getColumn('priority');
         expect($priority->getTypeName())->toBe(Types::BIGINT)
-            ->and($priority->getNotnull())->toBeFalse()
             ->and($categoryPriorities())->toBe([700, 800]);
         expect($schema->tablesExist(['invoice_event']))->toBeTrue()
             ->and((int) $connection->fetchOne('SELECT client_group_id FROM client_group_members WHERE client_id = 80'))->toBe(70)
@@ -142,6 +141,7 @@ test('portable installation, upgrades and schema drift preserve database behavio
 
         $connection->executeStatement("DELETE FROM setting WHERE param IN ('invoice_dn_starting_number', 'schema_metadata_hash')");
         $connection->executeStatement('UPDATE product_category SET priority = NULL WHERE id = 70');
+        expect($connection->fetchOne('SELECT priority FROM product_category WHERE id = 70'))->toBeNull();
         expect($patcher->ensureSchemaInSync())->toBeTrue()
             ->and($patcher->ensureSchemaInSync())->toBeFalse()
             ->and($categoryPriorities())->toBe([700, 99]);
