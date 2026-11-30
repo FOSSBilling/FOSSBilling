@@ -30,11 +30,11 @@ use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Payment\OwnershipLost;
 use FOSSBilling\Core\Payment\ProcessingFence;
-use FOSSBilling\Extension\Contract\Payment\EventKind;
-use FOSSBilling\Extension\Contract\Payment\Exception as PaymentException;
-use FOSSBilling\Extension\Contract\Payment\HandlesWebhooks;
-use FOSSBilling\Extension\Contract\Payment\PaymentEvent;
-use FOSSBilling\Extension\Contract\Payment\WebhookRequest;
+use FOSSBilling\Core\Extension\Contract\Payment\EventKind;
+use FOSSBilling\Core\Extension\Contract\Payment\Exception as PaymentException;
+use FOSSBilling\Core\Extension\Contract\Payment\HandlesWebhooks;
+use FOSSBilling\Core\Extension\Contract\Payment\PaymentEvent;
+use FOSSBilling\Core\Extension\Contract\Payment\WebhookRequest;
 
 class ServiceTransaction implements InjectionAwareInterface
 {
@@ -741,22 +741,22 @@ class ServiceTransaction implements InjectionAwareInterface
     public function getGatewayStatuses(): array
     {
         return [
-            \FOSSBilling\Extension\Contract\Payment\Transaction::STATUS_SUCCEEDED => 'Succeeded',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::STATUS_COMPLETE => 'Complete',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::STATUS_PENDING => 'Pending validation',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::STATUS_FAILED => 'Failed',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::STATUS_UNKNOWN => 'Unknown',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_SUCCEEDED => 'Succeeded',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_COMPLETE => 'Complete',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_PENDING => 'Pending validation',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_FAILED => 'Failed',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_UNKNOWN => 'Unknown',
         ];
     }
 
     public function getTypes(): array
     {
         return [
-            \FOSSBilling\Extension\Contract\Payment\Transaction::TXTYPE_PAYMENT => 'Payment',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::TXTYPE_REFUND => 'Refund',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::TXTYPE_SUBSCR_CREATE => 'Subscription create',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::TXTYPE_SUBSCR_CANCEL => 'Subscription cancel',
-            \FOSSBilling\Extension\Contract\Payment\Transaction::TXTYPE_UNKNOWN => 'Unknown',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_PAYMENT => 'Payment',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_REFUND => 'Refund',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_SUBSCR_CREATE => 'Subscription create',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_SUBSCR_CANCEL => 'Subscription cancel',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_UNKNOWN => 'Unknown',
         ];
     }
 

@@ -676,7 +676,7 @@ class Service implements InjectionAwareInterface
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
             ?? throw new BaseException('Client not found');
 
-        $server_client = new \FOSSBilling\Extension\Contract\Server\Client();
+        $server_client = new \FOSSBilling\Core\Extension\Contract\Server\Client();
         $server_client
             ->setEmail($client->getEmail())
             ->setFirstName($client->getFirstName())
@@ -691,7 +691,7 @@ class Service implements InjectionAwareInterface
             ->setTelephone($client->getPhone());
 
         $package = $this->getServerPackage($hp);
-        $server_account = new \FOSSBilling\Extension\Contract\Server\Account();
+        $server_account = new \FOSSBilling\Core\Extension\Contract\Server\Account();
         $server_account
             ->setClient($server_client)
             ->setPackage($package)
@@ -1255,7 +1255,7 @@ class Service implements InjectionAwareInterface
 
         $manager = $this->di['server_manager']($model->getManager(), $config);
 
-        if (!$manager instanceof \FOSSBilling\Extension\Contract\Server\Manager) {
+        if (!$manager instanceof \FOSSBilling\Core\Extension\Contract\Server\Manager) {
             throw new BaseException('Server manager :adapter is invalid.', [':adapter' => $model->getManager()]);
         }
 
@@ -1263,7 +1263,7 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      * @throws BaseException
      */
     public function testConnection(ServiceHostingServer $model)
@@ -1522,14 +1522,14 @@ class Service implements InjectionAwareInterface
         return $newId;
     }
 
-    public function getServerPackage(ServiceHostingHp $model): \FOSSBilling\Extension\Contract\Server\Package
+    public function getServerPackage(ServiceHostingHp $model): \FOSSBilling\Core\Extension\Contract\Server\Package
     {
         $config = $model->getConfig();
         if (!is_array($config)) {
             $config = [];
         }
 
-        $p = new \FOSSBilling\Extension\Contract\Server\Package();
+        $p = new \FOSSBilling\Core\Extension\Contract\Server\Package();
         $p->setCustomValues($config)
             ->setMaxFtp($model->getMaxFtp())
             ->setMaxSql($model->getMaxSql())

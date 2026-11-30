@@ -6,7 +6,7 @@ namespace FOSSBilling\Extension\Registrar\Namecheap;
 
 use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
 
-class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
+class Namecheap extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
     public $config = [
         'api-user-id' => null,
@@ -30,13 +30,13 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         if (!empty($options['api-key'])) {
             $this->config['api-key'] = $options['api-key'];
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Namecheap', ':missing' => 'API Key'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Namecheap', ':missing' => 'API Key'], 3001);
         }
 
         if (!empty($options['username'])) {
             $this->config['username'] = $options['username'];
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Namecheap', ':missing' => 'Username'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Namecheap', ':missing' => 'Username'], 3001);
         }
 
         if (empty($options['api-user-id'])) {
@@ -48,7 +48,7 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         if (!empty($options['ip'])) {
             $this->config['ip'] = $options['ip'];
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Namecheap', ':missing' => 'server IP address'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Namecheap', ':missing' => 'server IP address'], 3001);
         }
     }
 
@@ -90,7 +90,7 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         ];
     }
 
-    public function isDomainAvailable(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomainAvailable(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'DomainList' => strtolower((string) $domain->getSld()) . $domain->getTld(),
@@ -100,7 +100,7 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         $result = $this->_makeRequest($params);
 
         if (isset($result->CommandResponse->DomainCheckResult['IsPremiumName']) && $result->CommandResponse->DomainCheckResult['IsPremiumName'] == 'true') {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Premium domains cannot be registered.');
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Premium domains cannot be registered.');
         }
 
         return isset($result->CommandResponse->DomainCheckResult['Available'])
@@ -115,7 +115,7 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
      *
      * @return object
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
     protected function _makeRequest($params = [], $method = 'GET')
     {
@@ -138,7 +138,7 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
                 $this->getLog()->debug('API REQUEST: ' . $callUrl . '?' . $this->_formatParams($params));
             }
         } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
+            $e = new \FOSSBilling\Core\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
             $this->getLog()->error($e->getMessage());
 
             throw $e;
@@ -154,14 +154,14 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
             $this->getLog()->error('Namecheap error: ' . PHP_EOL . $result['error']);
             $placeholders = [':action:' => $params['Command'], ':type:' => 'Namecheap'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         if (isset($result['status']) && strtolower((string) $result['status']) == 'failed') {
             $this->getLog()->error('Namecheap error: ' . PHP_EOL . $result['actionstatusdesc']);
             $placeholders = [':action:' => $params['Command'], ':type:' => 'Namecheap'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         return $result;
@@ -208,9 +208,9 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function modifyNs(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyNs(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         // get NS info
         $params = [
@@ -225,16 +225,16 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         if (!isset($result->CommandResponse->DomainDNSSetCustomResult['Updated']) || $result->CommandResponse->DomainDNSSetCustomResult['Updated'] != 'true') {
             $placeholders = [':action:' => __trans('update nameservers'), ':type:' => 'Namecheap'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         return true;
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function modifyContact(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyContact(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'Command' => 'namecheap.domains.setContacts',
@@ -245,15 +245,15 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         foreach (['Registrant', 'Admin', 'Tech', 'AuxBilling'] as $contactType) {
             $c = $domain->getContactRegistrar();
 
-            if ($contactType == 'Admin' && $domain->getContactAdmin() instanceof \FOSSBilling\Extension\Contract\Registrar\Domain\Contact) {
+            if ($contactType == 'Admin' && $domain->getContactAdmin() instanceof \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact) {
                 $c = $domain->getContactAdmin();
             }
 
-            if ($contactType == 'Tech' && $domain->getContactTech() instanceof \FOSSBilling\Extension\Contract\Registrar\Domain\Contact) {
+            if ($contactType == 'Tech' && $domain->getContactTech() instanceof \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact) {
                 $c = $domain->getContactTech();
             }
 
-            if ($contactType == 'AuxBilling' && $domain->getContactBilling() instanceof \FOSSBilling\Extension\Contract\Registrar\Domain\Contact) {
+            if ($contactType == 'AuxBilling' && $domain->getContactBilling() instanceof \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact) {
                 $c = $domain->getContactBilling();
             }
 
@@ -276,9 +276,9 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     /**
      * relying on domain->getEpp() to return user's input for Epp code.
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function transferDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function transferDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'DomainName' => $domain->getName(),
@@ -295,11 +295,11 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
 
     /**
      * Should return details of registered domain
-     * If domain is not registered should throw \FOSSBilling\Extension\Contract\Registrar\Exception.
+     * If domain is not registered should throw \FOSSBilling\Core\Extension\Contract\Registrar\Exception.
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function getDomainDetails(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): \FOSSBilling\Extension\Contract\Registrar\Domain
+    public function getDomainDetails(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): \FOSSBilling\Core\Extension\Contract\Registrar\Domain
     {
         $params = [
             'DomainName' => $domain->getName(),
@@ -326,12 +326,12 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         if (!isset($result->CommandResponse->DomainContactsResult)) {
             $placeholders = [':action:' => __trans('retrieve domain details'), ':type:' => 'Namecheap'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         $contacts = $result->CommandResponse->DomainContactsResult;
         // create new Domain obj to return
-        $newDomain = new \FOSSBilling\Extension\Contract\Registrar\Domain();
+        $newDomain = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain();
 
         // set SLD and TLD
         $newDomain->setSld($domain->getSld());
@@ -339,10 +339,10 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         $newDomain->setRegistrationTime($domain->getRegistrationTime());
         $newDomain->setExpirationTime($domain->getExpirationTime());
 
-        $registrarContact = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
-        $adminContact = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
-        $techContact = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
-        $billingContact = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
+        $registrarContact = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
+        $adminContact = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
+        $techContact = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
+        $billingContact = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
 
         // Set contact data on our Domain obj using info from our API call
         foreach (['Registrant', 'Admin', 'Tech', 'AuxBilling'] as $contactType) {
@@ -405,17 +405,17 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     /**
      * Should return domain transfer code.
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function getEpp(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): never
+    public function getEpp(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): never
     {
-        throw new \FOSSBilling\Extension\Contract\Registrar\Exception(':type: does not support :action:', [':type:' => 'Namecheap', ':action:' => __trans('retrieving the transfer code')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception(':type: does not support :action:', [':type:' => 'Namecheap', ':action:' => __trans('retrieving the transfer code')]);
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function registerDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function registerDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'Command' => 'namecheap.domains.create',
@@ -441,15 +441,15 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         foreach (['Registrant', 'Admin', 'Tech', 'AuxBilling'] as $contactType) {
             $c = $domain->getContactRegistrar();
 
-            if ($contactType == 'Admin' && $domain->getContactAdmin() instanceof \FOSSBilling\Extension\Contract\Registrar\Domain\Contact) {
+            if ($contactType == 'Admin' && $domain->getContactAdmin() instanceof \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact) {
                 $c = $domain->getContactAdmin();
             }
 
-            if ($contactType == 'Tech' && $domain->getContactTech() instanceof \FOSSBilling\Extension\Contract\Registrar\Domain\Contact) {
+            if ($contactType == 'Tech' && $domain->getContactTech() instanceof \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact) {
                 $c = $domain->getContactTech();
             }
 
-            if ($contactType == 'AuxBilling' && $domain->getContactBilling() instanceof \FOSSBilling\Extension\Contract\Registrar\Domain\Contact) {
+            if ($contactType == 'AuxBilling' && $domain->getContactBilling() instanceof \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact) {
                 $c = $domain->getContactBilling();
             }
 
@@ -503,9 +503,9 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function renewDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function renewDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'Command' => 'namecheap.domains.renew',
@@ -522,19 +522,19 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     /**
      * Namecheap does not expose a domain deletion command through its API.
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function deleteDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): never
+    public function deleteDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): never
     {
-        throw new \FOSSBilling\Extension\Contract\Registrar\Exception(':type: does not support :action:', [':type:' => 'Namecheap', ':action:' => __trans('deleting domains')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception(':type: does not support :action:', [':type:' => 'Namecheap', ':action:' => __trans('deleting domains')]);
     }
 
     /**
      * @return array{enabled: bool, id: string}
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    private function getPrivacyInfo(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): array
+    private function getPrivacyInfo(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): array
     {
         $params = [
             'DomainName' => $domain->getName(),
@@ -551,15 +551,15 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         }
         $placeholders = [':action:' => __trans('retrieve privacy information'), ':type:' => 'Namecheap'];
 
-        throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+        throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
     }
 
     /**
      * @return bool
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function enablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function enablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $privacyInfo = $this->getPrivacyInfo($domain);
 
@@ -582,9 +582,9 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     /**
      * @return bool
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function disablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function disablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $privacyInfo = $this->getPrivacyInfo($domain);
 
@@ -604,9 +604,9 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function getLock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function getLock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'DomainName' => $domain->getName(),
@@ -616,16 +616,16 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         if (!isset($result->CommandResponse->DomainGetRegistrarLockResult['RegistrarLockStatus'])) {
             $placeholders = [':action:' => __trans('get the domain lock status'), ':type:' => 'Namecheap'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         return $result->CommandResponse->DomainGetRegistrarLockResult['RegistrarLockStatus'] == 'true';
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function lock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function lock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         if ($this->getLock($domain) == 'true') {
             return true;
@@ -641,7 +641,7 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         if (!isset($result->CommandResponse->DomainSetRegistrarLockResult['IsSuccess'])) {
             $placeholders = [':action:' => __trans('set the domain lock status'), ':type:' => 'Namecheap'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
         if ($result->CommandResponse->DomainGetRegistrarLockResult['IsSuccess'] == 'true') {
             $domain->setLocked('true');
@@ -653,9 +653,9 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function unlock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function unlock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         if ($this->getLock($domain) == 'false') {
             return true;
@@ -671,7 +671,7 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
         if (!isset($result->CommandResponse->DomainSetRegistrarLockResult['IsSuccess'])) {
             $placeholders = [':action:' => __trans('set the domain lock status'), ':type:' => 'Namecheap'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
         if ($result->CommandResponse->DomainGetRegistrarLockResult['IsSuccess'] == 'true') {
             $domain->setLocked('false');
@@ -686,9 +686,9 @@ class Namecheap extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstrac
      * Checks if tld is compatible with namecheaps transfer api and
      * if the domain is not available for registration (meaning hopefully the client owns it).
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
-    public function isDomaincanBeTransferred(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomaincanBeTransferred(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         return in_array($domain->getTld(), [
             '.biz', '.ca', '.cc', '.co', '.co.uk', '.com', '.com.es',

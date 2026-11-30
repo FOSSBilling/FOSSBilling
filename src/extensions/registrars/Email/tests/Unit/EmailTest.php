@@ -24,16 +24,16 @@ function createEmailAdapter(array $options, ?callable $respond = null): FOSSBill
     };
 }
 
-function createEmailDomain(): FOSSBilling\Extension\Contract\Registrar\Domain
+function createEmailDomain(): FOSSBilling\Core\Extension\Contract\Registrar\Domain
 {
-    return (new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com');
+    return (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com');
 }
 
 test('the Email adapter refuses availability checks when RDAP lookups are disabled', function (): void {
     $adapter = createEmailAdapter([]);
 
     $adapter->isDomainAvailable(createEmailDomain());
-})->throws(FOSSBilling\Extension\Contract\Registrar\Exception::class);
+})->throws(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 
 function createEmailRdapResponder(callable $domainResponse): callable
 {
@@ -60,7 +60,7 @@ test('the Email adapter throws when RDAP cannot determine availability', functio
     $adapter = createEmailAdapter(['use_rdap' => '1'], createEmailRdapResponder(fn (): MockResponse => new MockResponse('', ['http_code' => 429])));
 
     $adapter->isDomainAvailable(createEmailDomain());
-})->throws(FOSSBilling\Extension\Contract\Registrar\Exception::class);
+})->throws(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 
 test('the Email adapter allows transfers when RDAP lookups are disabled', function (): void {
     $adapter = createEmailAdapter([]);

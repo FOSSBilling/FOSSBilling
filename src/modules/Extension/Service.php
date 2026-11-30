@@ -26,7 +26,7 @@ use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Enums\ExtensionType;
 use FOSSBilling\Core\Filesystem\ZipExtractor;
 use FOSSBilling\Core\System\Config;
-use FOSSBilling\Extension\Contract\HasLifecycle;
+use FOSSBilling\Core\Extension\Contract\HasLifecycle;
 use FOSSBilling\Extension\ExtensionType as BundleType;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Exception\IOException;
@@ -452,16 +452,7 @@ class Service implements InjectionAwareInterface
             'has_settings' => false,
         ];
 
-        $bundleType = BundleType::tryFrom((string) $ext->getType());
-        // Map canonical stored types (payment-gateway, etc.) to bundle types (gateway, etc.) for BC.
-        if ($bundleType === null) {
-            $bundleType = match ($ext->getType()) {
-                ExtensionType::PaymentGateway->value => BundleType::Gateway,
-                ExtensionType::ServerManager->value => BundleType::Manager,
-                ExtensionType::DomainRegistrar->value => BundleType::Registrar,
-                default => null,
-            };
-        }
+        $bundleType = BundleType::fromCanonical((string) $ext->getType());
         switch ($ext->getType()) {
             case ExtensionType::Module->value:
                 $mod = $this->di['mod']($ext->getName());
@@ -1148,15 +1139,7 @@ class Service implements InjectionAwareInterface
         $basePath = $this->getExtensionBasePath($type);
         // New self-contained bundles (gateway/registrar/manager) live under src/extensions;
         // legacy payment gateways lived under src/library. Both use ucfirst(id) layout.
-        $bundleType = BundleType::tryFrom($type);
-        if ($bundleType === null) {
-            $bundleType = match ($type) {
-                ExtensionType::PaymentGateway->value => BundleType::Gateway,
-                ExtensionType::ServerManager->value => BundleType::Manager,
-                ExtensionType::DomainRegistrar->value => BundleType::Registrar,
-                default => null,
-            };
-        }
+        $bundleType = BundleType::fromCanonical($type);
         if ($bundleType instanceof BundleType) {
             // getExtensionBasePath already resolved to the bundle directory; join the id.
             // BundleType::pathFor does the same; use basePath for consistency with $includeMessagesSubdir handling.
@@ -1180,15 +1163,7 @@ class Service implements InjectionAwareInterface
 
     private function getExtensionBasePath(string $type): string
     {
-        $bundleType = BundleType::tryFrom($type);
-        if ($bundleType === null) {
-            $bundleType = match ($type) {
-                ExtensionType::PaymentGateway->value => BundleType::Gateway,
-                ExtensionType::ServerManager->value => BundleType::Manager,
-                ExtensionType::DomainRegistrar->value => BundleType::Registrar,
-                default => null,
-            };
-        }
+        $bundleType = BundleType::fromCanonical($type);
         if ($bundleType instanceof BundleType) {
             return $bundleType->directory();
         }

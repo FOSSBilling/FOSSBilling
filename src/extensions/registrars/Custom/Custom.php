@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension\Registrar\Custom;
 
-class Custom extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
+class Custom extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
     public $config = [
         'use_rdap' => false,
@@ -36,7 +36,7 @@ class Custom extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         ];
     }
 
-    public function isDomaincanBeTransferred(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomaincanBeTransferred(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Checking if domain can be transferred: ' . $domain->getName());
 
@@ -51,7 +51,7 @@ class Custom extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return true;
     }
 
-    public function isDomainAvailable(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function isDomainAvailable(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $this->getLog()->debug('Checking domain availability: ' . $domain->getName());
 
@@ -62,7 +62,7 @@ class Custom extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->getRdap()->isDomainAvailable($domain->getName()) ?? true;
     }
 
-    public function modifyNs(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyNs(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Modifying nameservers: ' . $domain->getName());
         $this->getLog()->debug('Ns1: ' . $domain->getNs1());
@@ -73,7 +73,7 @@ class Custom extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return true;
     }
 
-    public function transferDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function transferDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Transfering domain: ' . $domain->getName());
         $this->getLog()->debug('Epp code: ' . $domain->getEpp());
@@ -81,7 +81,7 @@ class Custom extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return true;
     }
 
-    public function getDomainDetails(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function getDomainDetails(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $this->getLog()->debug('Getting domain details: ' . $domain->getName());
 
@@ -96,63 +96,63 @@ class Custom extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $domain;
     }
 
-    public function deleteDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function deleteDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Removing domain: ' . $domain->getName());
 
         return true;
     }
 
-    public function registerDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function registerDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Registering domain: ' . $domain->getName() . ' for ' . $domain->getRegistrationPeriod() . ' years');
 
         return true;
     }
 
-    public function renewDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function renewDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Renewing domain: ' . $domain->getName());
 
         return true;
     }
 
-    public function modifyContact(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyContact(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Updating contact info: ' . $domain->getName());
 
         return true;
     }
 
-    public function enablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function enablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Enabling Privacy protection: ' . $domain->getName());
 
         return true;
     }
 
-    public function disablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function disablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Disabling Privacy protection: ' . $domain->getName());
 
         return true;
     }
 
-    public function getEpp(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): string
+    public function getEpp(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): string
     {
         $this->getLog()->debug('Retrieving domain transfer code: ' . $domain->getName());
 
         return '';
     }
 
-    public function lock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function lock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Locking domain: ' . $domain->getName());
 
         return true;
     }
 
-    public function unlock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function unlock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Unlocking: ' . $domain->getName());
 

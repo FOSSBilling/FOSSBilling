@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension\Manager\Hestia;
 
-class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
+class Hestia extends \FOSSBilling\Core\Extension\Contract\Server\Manager
 {
     /**
      * Return server manager parameters.
@@ -59,7 +59,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Returns link to reseller account management.
      */
-    public function getResellerLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getResellerLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         return $this->getLoginUrl();
     }
@@ -67,7 +67,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Returns link to account management page.
      */
-    public function getLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         return 'https://' . $this->_config['host'] . ':' . $this->getPort() . '/';
     }
@@ -97,7 +97,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
      * This method is called to check if configuration is correct
      * and class can connect to server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
     public function testConnection(): bool
     {
@@ -111,7 +111,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         // Make request and check sys info
         $result = $this->request($postVars);
         if (intval($result) != 0) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'HestiaCP']);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'HestiaCP']);
         }
 
         return true;
@@ -119,9 +119,9 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
 
     /**
      * Methods retrieves information from server, assign's new values to
-     * cloned \FOSSBilling\Extension\Contract\Server\Account object and returns it.
+     * cloned \FOSSBilling\Core\Extension\Contract\Server\Account object and returns it.
      */
-    public function synchronizeAccount(\FOSSBilling\Extension\Contract\Server\Account $account): \FOSSBilling\Extension\Contract\Server\Account
+    public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): \FOSSBilling\Core\Extension\Contract\Server\Account
     {
         $this->getLog()->info('Synchronizing account with server ' . $account->getUsername());
 
@@ -135,9 +135,9 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return true
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function createAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function createAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $client = $account->getClient();
 
@@ -164,7 +164,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         } else {
             $placeholders = [':action:' => __trans('create user'), ':type:' => 'HestiaCP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         if (intval($result2) !== 0) {
@@ -177,11 +177,11 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
             if (intval($result3) !== 0) {
                 $placeholders = [':action1:' => __trans('delete domain'), ':action2:' => __trans('create domain'), ':type:' => 'HestiaCP'];
 
-                throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action1: on the :type: server after failed to :action2:, check the error logs for further details', $placeholders);
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action1: on the :type: server after failed to :action2:, check the error logs for further details', $placeholders);
             }
             $placeholders = [':action:' => __trans('create domain'), ':type:' => 'HestiaCP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -190,9 +190,9 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Suspend account on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function suspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         // Prepare POST query
         $postVars = [
@@ -208,7 +208,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         if (intval($result) !== 0 && intval($result) !== 6) {
             $placeholders = [':action:' => __trans('suspend account'), ':type:' => 'HestiaCP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -217,9 +217,9 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Unsuspend account on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function unsuspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function unsuspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         // Prepare POST query
         $postVars = [
@@ -232,7 +232,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         if (intval($result) !== 0) {
             $placeholders = [':action:' => __trans('unsuspend account'), ':type:' => 'HestiaCP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -241,9 +241,9 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Cancel account on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function cancelAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         // Prepare POST query
         $postVars = [
@@ -257,7 +257,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         if (intval($result) !== 0 && intval($result) !== 3) {
             $placeholders = [':action:' => __trans('cancel account'), ':type:' => 'HestiaCP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -266,9 +266,9 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Change account package on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function changeAccountPackage(\FOSSBilling\Extension\Contract\Server\Account $account, \FOSSBilling\Extension\Contract\Server\Package $package): bool
+    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
     {
         // Prepare POST query
         $postVars = [
@@ -283,7 +283,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         if (intval($result) !== 0) {
             $placeholders = [':action:' => __trans('change account package'), ':type:' => 'HestiaCP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -292,29 +292,29 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Change account username on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function changeAccountUsername(\FOSSBilling\Extension\Contract\Server\Account $account, $newUsername): never
+    public function changeAccountUsername(\FOSSBilling\Core\Extension\Contract\Server\Account $account, $newUsername): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'HestiaCP', ':action:' => __trans('username changes')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'HestiaCP', ':action:' => __trans('username changes')]);
     }
 
     /**
      * Change account domain on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function changeAccountDomain(\FOSSBilling\Extension\Contract\Server\Account $account, $newDomain): never
+    public function changeAccountDomain(\FOSSBilling\Core\Extension\Contract\Server\Account $account, $newDomain): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'HestiaCP', ':action:' => __trans('changing the account domain')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'HestiaCP', ':action:' => __trans('changing the account domain')]);
     }
 
     /**
      * Change account password on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function changeAccountPassword(\FOSSBilling\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
     {
         // Prepare POST query
         $postVars = [
@@ -328,7 +328,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         if (intval($result) !== 0) {
             $placeholders = [':action:' => __trans('change account password'), ':type:' => 'HestiaCP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -337,15 +337,15 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Change account IP on server.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function changeAccountIp(\FOSSBilling\Extension\Contract\Server\Account $account, string $newIp): never
+    public function changeAccountIp(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newIp): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'HestiaCP', ':action:' => __trans('changing the account IP')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'HestiaCP', ':action:' => __trans('changing the account IP')]);
     }
 
     /**
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
     private function request($params): mixed
     {
@@ -379,7 +379,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
         $result = $response->getContent();
 
         if (str_contains($result, 'Error')) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'HestiaCP']);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'HestiaCP']);
         } elseif (intval($result) !== 0) {
             $this->getLog()->error("HestiaCP returned error code $result for the " . $params['cmd'] . ' command');
         }

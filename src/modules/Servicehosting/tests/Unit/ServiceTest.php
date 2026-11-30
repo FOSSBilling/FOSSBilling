@@ -221,7 +221,7 @@ describe('hosting activation', function (): void {
     test('action activate creates the account when it has not been provisioned yet', function (): void {
         $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->with('example.com')->andReturn('example');
 
-        $account = (new \FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+        $account = (new \FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
         $adapterMock = Mockery::mock(\FOSSBilling\Extension\Manager\Custom\Custom::class);
         $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
@@ -241,17 +241,17 @@ describe('hosting activation', function (): void {
 
         $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
 
-        $account = (new \FOSSBilling\Extension\Contract\Server\Account())->setUsername('example')->setIp('10.0.0.1');
+        $account = (new \FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example')->setIp('10.0.0.1');
         $adapterMock = Mockery::mock(\FOSSBilling\Extension\Manager\Custom\Custom::class);
         $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
-        $adapterMock->shouldReceive('createAccount')->once()->andReturnUsing(function (\FOSSBilling\Extension\Contract\Server\Account $account) use ($mutation): bool {
+        $adapterMock->shouldReceive('createAccount')->once()->andReturnUsing(function (\FOSSBilling\Core\Extension\Contract\Server\Account $account) use ($mutation): bool {
             if ($mutation === 'creation') {
                 $account->setUsername('client@example.com')->setIp('203.0.113.10');
             }
 
             return true;
         });
-        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturnUsing(function (\FOSSBilling\Extension\Contract\Server\Account $account) use ($mutation): \FOSSBilling\Extension\Contract\Server\Account {
+        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturnUsing(function (\FOSSBilling\Core\Extension\Contract\Server\Account $account) use ($mutation): \FOSSBilling\Core\Extension\Contract\Server\Account {
             if ($mutation === 'synchronization') {
                 return $account->setUsername('client@example.com')->setIp('203.0.113.10');
             }
@@ -276,10 +276,10 @@ describe('hosting activation', function (): void {
         $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
         $adapterMock->shouldReceive('createAccount')->once()->andReturnTrue();
         if ($managerClass === \FOSSBilling\Extension\Manager\Custom\Custom::class) {
-            $adapterMock->shouldReceive('synchronizeAccount')->once()->andThrow(new \FOSSBilling\Extension\Contract\Server\Exception('Server unavailable'));
+            $adapterMock->shouldReceive('synchronizeAccount')->once()->andThrow(new \FOSSBilling\Core\Extension\Contract\Server\Exception('Server unavailable'));
         }
 
-        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, (new \FOSSBilling\Extension\Contract\Server\Account())->setUsername('example')]);
+        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, (new \FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example')]);
 
         $result = $this->service->action_activate($this->order);
 
@@ -298,7 +298,7 @@ describe('hosting activation', function (): void {
         $this->serverManager->shouldNotReceive('getPasswordLength');
         $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
 
-        $account = (new \FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+        $account = (new \FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
         $adapterMock = Mockery::mock(\FOSSBilling\Extension\Manager\Custom\Custom::class);
         $adapterMock->shouldNotReceive('prepareAccountCreation');
@@ -333,12 +333,12 @@ describe('hosting activation', function (): void {
 
         $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
 
-        $account = (new \FOSSBilling\Extension\Contract\Server\Account())->setUsername('example')->setIp('10.0.0.1');
+        $account = (new \FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example')->setIp('10.0.0.1');
 
         $adapterMock = Mockery::mock(\FOSSBilling\Extension\Manager\Custom\Custom::class);
         $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
         $adapterMock->shouldReceive('createAccount')->once()->andReturnTrue();
-        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturn(new \FOSSBilling\Extension\Contract\Server\Account());
+        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturn(new \FOSSBilling\Core\Extension\Contract\Server\Account());
 
         $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, $account]);
 
@@ -358,7 +358,7 @@ describe('hosting activation', function (): void {
         $this->serverManager->shouldNotReceive('getPasswordLength');
         $this->serverManager->shouldNotReceive('generateUsername');
 
-        $account = (new \FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+        $account = (new \FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
         $adapterMock = Mockery::mock(\FOSSBilling\Extension\Manager\Custom\Custom::class);
         $adapterMock->shouldNotReceive('prepareAccountCreation');
@@ -427,9 +427,9 @@ test('action suspend', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('suspendAccount')->once()->with(Mockery::on(
-        fn (FOSSBilling\Extension\Contract\Server\Account $account): bool => $account->getNote() === 'Non-payment'
+        fn (FOSSBilling\Core\Extension\Contract\Server\Account $account): bool => $account->getNote() === 'Non-payment'
     ));
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
 
     $serviceMock->setDi($di);
@@ -472,7 +472,7 @@ test('action unsuspend', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('unsuspendAccount')->atLeast()->once();
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
 
     $serviceMock->setDi($di);
@@ -515,7 +515,7 @@ test('action cancel', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('cancelAccount')->atLeast()->once();
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
 
     $serviceMock->setDi($di);
@@ -630,9 +630,9 @@ test('change account plan', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('changeAccountPackage')->atLeast()->once();
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
-    $serviceMock->shouldReceive('getServerPackage')->atLeast()->once()->andReturn(new FOSSBilling\Extension\Contract\Server\Package());
+    $serviceMock->shouldReceive('getServerPackage')->atLeast()->once()->andReturn(new FOSSBilling\Core\Extension\Contract\Server\Package());
 
     $serviceMock->setDi($di);
     $result = $serviceMock->changeAccountPlan($orderModel, $model, $modelHp);
@@ -654,7 +654,7 @@ test('change account username', function (): void {
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('changeAccountUsername')->atLeast()->once();
 
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
 
     $emMock = Mockery::mock(EntityManagerInterface::class);
@@ -697,7 +697,7 @@ test('change account ip', function (): void {
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('changeAccountIp')->atLeast()->once();
 
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
 
     $emMock = Mockery::mock(EntityManagerInterface::class);
@@ -741,7 +741,7 @@ test('change account domain', function (): void {
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('changeAccountDomain')->atLeast()->once();
 
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
 
     $emMock = Mockery::mock(EntityManagerInterface::class);
@@ -785,7 +785,7 @@ test('change account password', function (): void {
     $serverManagerMock = Mockery::mock(FOSSBilling\Extension\Manager\Custom\Custom::class);
     $serverManagerMock->shouldReceive('changeAccountPassword')->atLeast()->once();
 
-    $AMresultArray = [$serverManagerMock, new FOSSBilling\Extension\Contract\Server\Account()];
+    $AMresultArray = [$serverManagerMock, new FOSSBilling\Core\Extension\Contract\Server\Account()];
     $serviceMock->shouldReceive('_getAM')->atLeast()->once()->andReturn($AMresultArray);
 
     $emMock = Mockery::mock(EntityManagerInterface::class);
@@ -821,11 +821,11 @@ test('sync', function (): void {
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
 
-    $accountObj = new FOSSBilling\Extension\Contract\Server\Account();
+    $accountObj = new FOSSBilling\Core\Extension\Contract\Server\Account();
     $accountObj->setUsername('testUser1');
     $accountObj->setIp('1.1.1.1');
 
-    $accountObj2 = new FOSSBilling\Extension\Contract\Server\Account();
+    $accountObj2 = new FOSSBilling\Core\Extension\Contract\Server\Account();
     $accountObj2->setUsername('testUser2');
     $accountObj2->setIp('2.2.2.2');
 
@@ -853,11 +853,11 @@ test('manual sync reports unsupported synchronization', function (string $manage
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('_getAM')->once()->andReturn([
         Mockery::mock($managerClass)->makePartial(),
-        new \FOSSBilling\Extension\Contract\Server\Account(),
+        new \FOSSBilling\Core\Extension\Contract\Server\Account(),
     ]);
 
     expect(fn () => $service->sync(createEntity(Order::class), new ServiceHosting()))
-        ->toThrow(\FOSSBilling\Extension\Contract\Server\UnsupportedOperationException::class);
+        ->toThrow(\FOSSBilling\Core\Extension\Contract\Server\UnsupportedOperationException::class);
 })->with([\FOSSBilling\Extension\Manager\Plesk\Plesk::class, \FOSSBilling\Extension\Manager\Directadmin\Directadmin::class]);
 
 test('to api array', function (): void {
@@ -1377,7 +1377,7 @@ test('get server package', function (): void {
 
     $service->setDi($di);
     $result = $service->getServerPackage($model);
-    expect($result)->toBeInstanceOf(FOSSBilling\Extension\Contract\Server\Package::class);
+    expect($result)->toBeInstanceOf(FOSSBilling\Core\Extension\Contract\Server\Package::class);
 });
 
 test('get server manager with log', function (): void {
@@ -2226,11 +2226,11 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $serverRepo->shouldReceive('find')->andReturn(new ServiceHostingServer());
     $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
     $hosting->shouldReceive('_getAM')->times($timedOut ? 3 : 4)->andReturnUsing(function () use (&$model, $manager): array {
-        $account = (new \FOSSBilling\Extension\Contract\Server\Account())
+        $account = (new \FOSSBilling\Core\Extension\Contract\Server\Account())
             ->setUsername($model->getUsername())->setPassword($model->getPass())
             ->setDomain('example.com')->setReseller(true)
-            ->setClient((new \FOSSBilling\Extension\Contract\Server\Client())->setEmail('client@example.com'))
-            ->setPackage((new \FOSSBilling\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']));
+            ->setClient((new \FOSSBilling\Core\Extension\Contract\Server\Client())->setEmail('client@example.com'))
+            ->setPackage((new \FOSSBilling\Core\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']));
 
         return [$manager, $account];
     });
@@ -2251,7 +2251,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $provision = fn () => $uncancel ? $orderService->uncancelFromOrder($order) : $orderService->createFromOrder($order);
 
     for ($attempt = 0; $attempt < ($timedOut ? 1 : 2); ++$attempt) {
-        expect($provision)->toThrow($timedOut ? Symfony\Component\HttpClient\Exception\TransportException::class : ($failedStep === 'createacct' ? \FOSSBilling\Extension\Contract\Server\Exception::class : \FOSSBilling\Extension\Contract\Server\PartialProvisioningException::class));
+        expect($provision)->toThrow($timedOut ? Symfony\Component\HttpClient\Exception\TransportException::class : ($failedStep === 'createacct' ? \FOSSBilling\Core\Extension\Contract\Server\Exception::class : \FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException::class));
         expect($order->getStatus())->toBe($uncancel ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP)
             ->and($snapshot->getUsername())->toBe('example')
             ->and($snapshot->getProvisioningStep())->toBe($failedStep === 'createacct' || $timedOut ? 'create' : $failedStep);
@@ -2292,11 +2292,11 @@ test('uncancel does not save credentials when account creation fails', function 
     $adapter = Mockery::mock(\FOSSBilling\Extension\Manager\Custom\Custom::class);
     $adapter->shouldReceive('prepareAccountCreation')->once()->passthru();
     $adapter->shouldReceive('getPasswordLength')->andReturn(12);
-    $adapter->shouldReceive('createAccount')->once()->andReturnUsing(function (\FOSSBilling\Extension\Contract\Server\Account $account) use ($model): never {
+    $adapter->shouldReceive('createAccount')->once()->andReturnUsing(function (\FOSSBilling\Core\Extension\Contract\Server\Account $account) use ($model): never {
         expect($account->getPassword())->not->toBe('********')
             ->and($model->getPass())->toBe('********');
 
-        throw new \FOSSBilling\Extension\Contract\Server\Exception('Creation failed');
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Creation failed');
     });
     $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
     $serverRepo->shouldReceive('find')->andReturn(new ServiceHostingServer());
@@ -2308,10 +2308,10 @@ test('uncancel does not save credentials when account creation fails', function 
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('action_create')->once()->andReturn($model);
     $service->shouldReceive('getServerManager')->andReturn($adapter);
-    $service->shouldReceive('_getAM')->once()->andReturn([$adapter, (new \FOSSBilling\Extension\Contract\Server\Account())->setUsername('example')]);
+    $service->shouldReceive('_getAM')->once()->andReturn([$adapter, (new \FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example')]);
     $service->setDi($di);
 
-    expect(fn () => $service->action_uncancel($order))->toThrow(\FOSSBilling\Extension\Contract\Server\Exception::class)
+    expect(fn () => $service->action_uncancel($order))->toThrow(\FOSSBilling\Core\Extension\Contract\Server\Exception::class)
         ->and($model->getPass())->toBe('********')
         ->and($model->getUsername())->toBeNull()
         ->and($model->getProvisioningStep())->toBeNull();

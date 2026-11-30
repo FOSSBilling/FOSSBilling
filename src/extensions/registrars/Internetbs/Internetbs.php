@@ -6,7 +6,7 @@ namespace FOSSBilling\Extension\Registrar\Internetbs;
 
 use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
 
-class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
+class Internetbs extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
     public $config = [
         'apikey' => null,
@@ -19,14 +19,14 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
             $this->config['apikey'] = $options['apikey'];
             unset($options['apikey']);
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Internetbs', ':missing' => 'Internetbs API key'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Internetbs', ':missing' => 'Internetbs API key'], 3001);
         }
 
         if (isset($options['password']) && !empty($options['password'])) {
             $this->config['password'] = $options['password'];
             unset($options['password']);
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Internetbs', ':missing' => 'Internetbs API password'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Internetbs', ':missing' => 'Internetbs API password'], 3001);
         }
     }
 
@@ -51,7 +51,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         ];
     }
 
-    public function isDomainAvailable(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomainAvailable(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'domain' => $domain->getName(),
@@ -62,7 +62,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'AVAILABLE';
     }
 
-    public function isDomaincanBeTransferred(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomaincanBeTransferred(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'domain' => $domain->getName(),
@@ -75,7 +75,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'UNAVAILABLE';
     }
 
-    public function modifyNs(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyNs(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'domain' => $domain->getName(),
@@ -94,7 +94,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'SUCCESS';
     }
 
-    public function modifyContact(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyContact(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $c = $domain->getContactRegistrar();
 
@@ -123,7 +123,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'SUCCESS';
     }
 
-    public function transferDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function transferDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $c = $domain->getContactRegistrar();
 
@@ -154,7 +154,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'SUCCESS';
     }
 
-    public function getDomainDetails(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function getDomainDetails(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [
             'domain' => $domain->getName(),
@@ -167,15 +167,15 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         }
         $placeholders = [':action:' => __trans('get domain details'), ':type:' => 'Internetbs'];
 
-        throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+        throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
     }
 
-    public function deleteDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): never
+    public function deleteDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): never
     {
-        throw new \FOSSBilling\Extension\Contract\Registrar\Exception(':type: does not support :action:', [':type:' => 'Internet.bs', ':action:' => __trans('deleting domains')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception(':type: does not support :action:', [':type:' => 'Internet.bs', ':action:' => __trans('deleting domains')]);
     }
 
-    public function registerDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function registerDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $c = $domain->getContactRegistrar();
 
@@ -255,7 +255,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
                || ($result['product_0_status'] == 'SUCCESS');
     }
 
-    public function renewDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function renewDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'domain' => $domain->getName(),
@@ -266,7 +266,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['product_0_status'] == 'SUCCESS';
     }
 
-    public function enablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function enablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $cmd = '/Domain/PrivateWhois/Enable';
 
@@ -279,7 +279,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'SUCCESS';
     }
 
-    public function disablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function disablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $cmd = '/Domain/PrivateWhois/Disable';
 
@@ -292,14 +292,14 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'SUCCESS';
     }
 
-    public function getEpp(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function getEpp(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $d = $this->getDomainDetails($domain);
 
         return $d->getEpp();
     }
 
-    public function lock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function lock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $cmd = '/Domain/RegistrarLock/Enable';
         $params = [
@@ -310,7 +310,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         return $result['status'] == 'SUCCESS';
     }
 
-    public function unlock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function unlock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $cmd = '/Domain/RegistrarLock/Disable';
         $params = [
@@ -341,7 +341,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
                 'body' => $params,
             ]);
         } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
+            $e = new \FOSSBilling\Core\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
             $this->getLog()->error($e->getMessage());
 
             throw $e;
@@ -369,7 +369,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
 
         if (array_key_exists('status', $result)
             && ($result['status'] == 'FAILURE')) {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception($result['message']);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception($result['message']);
         }
 
         if ($this->isTestEnv()) {
@@ -399,9 +399,9 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
     /**
      * Creates domain object from received data array.
      *
-     * @return \FOSSBilling\Extension\Contract\Registrar\Domain
+     * @return \FOSSBilling\Core\Extension\Contract\Registrar\Domain
      */
-    private function _createDomainObj($result, \FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    private function _createDomainObj($result, \FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $type = 'contacts_registrant_';
         $tel = explode('.', (string) ($result[$type . 'phonenumber'] ?? ''), 2);
@@ -425,7 +425,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
             $result['transferauthinfo'] = '';
         }
 
-        $c = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
+        $c = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
         $c->setName($name)
           ->setEmail($result[$type . 'email'] ?? '')
           ->setCompany($result[$type . 'organization'])

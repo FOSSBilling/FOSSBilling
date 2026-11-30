@@ -19,7 +19,7 @@ use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
  *
  * @see https://api.docs.cpanel.net/whm/introduction
  */
-class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
+class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
 {
     /**
      * Returns the form configuration for the WHM (cPanel) server manager.
@@ -59,20 +59,20 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
      * Initializes the WHM server manager.
      * Checks if the necessary configuration options are set and throws an exception if any are missing.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if any necessary configuration options are missing
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if any necessary configuration options are missing
      */
     public function init(): void
     {
         if (empty($this->_config['host'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'cPanel WHM', ':missing' => 'hostname'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'cPanel WHM', ':missing' => 'hostname'], 2001);
         }
 
         if (empty($this->_config['username'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'cPanel WHM', ':missing' => 'username'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'cPanel WHM', ':missing' => 'username'], 2001);
         }
 
         if (empty($this->_config['password']) && empty($this->_config['accesshash'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'cPanel WHM', ':missing' => 'authentication credentials'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'cPanel WHM', ':missing' => 'authentication credentials'], 2001);
         }
 
         // If port not set, use WHM default.
@@ -82,11 +82,11 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Returns the login URL for a cPanel account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account The account for which to get the login URL. This parameter is currently not used.
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account The account for which to get the login URL. This parameter is currently not used.
      *
      * @return string the login URL
      */
-    public function getLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         if ($account) {
             $action = 'create_user_session';
@@ -104,7 +104,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
                 $this->getLog()->error('Unexpected API response: ' . print_r($response, true));
 
                 return 'https://' . $this->_config['host'] . '/cpanel';
-            } catch (\FOSSBilling\Extension\Contract\Server\Exception $e) {
+            } catch (\FOSSBilling\Core\Extension\Contract\Server\Exception $e) {
                 $this->getLog()->error("Failed to get login URL: {$e->getMessage()}.");
 
                 return 'https://' . $this->_config['host'] . '/cpanel';
@@ -117,11 +117,11 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Returns the login URL for a WHM reseller account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account The account for which to get the login URL. This parameter is currently not used.
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account The account for which to get the login URL. This parameter is currently not used.
      *
      * @return string the login URL
      */
-    public function getResellerLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getResellerLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         if ($account) {
             // API action for creating a user session
@@ -142,7 +142,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
                 $this->getLog()->error('Unexpected API response: ' . print_r($response, true));
 
                 return 'https://' . $this->_config['host'] . '/whm';
-            } catch (\FOSSBilling\Extension\Contract\Server\Exception $e) {
+            } catch (\FOSSBilling\Core\Extension\Contract\Server\Exception $e) {
                 $this->getLog()->error("Failed to get login URL: {$e->getMessage()}.");
 
                 return 'https://' . $this->_config['host'] . '/whm';
@@ -158,7 +158,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return true if the connection was successful
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
     public function testConnection(): bool
     {
@@ -198,15 +198,15 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
 
     /**
      * Synchronizes an account with the WHM server.
-     * Sends a request to the WHM server to get the account's details and updates the \FOSSBilling\Extension\Contract\Server\Account object accordingly.
+     * Sends a request to the WHM server to get the account's details and updates the \FOSSBilling\Core\Extension\Contract\Server\Account object accordingly.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be synchronized
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be synchronized
      *
-     * @return \FOSSBilling\Extension\Contract\Server\Account the updated account
+     * @return \FOSSBilling\Core\Extension\Contract\Server\Account the updated account
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request, or if the account does not exist on the WHM server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request, or if the account does not exist on the WHM server
      */
-    public function synchronizeAccount(\FOSSBilling\Extension\Contract\Server\Account $account): \FOSSBilling\Extension\Contract\Server\Account
+    public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): \FOSSBilling\Core\Extension\Contract\Server\Account
     {
         $this->getLog()->info('Synchronizing account {domain} {username} with server', ['domain' => $account->getDomain(), 'username' => $account->getUsername()]);
 
@@ -235,17 +235,17 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
 
     /**
      * Creates a new account on the WHM server.
-     * Sends a request to the WHM server to create a new account with the details provided in the \FOSSBilling\Extension\Contract\Server\Account object.
+     * Sends a request to the WHM server to create a new account with the details provided in the \FOSSBilling\Core\Extension\Contract\Server\Account object.
      * If the account is a reseller account, it also sets up the reseller and, if the hosting plan defines an
      * 'acl' custom value, assigns that ACL list to it.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account The account to be created. This object should contain all the necessary details for the new account.
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account The account to be created. This object should contain all the necessary details for the new account.
      *
      * @return bool returns true if the account was successfully created, false otherwise
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request, or if the response from the WHM server indicates an error
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request, or if the response from the WHM server indicates an error
      */
-    public function createAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function createAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         // Log the account creation
         $this->getLog()->info('Creating account ' . $account->getUsername());
@@ -285,16 +285,16 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
         return $result;
     }
 
-    public function prepareAccountCreation(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function prepareAccountCreation(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         if ($this->findProvisioningAccount($account) !== null) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The hosting account already exists. Check the server before activating this order.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The hosting account already exists. Check the server before activating this order.');
         }
 
         return true;
     }
 
-    private function findProvisioningAccount(\FOSSBilling\Extension\Contract\Server\Account $account): ?object
+    private function findProvisioningAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): ?object
     {
         $response = $this->request('listaccts', [
             'api.version' => 1,
@@ -303,7 +303,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
             'searchmethod' => 'exact',
         ]);
         if (($response->metadata->result ?? null) != 1 || !isset($response->data->acct) || !is_array($response->data->acct) || count($response->data->acct) > 1) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Could not verify the hosting account on the WHM server.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Could not verify the hosting account on the WHM server.');
         }
 
         if ($response->data->acct === []) {
@@ -311,22 +311,22 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
         }
         $existing = $response->data->acct[0] ?? null;
         if (!is_object($existing)) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Could not verify the hosting account on the WHM server.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Could not verify the hosting account on the WHM server.');
         }
 
         return $existing;
     }
 
-    public function resumeAccountProvisioning(\FOSSBilling\Extension\Contract\Server\Account $account, string $step): void
+    public function resumeAccountProvisioning(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $step): void
     {
         if (!in_array($step, ['create', 'setupreseller', 'setacls'], true) || ($step !== 'create' && !$account->getReseller())) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Invalid WHM provisioning step.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Invalid WHM provisioning step.');
         }
 
         $existing = $this->findProvisioningAccount($account);
         if ($step === 'create' && $existing === null) {
             if (!$this->createAccount($account)) {
-                throw new \FOSSBilling\Extension\Contract\Server\Exception('The server manager did not create the hosting account.');
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The server manager did not create the hosting account.');
             }
 
             return;
@@ -336,7 +336,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
             || ($existing->domain ?? null) !== $account->getDomain()
             || ($existing->owner ?? null) !== $this->_config['username']
             || ($existing->plan ?? null) !== $this->getPackageName($account->getPackage())) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The existing WHM account does not match this order. Check the server before retrying.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The existing WHM account does not match this order. Check the server before retrying.');
         }
 
         if ($step === 'create') {
@@ -358,20 +358,20 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
             }
         } catch (Throwable) {
             // createacct succeeded; preserve the pending step instead of creating the account again.
-            throw new \FOSSBilling\Extension\Contract\Server\PartialProvisioningException($step);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException($step);
         }
     }
 
     /**
      * Suspends an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be suspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be suspended
      *
      * @return bool returns true if the account was successfully suspended
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function suspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         // Log the suspension
         $this->getLog()->info('Suspending account ' . $account->getUsername());
@@ -392,13 +392,13 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Unsuspends an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be unsuspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be unsuspended
      *
      * @return bool returns true if the account was successfully unsuspended
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function unsuspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function unsuspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         // Log the unsuspension
         $this->getLog()->info('Activating account ' . $account->getUsername());
@@ -418,13 +418,13 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Cancels an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be cancelled
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be cancelled
      *
      * @return bool returns true if the account was successfully cancelled
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function cancelAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         // Log the cancellation
         $this->getLog()->info('Canceling account ' . $account->getUsername());
@@ -445,14 +445,14 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the package of an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which to change the package
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the new package
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which to change the package
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the new package
      *
      * @return bool returns true if the package was successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function changeAccountPackage(\FOSSBilling\Extension\Contract\Server\Account $account, \FOSSBilling\Extension\Contract\Server\Package $package): bool
+    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
     {
         // Log the package change
         $this->getLog()->info('Changing account ' . $account->getUsername() . ' package');
@@ -475,14 +475,14 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the password of an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which to change the password
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which to change the password
      * @param string                                         $newPassword the new password
      *
      * @return bool returns true if the password was successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function changeAccountPassword(\FOSSBilling\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
     {
         // Log the password change
         $this->getLog()->info('Changing account ' . $account->getUsername() . ' password');
@@ -500,7 +500,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
 
         // If the password change failed, throw an exception
         if (isset($result->passwd[0]) && $result->passwd[0]->status == 0) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception($result->passwd[0]->statusmsg);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception($result->passwd[0]->statusmsg);
         }
 
         return true;
@@ -509,14 +509,14 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the username of an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which to change the username
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which to change the username
      * @param string                                         $newUsername the new username
      *
      * @return bool returns true if the username was successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function changeAccountUsername(\FOSSBilling\Extension\Contract\Server\Account $account, string $newUsername): bool
+    public function changeAccountUsername(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newUsername): bool
     {
         // Log the username change
         $this->getLog()->info('Changing account ' . $account->getUsername() . ' username');
@@ -537,14 +537,14 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the domain of an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account   the account for which to change the domain
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which to change the domain
      * @param string                                         $newDomain the new domain
      *
      * @return bool returns true if the domain was successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function changeAccountDomain(\FOSSBilling\Extension\Contract\Server\Account $account, string $newDomain): bool
+    public function changeAccountDomain(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newDomain): bool
     {
         // Log the domain change
         $this->getLog()->info('Changing account ' . $account->getUsername() . ' domain');
@@ -565,14 +565,14 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the IP of an account on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which to change the IP
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which to change the IP
      * @param string                                         $newIp   the new IP
      *
      * @return bool returns true if the IP was successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    public function changeAccountIp(\FOSSBilling\Extension\Contract\Server\Account $account, string $newIp): bool
+    public function changeAccountIp(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newIp): bool
     {
         // Log the IP change
         $this->getLog()->info('Changing account ' . $account->getUsername() . ' ip');
@@ -595,7 +595,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return array an array of packages, each represented as an associative array of package details
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
     public function getPackages(): array
     {
@@ -644,14 +644,14 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
      * This method sends a request to the WHM server using the provided action and parameters.
      * It handles the creation of the HTTP client, the construction of the request URL and headers,
      * and the sending of the request. It also handles any errors that may occur during the request,
-     * logging them and throwing a \FOSSBilling\Extension\Contract\Server\Exception if necessary.
+     * logging them and throwing a \FOSSBilling\Core\Extension\Contract\Server\Exception if necessary.
      *
      * @param string $action the action to be performed on the WHM server
      * @param array  $params the parameters to be sent with the request
      *
      * @return mixed the response from the WHM server, decoded from JSON into a PHP variable
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request, or if the response from the WHM server indicates an error
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request, or if the response from the WHM server indicates an error
      */
     private function request(string $action, array $params = []): mixed
     {
@@ -684,7 +684,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
                 'body' => $params,
             ]);
         } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Extension\Contract\Server\Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
+            $e = new \FOSSBilling\Core\Extension\Contract\Server\Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
             $this->getLog()->error($e->getMessage());
 
             throw $e;
@@ -694,14 +694,14 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
         $body = $response->getContent();
         $json = json_decode($body);
 
-        // Check the response for errors and throw a \FOSSBilling\Extension\Contract\Server\Exception if any are found
+        // Check the response for errors and throw a \FOSSBilling\Core\Extension\Contract\Server\Exception if any are found
         if (!is_object($json)) {
             $msg = sprintf('Function call "%s" response is invalid, body: %s', $action, $body);
             $this->getLog()->critical($msg);
 
             $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         if (isset($json->cpanelresult->error)) {
@@ -746,7 +746,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
      * is translated to a dedicated exception so callers can handle it
      * without matching on message text.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
     private function throwWhmError(string $action, string $reason): never
     {
@@ -755,21 +755,21 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
         $message = 'Failed to :action: on the :type: server, check the error logs for further details';
 
         if ($action === 'addpkg' && str_contains(strtolower($reason), 'already exists')) {
-            throw new \FOSSBilling\Extension\Contract\Server\PackageExistsException($message, $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\PackageExistsException($message, $placeholders);
         }
 
-        throw new \FOSSBilling\Extension\Contract\Server\Exception($message, $placeholders);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception($message, $placeholders);
     }
 
     /**
      * Checks if a package exists on the WHM server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the package to check
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the package to check
      * @param bool                                           $create  whether to create the package if it does not exist
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if an error occurs during the request
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */
-    private function checkPackageExists(\FOSSBilling\Extension\Contract\Server\Package $package, bool $create = false): void
+    private function checkPackageExists(\FOSSBilling\Core\Extension\Contract\Server\Package $package, bool $create = false): void
     {
         // Get the name of the package
         $name = $this->getPackageName($package);
@@ -796,7 +796,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
 
             try {
                 $this->request('addpkg', $varHash);
-            } catch (\FOSSBilling\Extension\Contract\Server\PackageExistsException) {
+            } catch (\FOSSBilling\Core\Extension\Contract\Server\PackageExistsException) {
                 // listpkgs only returns packages visible to the API user, while
                 // addpkg fails globally when the name is taken. When the
                 // package already exists (e.g. created manually or by another
@@ -805,7 +805,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
                 try {
                     $this->request('editpkg', $varHash);
                     $this->getLog()->info('Updated existing WHM package {package}', ['package' => $name]);
-                } catch (\FOSSBilling\Extension\Contract\Server\Exception $editException) {
+                } catch (\FOSSBilling\Core\Extension\Contract\Server\Exception $editException) {
                     // The package exists but cannot be edited (e.g. owned by
                     // another user). Account creation can still use it, so do
                     // not block activation - just log and continue.
@@ -821,7 +821,7 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return array<string, mixed>
      */
-    private function buildPackageParams(\FOSSBilling\Extension\Contract\Server\Package $package, string $name): array
+    private function buildPackageParams(\FOSSBilling\Core\Extension\Contract\Server\Package $package, string $name): array
     {
         return [
             'name' => $name,
@@ -893,11 +893,11 @@ class Whm extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Generates a package name based on the WHM server's username and the package's name.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the package for which to generate a name
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the package for which to generate a name
      *
      * @return string the generated package name
      */
-    private function getPackageName(\FOSSBilling\Extension\Contract\Server\Package $package): string
+    private function getPackageName(\FOSSBilling\Core\Extension\Contract\Server\Package $package): string
     {
         return $this->_config['username'] . '_' . $package->getName();
     }

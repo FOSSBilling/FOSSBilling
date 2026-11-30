@@ -10,14 +10,14 @@
 
 declare(strict_types=1);
 
-use FOSSBilling\Extension\Contract\Payment\Checkout;
-use FOSSBilling\Extension\Contract\Payment\CheckoutRequest;
-use FOSSBilling\Extension\Contract\Payment\CheckoutUrls;
-use FOSSBilling\Extension\Contract\Payment\Context;
-use FOSSBilling\Extension\Contract\Payment\ContextAware;
-use FOSSBilling\Extension\Contract\Payment\Gateway;
-use FOSSBilling\Extension\Contract\Payment\InvoiceView;
-use FOSSBilling\Extension\Contract\Payment\SupportsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\Checkout;
+use FOSSBilling\Core\Extension\Contract\Payment\CheckoutRequest;
+use FOSSBilling\Core\Extension\Contract\Payment\CheckoutUrls;
+use FOSSBilling\Core\Extension\Contract\Payment\Context;
+use FOSSBilling\Core\Extension\Contract\Payment\ContextAware;
+use FOSSBilling\Core\Extension\Contract\Payment\Gateway;
+use FOSSBilling\Core\Extension\Contract\Payment\InvoiceView;
+use FOSSBilling\Core\Extension\Contract\Payment\SupportsSubscriptions;
 use FOSSBilling\Extension\Gateway\Custom\Custom;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;

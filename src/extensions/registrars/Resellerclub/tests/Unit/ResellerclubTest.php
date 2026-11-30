@@ -21,9 +21,9 @@ function createResellerclubAdapter(HttpClientInterface $httpClient): FOSSBilling
     };
 }
 
-function createResellerclubDomain(string $sld = 'example', string $tld = '.com'): FOSSBilling\Extension\Contract\Registrar\Domain
+function createResellerclubDomain(string $sld = 'example', string $tld = '.com'): FOSSBilling\Core\Extension\Contract\Registrar\Domain
 {
-    return (new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld($sld)->setTld($tld);
+    return (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld($sld)->setTld($tld);
 }
 
 test('isDomaincanBeTransferred returns false for a bare "false" response instead of throwing', function (): void {
@@ -70,10 +70,10 @@ test('a bare "null" response is not silently treated as a scalar', function (): 
     $adapter = createResellerclubAdapter($httpClient);
 
     expect(fn (): bool => $adapter->isDomaincanBeTransferred(createResellerclubDomain()))
-        ->toThrow(FOSSBilling\Extension\Contract\Registrar\Exception::class);
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 });
 
-test('a non-JSON response (e.g. an HTML error/rate-limit page) throws a \FOSSBilling\Extension\Contract\Registrar\Exception instead of leaking a JsonException', function (): void {
+test('a non-JSON response (e.g. an HTML error/rate-limit page) throws a \FOSSBilling\Core\Extension\Contract\Registrar\Exception instead of leaking a JsonException', function (): void {
     // A 2xx response whose body isn't valid JSON at all (an HTML error page,
     // a WAF block page, a truncated response) made toArray() throw Symfony's
     // raw JsonException uncaught - only the 4xx/5xx and bare-scalar cases were
@@ -82,7 +82,7 @@ test('a non-JSON response (e.g. an HTML error/rate-limit page) throws a \FOSSBil
     $adapter = createResellerclubAdapter($httpClient);
 
     expect(fn (): bool => $adapter->isDomaincanBeTransferred(createResellerclubDomain()))
-        ->toThrow(FOSSBilling\Extension\Contract\Registrar\Exception::class);
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 });
 
 test('a non-JSON response never logs the request URL, since it carries auth-userid and api-key in the query string', function (): void {
@@ -107,7 +107,7 @@ test('a non-JSON response never logs the request URL, since it carries auth-user
     $adapter->setLog($logger);
 
     expect(fn (): bool => $adapter->isDomaincanBeTransferred(createResellerclubDomain()))
-        ->toThrow(FOSSBilling\Extension\Contract\Registrar\Exception::class);
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 
     $logged = implode("\n", $logger->errorMessages);
     expect($logged)->not->toContain('secret') // the api-key configured in createResellerclubAdapter()
@@ -115,7 +115,7 @@ test('a non-JSON response never logs the request URL, since it carries auth-user
         ->and($logged)->not->toContain('api-key');
 });
 
-test('an error-object response still throws a \FOSSBilling\Extension\Contract\Registrar\Exception', function (): void {
+test('an error-object response still throws a \FOSSBilling\Core\Extension\Contract\Registrar\Exception', function (): void {
     $httpClient = new MockHttpClient(fn (): MockResponse => new MockResponse(json_encode([
         'status' => 'ERROR',
         'message' => 'Invalid API key',
@@ -123,7 +123,7 @@ test('an error-object response still throws a \FOSSBilling\Extension\Contract\Re
     $adapter = createResellerclubAdapter($httpClient);
 
     expect(fn (): bool => $adapter->isDomaincanBeTransferred(createResellerclubDomain()))
-        ->toThrow(FOSSBilling\Extension\Contract\Registrar\Exception::class);
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 });
 
 test('a GET request never logs its auth-userid/api-key in the debug-level "API REQUEST" log', function (): void {
@@ -156,9 +156,9 @@ test('a GET request never logs its auth-userid/api-key in the debug-level "API R
         ->and($logged)->toContain('api-key=');
 });
 
-function createResellerclubTestContact(): FOSSBilling\Extension\Contract\Registrar\Domain\Contact
+function createResellerclubTestContact(): FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact
 {
-    return (new FOSSBilling\Extension\Contract\Registrar\Domain\Contact())
+    return (new FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact())
         ->setName('Jane Doe')
         ->setEmail('jane@example.com')
         ->setAddress1('1 Example St')

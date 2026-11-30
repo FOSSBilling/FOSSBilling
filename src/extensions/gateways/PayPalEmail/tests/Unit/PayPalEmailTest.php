@@ -587,7 +587,7 @@ describe('PayPal subscription IPN handling', function (): void {
         expect(fn (): mixed => paypalProcessAdapter($di)->processTransaction($apiAdmin, 42, [
             'post' => ['txn_type' => 'subscr_signup', 'mc_currency' => 'USD'],
             'get' => signedPayPalGet(16, 2),
-        ], 2))->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class);
+        ], 2))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
     });
 
     test('cancellation for an unknown subscription logs a warning instead of throwing', function (): void {
@@ -686,7 +686,7 @@ describe('PayPal subscription IPN handling', function (): void {
         expect(fn (): mixed => paypalProcessAdapter($di)->processTransaction($apiAdmin, 42, [
             'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed'],
             'get' => signedPayPalGet(16, 2),
-        ], 2))->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal payment is missing transaction details');
+        ], 2))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal payment is missing transaction details');
     });
 
     test('completed subscription payment missing the subscription id throws before claiming', function (): void {
@@ -716,7 +716,7 @@ describe('PayPal subscription IPN handling', function (): void {
                 'mc_currency' => 'USD',
             ],
             'get' => signedPayPalGet(16, 2),
-        ], 2))->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal subscription payment is missing the subscription ID');
+        ], 2))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal subscription payment is missing the subscription ID');
     });
 
     test('processes a completed payment without re-claiming the row', function (): void {
@@ -855,7 +855,7 @@ describe('PayPal subscription IPN handling', function (): void {
                 'amount_currency' => 'MXN',
             ],
             'get' => signedPayPalGet(16, 2),
-        ], 2))->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal payment currency MXN does not match invoice currency USD');
+        ], 2))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal payment currency MXN does not match invoice currency USD');
     });
 
     test('recurring_payment_profile_created stores the subscription', function (): void {
@@ -935,7 +935,7 @@ describe('PayPal subscription IPN handling', function (): void {
                 'amount_currency' => 'MXN',
             ],
             'get' => signedPayPalGet(16, 2),
-        ], 2))->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal payment currency MXN does not match invoice currency USD');
+        ], 2))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal payment currency MXN does not match invoice currency USD');
     });
 
     test('signup without a period stores null when the invoice is not subscribable', function (): void {
@@ -1251,7 +1251,7 @@ describe('PayPal subscription IPN handling', function (): void {
                 'subscr_id' => 'I-OTHER',
             ],
             'get' => signedPayPalGet(16, 2),
-        ], 2))->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class, 'is not linked to invoice 16');
+        ], 2))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'is not linked to invoice 16');
     });
 
     test('subscription payment matching the stored invoice proceeds', function (): void {
@@ -1339,7 +1339,7 @@ describe('PayPal subscription IPN handling', function (): void {
             ],
             'get' => signedPayPalGet(16, 2),
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal payment is missing currency details');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal payment is missing currency details');
 
     test('isIpnDuplicate tolerates IPNs missing optional keys', function (): void {
         $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
@@ -1377,7 +1377,7 @@ describe('PayPal callback invoice binding', function (): void {
             'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed'],
             'get' => ['invoice_id' => 99, 'sig' => $sig],
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
 
     test('rejects a callback with no signature', function (): void {
         $apiAdmin = Mockery::mock();
@@ -1395,7 +1395,7 @@ describe('PayPal callback invoice binding', function (): void {
             'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed'],
             'get' => ['invoice_id' => 16],
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
 
     test('rejects a signature issued for a different gateway', function (): void {
         $apiAdmin = Mockery::mock();
@@ -1413,7 +1413,7 @@ describe('PayPal callback invoice binding', function (): void {
             'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed'],
             'get' => ['invoice_id' => 16, 'sig' => FOSSBilling\Core\Security\Credential::signCallbackParams(7, 16)],
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
 
     test('binds an unbound transaction to the verified invoice', function (): void {
         $updates = [];
@@ -1507,7 +1507,7 @@ describe('PayPal callback invoice binding', function (): void {
             'post' => ['txn_type' => 'recurring_payment_profile_cancel', 'subscr_id' => 'I-LEGACY'],
             'get' => ['invoice_id' => 99],
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
 
     test('rejects an unsigned callback for an unknown subscription', function (): void {
         $apiAdmin = Mockery::mock();
@@ -1525,7 +1525,7 @@ describe('PayPal callback invoice binding', function (): void {
             'post' => ['txn_type' => 'subscr_cancel', 'subscr_id' => 'I-UNKNOWN'],
             'get' => ['invoice_id' => 16],
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
 
     test('still requires an invoice when none is supplied', function (): void {
         $apiAdmin = Mockery::mock();
@@ -1543,7 +1543,7 @@ describe('PayPal callback invoice binding', function (): void {
             'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed'],
             'get' => [],
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal transaction is not associated with an invoice');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal transaction is not associated with an invoice');
 
     test('accepts a completed payment whose echoed item_number is stale and logs a warning', function (): void {
         $funds = [];
@@ -1632,7 +1632,7 @@ describe('PayPal callback invoice binding', function (): void {
             ],
             'get' => signedPayPalGet(16, 2),
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal invoice reference does not match invoice 16');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal invoice reference does not match invoice 16');
 
     test('accepts a completed payment whose echoed references match the invoice', function (): void {
         $funds = [];
@@ -1695,7 +1695,7 @@ describe('PayPal callback invoice binding', function (): void {
         expect($adapter->getInvoiceId(['get' => signedPayPalGet(16, 2)]))->toBe(16);
         expect($adapter->getInvoiceId(['get' => []]))->toBeNull();
         expect(fn (): mixed => $adapter->getInvoiceId(['get' => ['invoice_id' => 99, 'sig' => FOSSBilling\Core\Security\Credential::signCallbackParams(2, 16)]]))
-            ->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
+            ->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
     });
 
     test('accepts an unsigned refund continuing a pre-upgrade payment', function (): void {
@@ -1806,7 +1806,7 @@ describe('PayPal callback invoice binding', function (): void {
             'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed', 'txn_id' => 'TXN-X'],
             'get' => ['invoice_id' => 99],
         ], 2);
-    })->throws(FOSSBilling\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
+    })->throws(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'PayPal callback signature is invalid');
 
     test('payment forms sign the callback URL for the paying invoice', function (): void {
         $di = container();
@@ -1852,7 +1852,7 @@ describe('processTransaction payload handling', function (): void {
         try {
             paypalProcessAdapter($di)->processTransaction($apiAdmin, 42, [], 2);
             expect(false)->toBeTrue('missing PayPal payloads must throw');
-        } catch (FOSSBilling\Extension\Contract\Payment\Exception $e) {
+        } catch (FOSSBilling\Core\Extension\Contract\Payment\Exception $e) {
             expect($e->getMessage())->toBe('PayPal payment data is missing.')
                 ->and($e->getCode())->toBe(7021);
         }
@@ -1868,7 +1868,7 @@ describe('processTransaction payload handling', function (): void {
         try {
             paypalProcessAdapter($di)->processTransaction($apiAdmin, 42, ['post' => 'corrupt'], 2);
             expect(false)->toBeTrue('corrupt PayPal payloads must throw');
-        } catch (FOSSBilling\Extension\Contract\Payment\Exception $e) {
+        } catch (FOSSBilling\Core\Extension\Contract\Payment\Exception $e) {
             expect($e->getMessage())->toBe('PayPal payment data is missing.')
                 ->and($e->getCode())->toBe(7021);
         }

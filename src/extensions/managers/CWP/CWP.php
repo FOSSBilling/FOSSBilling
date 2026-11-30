@@ -16,7 +16,7 @@ namespace FOSSBilling\Extension\Manager\CWP;
  *
  * @see https://docs.control-webpanel.com/docs/developer-tools/api-manager
  */
-class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
+class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
 {
     /**
      * Returns the form configuration for the CWP server manager.
@@ -48,20 +48,20 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
      * Initializes the server manager.
      * Checks if the required parameters (IP, host, access hash, port) are set.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if any of the required parameters are not set
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if any of the required parameters are not set
      */
     public function init(): void
     {
         if (empty($this->_config['ip'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'CWP', ':missing' => 'IP address'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'CWP', ':missing' => 'IP address'], 2001);
         }
 
         if (empty($this->_config['host'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'CWP', ':missing' => 'Hostname'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'CWP', ':missing' => 'Hostname'], 2001);
         }
 
         if (empty($this->_config['accesshash'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'CWP', ':missing' => 'API Key / Access Hash'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'CWP', ':missing' => 'API Key / Access Hash'], 2001);
         }
         $this->_config['accesshash'] = trim((string) $this->_config['accesshash']);
 
@@ -73,11 +73,11 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
      * Requests a single-use auto-login URL and falls back to the
      * standard panel URL when SSO is unavailable.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account the account for which the login URL is generated
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account the account for which the login URL is generated
      *
      * @return string returns the login URL as a string
      */
-    public function getLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account): string
+    public function getLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account): string
     {
         $fallback = 'https://' . $this->_config['host'] . ':2083';
 
@@ -103,7 +103,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
 
             // Log the username only: the payload may contain single-use tokens and URLs.
             $this->getLog()->error('CWP did not return a login URL for account {username}', ['username' => $account->getUsername()]);
-        } catch (\FOSSBilling\Extension\Contract\Server\Exception $e) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\Exception $e) {
             $this->getLog()->error('Failed to generate CWP login URL for account {username}: {error}', ['username' => $account->getUsername(), 'error' => $e->getMessage()]);
         }
 
@@ -113,11 +113,11 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Returns the reseller login URL for the CWP server manager.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account the account for which the reseller login URL is generated
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account the account for which the reseller login URL is generated
      *
      * @return string returns the reseller login URL as a string
      */
-    public function getResellerLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account): string
+    public function getResellerLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account): string
     {
         $host = $this->_config['host'];
 
@@ -130,7 +130,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return bool returns true if the connection test is successful
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the connection test fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the connection test fails
      */
     public function testConnection(): bool
     {
@@ -142,17 +142,17 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
             return true;
         }
 
-        throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'CWP']);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'CWP']);
     }
 
     /**
      * Synchronizes the account with the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be synchronized
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be synchronized
      *
-     * @return \FOSSBilling\Extension\Contract\Server\Account returns the synchronized account
+     * @return \FOSSBilling\Core\Extension\Contract\Server\Account returns the synchronized account
      */
-    public function synchronizeAccount(\FOSSBilling\Extension\Contract\Server\Account $account): \FOSSBilling\Extension\Contract\Server\Account
+    public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): \FOSSBilling\Core\Extension\Contract\Server\Account
     {
         $this->getLog()->info('Synchronizing account with server ' . $account->getUsername());
 
@@ -166,7 +166,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
 
         $info = $acc['account_info'] ?? null;
         if (!is_array($info) || !is_string($info['state'] ?? null) || !is_string($info['package_name'] ?? null)) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('CWP did not return valid account details. Check that the account exists and the API key has permission to view it.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP did not return valid account details. Check that the account exists and the API key has permission to view it.');
         }
 
         if ($info['state'] == 'suspended') {
@@ -175,7 +175,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
             $new->setSuspended(false);
         }
 
-        $package = new \FOSSBilling\Extension\Contract\Server\Package();
+        $package = new \FOSSBilling\Core\Extension\Contract\Server\Package();
         $package->setName($info['package_name']);
         $new->setPackage($package);
         $new->setReseller(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($info['reseller'] ?? false));
@@ -186,13 +186,13 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Creates a new account on the CWP server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be created
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be created
      *
      * @return bool returns true if the account is successfully created
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the account creation fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the account creation fails
      */
-    public function createAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function createAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $this->getLog()->info('Creating account ' . $account->getUsername());
 
@@ -219,7 +219,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
         if (!$this->request('account', $data)) {
             $placeholders = [':action:' => __trans('create account'), ':type:' => 'CWP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -228,13 +228,13 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Suspends an account on the CWP server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be suspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be suspended
      *
      * @return bool returns true if the account is successfully suspended
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the account suspension fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the account suspension fails
      */
-    public function suspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $this->getLog()->info('Suspending account ' . $account->getUsername());
 
@@ -246,7 +246,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
         if (!$this->request('account', $data)) {
             $placeholders = [':action:' => __trans('suspend account'), ':type:' => 'CWP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -255,13 +255,13 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Unsuspends an account on the CWP server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be unsuspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be unsuspended
      *
      * @return bool returns true if the account is successfully unsuspended
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the account unsuspension fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the account unsuspension fails
      */
-    public function unsuspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function unsuspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $this->getLog()->info('Un-suspending account ' . $account->getUsername());
 
@@ -273,7 +273,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
         if (!$this->request('account', $data)) {
             $placeholders = [':action:' => __trans('unsuspend account'), ':type:' => 'CWP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -282,13 +282,13 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Cancels an account on the CWP server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be cancelled
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be cancelled
      *
      * @return bool returns true if the account is successfully cancelled
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the account cancellation fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the account cancellation fails
      */
-    public function cancelAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $this->getLog()->info('Canceling account ' . $account->getUsername());
 
@@ -303,7 +303,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
         if (!$this->request('account', $data)) {
             $placeholders = [':action:' => __trans('cancel account'), ':type:' => 'CWP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -312,14 +312,14 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the package of an account on the CWP server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the package is to be changed
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the new package
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the package is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the new package
      *
      * @return bool returns true if the package is successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the package change fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the package change fails
      */
-    public function changeAccountPackage(\FOSSBilling\Extension\Contract\Server\Account $account, \FOSSBilling\Extension\Contract\Server\Package $package): bool
+    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
     {
         $this->getLog()->info('Changing package on account ' . $account->getUsername());
 
@@ -332,7 +332,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
         if (!$this->request('changepack', $data)) {
             $placeholders = [':action:' => __trans('change account package'), ':type:' => 'CWP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -341,14 +341,14 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the password of an account on the CWP server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the password is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password is to be changed
      * @param string                                         $newPassword the new password
      *
      * @return bool returns true if the password is successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the password change fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the password change fails
      */
-    public function changeAccountPassword(\FOSSBilling\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
     {
         $this->getLog()->info('Changing password on account ' . $account->getUsername());
 
@@ -361,7 +361,7 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
         if (!$this->request('changepass', $data)) {
             $placeholders = [':action:' => __trans('change account password'), ':type:' => 'CWP'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         return true;
@@ -370,40 +370,40 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Throws an exception because CWP does not support username changes.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the username is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username is to be changed
      * @param string                                         $newUsername the new username
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception because CWP does not support username changes
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception because CWP does not support username changes
      */
-    public function changeAccountUsername(\FOSSBilling\Extension\Contract\Server\Account $account, string $newUsername): never
+    public function changeAccountUsername(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newUsername): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'CWP', ':action:' => __trans('username changes')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'CWP', ':action:' => __trans('username changes')]);
     }
 
     /**
      * Throws an exception because CWP does not support changing the account domain.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
      * @param string                                         $newDomain the new domain
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception because CWP does not support changing the account domain
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception because CWP does not support changing the account domain
      */
-    public function changeAccountDomain(\FOSSBilling\Extension\Contract\Server\Account $account, string $newDomain): never
+    public function changeAccountDomain(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newDomain): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'CWP', ':action:' => __trans('changing the account domain')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'CWP', ':action:' => __trans('changing the account domain')]);
     }
 
     /**
      * Throws an exception because CWP does not support changing the account IP.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the IP is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP is to be changed
      * @param string                                         $newIp   the new IP
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception because CWP does not support changing the account IP
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception because CWP does not support changing the account IP
      */
-    public function changeAccountIp(\FOSSBilling\Extension\Contract\Server\Account $account, string $newIp): never
+    public function changeAccountIp(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newIp): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'CWP', ':action:' => __trans('changing the account IP')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'CWP', ':action:' => __trans('changing the account IP')]);
     }
 
     /**
@@ -450,11 +450,11 @@ class CWP extends \FOSSBilling\Extension\Contract\Server\Manager
             ]);
             $response = $request->toArray();
         } catch (\Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface $e) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The CWP server returned HTTP status :status. Check server availability and API configuration.', [':status' => $e->getResponse()->getStatusCode()]);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP server returned HTTP status :status. Check server availability and API configuration.', [':status' => $e->getResponse()->getStatusCode()]);
         } catch (\Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The CWP server returned an invalid JSON response. Check the server address, port and API configuration.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP server returned an invalid JSON response. Check the server address, port and API configuration.');
         } catch (\Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The CWP server could not be reached. Check the server address, port and API configuration.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP server could not be reached. Check the server address, port and API configuration.');
         }
         }
 

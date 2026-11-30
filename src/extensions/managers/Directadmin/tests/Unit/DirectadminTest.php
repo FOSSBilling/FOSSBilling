@@ -118,7 +118,7 @@ test('modifyAccount sends custom package values to DirectAdmin', function (): vo
         return new MockResponse('');
     });
     $manager = createDirectadminManager($httpClient);
-    $package = (new FOSSBilling\Extension\Contract\Server\Package())
+    $package = (new FOSSBilling\Core\Extension\Contract\Server\Package())
         ->setBandwidth('1024')
         ->setQuota('2048')
         ->setMaxDomains('3')
@@ -140,7 +140,7 @@ test('modifyAccount sends custom package values to DirectAdmin', function (): vo
             'ssh' => '1',
             'ssl' => 'yes',
         ]);
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())
         ->setUsername('example')
         ->setNs1('ns1.example.com')
         ->setNs2('ns2.example.com')
@@ -179,11 +179,11 @@ test('modifyAccount honors explicit false DNS and system information permissions
         return new MockResponse('');
     });
     $manager = createDirectadminManager($httpClient);
-    $package = (new FOSSBilling\Extension\Contract\Server\Package())->setCustomValues([
+    $package = (new FOSSBilling\Core\Extension\Contract\Server\Package())->setCustomValues([
         'dnscontrol' => 'false',
         'sysinfo' => '0',
     ]);
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())
         ->setUsername('example')
         ->setPackage($package);
 
@@ -203,7 +203,7 @@ test('suspendAccount sends the suspension reason to DirectAdmin', function (): v
         return new MockResponse(str_contains($url, 'CMD_API_SHOW_USER_CONFIG') ? 'suspended=no' : '');
     });
     $manager = createDirectadminManager($httpClient);
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())
         ->setUsername('example')
         ->setNote('Non-payment');
 
@@ -226,7 +226,7 @@ test('suspendAccount maps a custom suspension note to other', function (): void 
         return new MockResponse(str_contains($url, 'CMD_API_SHOW_USER_CONFIG') ? 'suspended=no' : '');
     });
     $manager = createDirectadminManager($httpClient);
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())
         ->setUsername('example')
         ->setNote('Terms of service violation');
 
@@ -246,7 +246,7 @@ test('suspendAccount omits an empty suspension reason and details', function (?s
         return new MockResponse(str_contains($url, 'CMD_API_SHOW_USER_CONFIG') ? 'suspended=no' : '');
     });
     $manager = createDirectadminManager($httpClient);
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())
         ->setUsername('example')
         ->setNote($reason);
 

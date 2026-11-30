@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension\Manager\Custom;
 
-class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
+class Custom extends \FOSSBilling\Core\Extension\Contract\Server\Manager
 {
     /**
      * Returns server manager parameters.
@@ -36,11 +36,11 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Returns the URL for account management.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account the account for which the URL is generated
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account the account for which the URL is generated
      *
      * @return string returns the URL as a string
      */
-    public function getLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         return 'http://www.google.com?q=cpanel';
     }
@@ -48,11 +48,11 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Returns the URL for reseller account management.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account the account for which the URL is generated
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account the account for which the URL is generated
      *
      * @return string returns the URL as a string
      */
-    public function getResellerLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getResellerLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         return 'http://www.google.com?q=whm';
     }
@@ -70,11 +70,11 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Synchronizes the account with the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be synchronized
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be synchronized
      *
-     * @return \FOSSBilling\Extension\Contract\Server\Account returns the synchronized account
+     * @return \FOSSBilling\Core\Extension\Contract\Server\Account returns the synchronized account
      */
-    public function synchronizeAccount(\FOSSBilling\Extension\Contract\Server\Account $account): \FOSSBilling\Extension\Contract\Server\Account
+    public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): \FOSSBilling\Core\Extension\Contract\Server\Account
     {
         $this->getLog()->info('Synchronizing account with server ' . $account->getUsername());
 
@@ -86,11 +86,11 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Creates a new account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be created
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be created
      *
      * @return bool returns true if the account is successfully created
      */
-    public function createAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function createAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Creating reseller hosting account');
@@ -104,11 +104,11 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Suspends an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be suspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be suspended
      *
      * @return bool returns true if the account is successfully suspended
      */
-    public function suspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Suspending reseller hosting account');
@@ -122,11 +122,11 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Unsuspends an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be unsuspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be unsuspended
      *
      * @return bool returns true if the account is successfully unsuspended
      */
-    public function unsuspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function unsuspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Unsuspending reseller hosting account');
@@ -140,11 +140,11 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Cancels an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be cancelled
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be cancelled
      *
      * @return bool returns true if the account is successfully cancelled
      */
-    public function cancelAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Canceling reseller hosting account');
@@ -158,12 +158,12 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the package of an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the package is to be changed
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the new package
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the package is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the new package
      *
      * @return bool returns true if the package is successfully changed
      */
-    public function changeAccountPackage(\FOSSBilling\Extension\Contract\Server\Account $account, \FOSSBilling\Extension\Contract\Server\Package $package): bool
+    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Updating reseller hosting account');
@@ -189,12 +189,12 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the username of an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the username is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username is to be changed
      * @param string                                         $newUsername the new username
      *
      * @return bool returns true if the username is successfully changed
      */
-    public function changeAccountUsername(\FOSSBilling\Extension\Contract\Server\Account $account, string $newUsername): bool
+    public function changeAccountUsername(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newUsername): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Changing reseller hosting account username');
@@ -208,12 +208,12 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the domain of an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
      * @param string                                         $newDomain the new domain
      *
      * @return bool returns true if the domain is successfully changed
      */
-    public function changeAccountDomain(\FOSSBilling\Extension\Contract\Server\Account $account, string $newDomain): bool
+    public function changeAccountDomain(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newDomain): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Changing reseller hosting account domain');
@@ -227,12 +227,12 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the password of an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the password is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password is to be changed
      * @param string                                         $newPassword the new password
      *
      * @return bool returns true if the password is successfully changed
      */
-    public function changeAccountPassword(\FOSSBilling\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Changing reseller hosting account password');
@@ -246,12 +246,12 @@ class Custom extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Changes the IP of an account on the server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the IP is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP is to be changed
      * @param string                                         $newIp   the new IP
      *
      * @return bool returns true if the IP is successfully changed
      */
-    public function changeAccountIp(\FOSSBilling\Extension\Contract\Server\Account $account, string $newIp): bool
+    public function changeAccountIp(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newIp): bool
     {
         if ($account->getReseller()) {
             $this->getLog()->info('Changing reseller hosting account ip');

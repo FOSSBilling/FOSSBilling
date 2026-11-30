@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension;
 
+use FOSSBilling\Core\Enums\ExtensionType as CanonicalType;
 use Symfony\Component\Filesystem\Path;
 
 /**
@@ -21,6 +22,13 @@ use Symfony\Component\Filesystem\Path;
  * the type used by the extension directory API. It is singular, as is the
  * namespace segment derived from it. Only the directory is plural, being a
  * folder of many extensions of that type.
+ *
+ * This is deliberately distinct from {@see CanonicalType}, the canonical
+ * vocabulary stored in the `extension.type` column (`payment-gateway`,
+ * `server-manager`, `domain-registrar`, ...) and used by the extension
+ * directory API. The two meet only through {@see self::fromCanonical()} and
+ * {@see self::canonical()} — the single place that maps one to the other —
+ * so neither side drifts into ad-hoc `match` blocks elsewhere.
  */
 enum ExtensionType: string
 {
@@ -39,6 +47,34 @@ enum ExtensionType: string
     public static function fromNamespaceSegment(string $segment): ?self
     {
         return self::tryFrom(lcfirst($segment));
+    }
+
+    /**
+     * Map a canonical stored type (`payment-gateway`, `server-manager`,
+     * `domain-registrar`) onto the bundle type installed under PATH_EXTENSIONS.
+     * Returns null for types with no bundle on disk (module, theme,
+     * translation) and for unknown values.
+     */
+    public static function fromCanonical(string $type): ?self
+    {
+        return self::tryFrom($type) ?? match ($type) {
+            CanonicalType::PaymentGateway->value => self::Gateway,
+            CanonicalType::ServerManager->value => self::Manager,
+            CanonicalType::DomainRegistrar->value => self::Registrar,
+            default => null,
+        };
+    }
+
+    /**
+     * The canonical stored type (`payment-gateway`, ...) for this bundle type.
+     */
+    public function canonical(): CanonicalType
+    {
+        return match ($this) {
+            self::Gateway => CanonicalType::PaymentGateway,
+            self::Manager => CanonicalType::ServerManager,
+            self::Registrar => CanonicalType::DomainRegistrar,
+        };
     }
 
     /**

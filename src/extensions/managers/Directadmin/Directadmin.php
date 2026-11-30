@@ -17,9 +17,9 @@ use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 
 /**
  * This class is responsible for managing the DirectAdmin server.
- * It extends the \FOSSBilling\Extension\Contract\Server\Manager class.
+ * It extends the \FOSSBilling\Core\Extension\Contract\Server\Manager class.
  */
-class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
+class Directadmin extends \FOSSBilling\Core\Extension\Contract\Server\Manager
 {
     /**
      * Returns the form configuration for the DirectAdmin server manager.
@@ -61,23 +61,23 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * Checks if the host, username, and password are set in the configuration.
      * Throws an exception if any of these are not set.
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
     public function init(): void
     {
         // Check if host is set in the configuration
         if (empty($this->_config['host'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'DirectAdmin', ':missing' => 'hostname'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'DirectAdmin', ':missing' => 'hostname'], 2001);
         }
 
         // Check if username is set in the configuration
         if (empty($this->_config['username'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'DirectAdmin', ':missing' => 'username'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'DirectAdmin', ':missing' => 'username'], 2001);
         }
 
         // Check if password is set in the configuration
         if (empty($this->_config['password'])) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'DirectAdmin', ':missing' => 'password'], 2001);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The ":server_manager" server manager is not fully configured. Please configure the :missing', [':server_manager' => 'DirectAdmin', ':missing' => 'password'], 2001);
         }
     }
 
@@ -89,13 +89,13 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * deletion already succeeded, so on failure we double check whether the
      * account still exists before giving up.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be cancelled
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be cancelled
      *
      * @return bool returns true if the account is successfully cancelled
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server and the account still exists
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server and the account still exists
      */
-    public function cancelAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $fields = [
             'confirmed' => 'Confirm',
@@ -105,7 +105,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
 
         try {
             $this->request('API_SELECT_USERS', $fields);
-        } catch (\FOSSBilling\Extension\Contract\Server\Exception $e) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\Exception $e) {
             if ($this->accountExists($account)) {
                 throw $e;
             }
@@ -122,15 +122,15 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * transport, authentication, or permission error is never mistaken for a
      * successful deletion.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to check
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to check
      *
      * @return bool true if the account still exists, false otherwise
      */
-    private function accountExists(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    private function accountExists(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         try {
             $users = $this->request('API_SHOW_USERS');
-        } catch (\FOSSBilling\Extension\Contract\Server\Exception) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\Exception) {
             return true;
         }
 
@@ -153,42 +153,42 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * Changes the domain of an account on the DirectAdmin server.
      * This method is not supported and will always throw an exception.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
      * @param string                                         $newDomain the new domain
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
      */
-    public function changeAccountDomain(\FOSSBilling\Extension\Contract\Server\Account $account, string $newDomain): never
+    public function changeAccountDomain(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newDomain): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('changing the account domain')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('changing the account domain')]);
     }
 
     /**
      * Changes the IP of an account on the DirectAdmin server.
      * This method is not supported and will always throw an exception.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the IP is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP is to be changed
      * @param string                                         $newIp   the new IP
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
      */
-    public function changeAccountIp(\FOSSBilling\Extension\Contract\Server\Account $account, string $newIp): never
+    public function changeAccountIp(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newIp): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('changing the account IP')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('changing the account IP')]);
     }
 
     /**
      * Changes the package of an account on the DirectAdmin server.
      * This method sends a request to the server to change the package of the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the package is to be changed
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the new package
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the package is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the new package
      *
      * @return bool returns true if the package is successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server
      */
-    public function changeAccountPackage(\FOSSBilling\Extension\Contract\Server\Account $account, \FOSSBilling\Extension\Contract\Server\Package $package): bool
+    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
     {
         $fields = [
             'user' => $account->getUsername(),
@@ -219,14 +219,14 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * Changes the password of an account on the DirectAdmin server.
      * This method sends a request to the server to change the password of the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the password is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password is to be changed
      * @param string                                         $newPassword the new password
      *
      * @return bool returns true if the password is successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server
      */
-    public function changeAccountPassword(\FOSSBilling\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
     {
         $fields = [
             'username' => $account->getUsername(),
@@ -243,14 +243,14 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * Changes the username of an account on the DirectAdmin server.
      * This method is not supported and will always throw an exception.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the username is to be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username is to be changed
      * @param string                                         $newUsername the new username
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
      */
-    public function changeAccountUsername(\FOSSBilling\Extension\Contract\Server\Account $account, string $newUsername): never
+    public function changeAccountUsername(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newUsername): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('username changes')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('username changes')]);
     }
 
     /**
@@ -258,17 +258,17 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * This method sends a request to the server with the account details.
      * If the account is a reseller account, additional fields are included in the request.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the server account
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the server account
      *
      * @return bool true if the account is created successfully, false otherwise
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function createAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function createAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $ips = $this->getIps();
         if (empty($ips)) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('There are no available IPs on this server.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('There are no available IPs on this server.');
         }
 
         $ip = $ips[array_rand($ips)];
@@ -314,15 +314,15 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
                 return true;
             }
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception($e->getMessage());
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception($e->getMessage());
         }
 
         if (str_contains(implode('', $results), 'Unable to assign the Reseller ANY ips')) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Unable to assign the Reseller ANY IPs. Make sure to have free, unassigned IPs.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Unable to assign the Reseller ANY IPs. Make sure to have free, unassigned IPs.');
         }
 
         if (str_contains(implode('', $results), 'Error Creating User')) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Error creating user');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Error creating user');
         }
 
         return true;
@@ -332,13 +332,13 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * Returns the login URL for a reseller account on the DirectAdmin server.
      * This method simply calls the getLoginUrl method, as the URL is the same for reseller accounts.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account The server account. This parameter is not used in this method.
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account The server account. This parameter is not used in this method.
      *
      * @return string the login URL
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function getResellerLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getResellerLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         return $this->getLoginUrl();
     }
@@ -349,13 +349,13 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * If the 'secure' configuration option is set, the URL uses the 'https' protocol.
      * Otherwise, it uses the 'http' protocol.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account The server account. This parameter is not used in this method.
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account The server account. This parameter is not used in this method.
      *
      * @return string the login URL
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function getLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         $protocol = $this->_config['secure'] ? 'https://' : 'http://';
 
@@ -412,7 +412,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return bool true if the connection is successful, false otherwise
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
     public function testConnection(): bool
     {
@@ -425,28 +425,28 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Account synchronization is not supported by this manager.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the server account
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the server account
      *
-     * @return \FOSSBilling\Extension\Contract\Server\Account the same server account
+     * @return \FOSSBilling\Core\Extension\Contract\Server\Account the same server account
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      */
-    public function synchronizeAccount(\FOSSBilling\Extension\Contract\Server\Account $account): \FOSSBilling\Extension\Contract\Server\Account
+    public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): \FOSSBilling\Core\Extension\Contract\Server\Account
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('synchronizing the account')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('synchronizing the account')]);
     }
 
     /**
      * Suspends an account on the DirectAdmin server.
      * This method sends a request to the server to suspend the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be suspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be suspended
      *
      * @return bool returns true if the account is already suspended or is successfully suspended
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server
      */
-    public function suspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $info = $this->getAccountInfo($account);
         if ($info['suspended'] == 'yes') {
@@ -473,17 +473,17 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * Unsuspends an account on the DirectAdmin server.
      * This method sends a request to the server to unsuspend the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be unsuspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be unsuspended
      *
      * @return bool returns true if the account is successfully unsuspended
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the account is not suspended or there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the account is not suspended or there is an error while sending the request to the server
      */
-    public function unsuspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function unsuspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $info = $this->getAccountInfo($account);
         if ($info['suspended'] == 'no') {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Server Manager DirectAdmin Error: "Account is not suspended"');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Server Manager DirectAdmin Error: "Account is not suspended"');
         }
 
         $fields = [
@@ -502,13 +502,13 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      * This method sends a request to the server with the updated account details.
      * If certain account parameters are set to 'unlimited', the corresponding fields are set to 'ON'.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the server account to be modified
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the server account to be modified
      *
      * @return bool returns true if the account is modified successfully
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server
      */
-    public function modifyAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function modifyAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $package = $account->getPackage();
 
@@ -534,7 +534,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return array the response from the server, parsed into an array
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request or if the server returns an error
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request or if the server returns an error
      */
     private function request(string $command, array $fields = [], bool $post = true, string $asUser = ''): array
     {
@@ -583,7 +583,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
             $data = $request->getContent();
         } catch (TransportExceptionInterface|HttpExceptionInterface $error) {
             // If there is an error while sending the request, throw an exception
-            $exception = new \FOSSBilling\Extension\Contract\Server\Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
+            $exception = new \FOSSBilling\Core\Extension\Contract\Server\Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
             $this->getLog()->error($exception->getMessage());
 
             throw $exception;
@@ -591,12 +591,12 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
 
         // Check if the response data contains HTML, as some endpoints return HTML if the request fails (such as auth requests)
         if (str_contains($data, '<!doctype html>') || str_contains($data, 'DirectAdmin Login')) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'DirectAdmin']);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'DirectAdmin']);
         }
 
         // Check if the response data contains an error message indicating that the request cannot be executed
         if (str_contains($data, "The request you've made cannot be executed because it does not exist in your authority level")) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Server Manager DirectAdmin Error: "The request you have made cannot be executed because it does not exist in your authority level"');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Server Manager DirectAdmin Error: "The request you have made cannot be executed because it does not exist in your authority level"');
         }
 
         // Parse the response data into an array
@@ -607,7 +607,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
             $placeholders = [':action:' => $command, ':type:' => 'DirectAdmin'];
             $this->getLog()->error('Failed to ' . $command . ' on the DirectAdmin server: ' . $response['text'] . ': ' . $response['details']);
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         // Return the parsed response data, or an empty array if the response is empty
@@ -652,7 +652,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return array the list of IPs
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server
      */
     private function getIps(): array
     {
@@ -664,11 +664,11 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Builds the custom package fields array for DirectAdmin API requests.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the package to extract custom fields from
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the package to extract custom fields from
      *
      * @return array the custom package fields including unlimited flags
      */
-    private function getCustomPackageFields(\FOSSBilling\Extension\Contract\Server\Package $package): array
+    private function getCustomPackageFields(\FOSSBilling\Core\Extension\Contract\Server\Package $package): array
     {
         $fields = [
             'aftp' => $this->getCustomPackageFlag($package, 'aftp'),
@@ -743,7 +743,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
         return $fields;
     }
 
-    private function getCustomPackageFlag(\FOSSBilling\Extension\Contract\Server\Package $package, string $key, string $default = 'OFF'): string
+    private function getCustomPackageFlag(\FOSSBilling\Core\Extension\Contract\Server\Package $package, string $key, string $default = 'OFF'): string
     {
         $value = $package->getCustomValue($key);
         if ($value === null) {
@@ -756,13 +756,13 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
     /**
      * Retrieves the information of an account from the DirectAdmin server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the information is to be retrieved
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the information is to be retrieved
      *
      * @return array the account information
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server
      */
-    private function getAccountInfo(\FOSSBilling\Extension\Contract\Server\Account $account): array
+    private function getAccountInfo(\FOSSBilling\Core\Extension\Contract\Server\Account $account): array
     {
         // CMD_API_SHOW_USER_CONFIG only accepts the `user` parameter.
         $fields = [
@@ -779,7 +779,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      *
      * @return array the list of user packages available on the DirectAdmin server
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if there is an error while sending the request to the server
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if there is an error while sending the request to the server
      */
     private function getUserPackages(): array
     {
@@ -787,7 +787,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
         $results = $this->request('API_PACKAGES_USER', [], false);
 
         if (isset($results['error']) && $results['error'] == 1) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to retrieve user packages: ' . $results['text'] . ': ' . $results['details']);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to retrieve user packages: ' . $results['text'] . ': ' . $results['details']);
         }
 
         return $results['list'] ?? [];

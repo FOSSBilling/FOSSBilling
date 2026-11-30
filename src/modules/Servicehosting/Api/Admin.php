@@ -362,7 +362,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     {
         try {
             $this->getService()->getServerManager($model);
-        } catch (\FOSSBilling\Extension\Contract\Server\Exception|\FOSSBilling\Core\Exception\BaseException $e) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\Exception|\FOSSBilling\Core\Exception\BaseException $e) {
             throw new \FOSSBilling\Core\Exception\InformationException($e->getMessage(), [], $e->getCode() ?: 719);
         }
     }

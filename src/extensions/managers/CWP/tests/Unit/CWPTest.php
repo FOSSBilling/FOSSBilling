@@ -27,14 +27,14 @@ function createCwpManager(string|callable $body, int $statusCode = 200): FOSSBil
 
 test('CWP rejects unsuccessful or incomplete account details', function (array $response): void {
     $manager = createCwpManager(json_encode($response));
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example')->setSuspended(true)->setPackage((new FOSSBilling\Extension\Contract\Server\Package())->setName('existing'));
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example')->setSuspended(true)->setPackage((new FOSSBilling\Core\Extension\Contract\Server\Package())->setName('existing'));
 
     set_error_handler(static function (int $severity, string $message): never {
         throw new ErrorException($message, 0, $severity);
     });
 
     try {
-        expect(fn (): FOSSBilling\Extension\Contract\Server\Account => $manager->synchronizeAccount($account))->toThrow(FOSSBilling\Extension\Contract\Server\Exception::class, 'CWP did not return valid account details');
+        expect(fn (): FOSSBilling\Core\Extension\Contract\Server\Account => $manager->synchronizeAccount($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'CWP did not return valid account details');
     } finally {
         restore_error_handler();
     }
@@ -53,15 +53,15 @@ test('CWP rejects unsuccessful or incomplete account details', function (array $
 test('CWP reports invalid JSON as a server error', function (string $body): void {
     $manager = createCwpManager($body);
 
-    expect(fn (): bool => $manager->testConnection())->toThrow(FOSSBilling\Extension\Contract\Server\Exception::class, 'The CWP server returned an invalid JSON response');
+    expect(fn (): bool => $manager->testConnection())->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'The CWP server returned an invalid JSON response');
 })->with(['empty' => '', 'HTML' => '<html>Not found</html>']);
 
 test('CWP substitutes the action and server name when suspension fails', function (): void {
     $manager = createCwpManager(json_encode(['status' => 'Error', 'msg' => 'Account unavailable']));
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     expect(fn () => $manager->suspendAccount($account))->toThrow(
-        FOSSBilling\Extension\Contract\Server\Exception::class,
+        FOSSBilling\Core\Extension\Contract\Server\Exception::class,
         'Failed to suspend account on the CWP server, check the error logs for further details',
     );
 });
@@ -69,14 +69,14 @@ test('CWP substitutes the action and server name when suspension fails', functio
 test('CWP reports HTTP errors separately from invalid JSON', function (int $statusCode): void {
     $manager = createCwpManager('<html>Request failed</html>', $statusCode);
 
-    expect(fn (): bool => $manager->testConnection())->toThrow(FOSSBilling\Extension\Contract\Server\Exception::class, 'The CWP server returned HTTP status ' . $statusCode);
+    expect(fn (): bool => $manager->testConnection())->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'The CWP server returned HTTP status ' . $statusCode);
 })->with([403, 503]);
 
 test('CWP synchronizes valid account details', function (string $state, bool $suspended): void {
     $manager = createCwpManager(json_encode(['status' => 'OK', 'result' => ['account_info' => [
         'state' => $state, 'package_name' => 'basic', 'reseller' => '1',
     ]]]));
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     $updated = $manager->synchronizeAccount($account);
 
@@ -89,7 +89,7 @@ test('CWP synchronizes valid account details', function (string $state, bool $su
 test('CWP returns the SSO login URL when CWP provides one', function (): void {
     $url = 'https://cwp.example.com:2083/example/?user_session=abc123';
     $manager = createCwpManager(json_encode(['status' => 'OK', 'msj' => ['accounts' => 1, 'details' => [['user' => 'example', 'token' => 'abc123', 'url' => $url]]]]));
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     expect($manager->getLoginUrl($account))->toBe($url);
 });
@@ -102,7 +102,7 @@ test('CWP returns the plain panel URL when no account is given', function (): vo
 
 test('CWP falls back to the plain panel URL when SSO is unavailable', function (array $response): void {
     $manager = createCwpManager(json_encode($response));
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     expect($manager->getLoginUrl($account))->toBe('https://cwp.example.com:2083');
 })->with([
@@ -117,7 +117,7 @@ test('CWP falls back to the plain panel URL when SSO is unavailable', function (
 
 test('CWP falls back to the plain panel URL when the session request fails', function (string $body, int $statusCode): void {
     $manager = createCwpManager($body, $statusCode);
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     expect($manager->getLoginUrl($account))->toBe('https://cwp.example.com:2083');
 })->with([
@@ -129,7 +129,7 @@ test('CWP falls back to the plain panel URL when the server cannot be reached', 
     $manager = createCwpManager(function (): MockResponse {
         throw new TransportException('Connection refused');
     });
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     expect($manager->getLoginUrl($account))->toBe('https://cwp.example.com:2083');
 });
@@ -142,7 +142,7 @@ test('CWP bounds the session request duration', function (): void {
 
         return new MockResponse(json_encode(['status' => 'OK', 'msj' => ['accounts' => 1, 'details' => [['url' => $ssoUrl]]]]));
     });
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     expect($manager->getLoginUrl($account))->toBe($ssoUrl)
         ->and($seenOptions['timeout'] ?? null)->toBe(10.0)
@@ -157,7 +157,7 @@ test('CWP requests the session with the account username and timer', function ()
 
         return new MockResponse(json_encode(['status' => 'OK', 'msj' => ['accounts' => 1, 'details' => [['url' => $ssoUrl]]]]));
     });
-    $account = (new FOSSBilling\Extension\Contract\Server\Account())->setUsername('example');
+    $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
     $manager->getLoginUrl($account);
 

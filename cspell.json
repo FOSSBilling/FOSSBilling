@@ -805,6 +805,6 @@
         "src/extensions/managers/**",
         "src/library/Box/**",
         "src/extensions/gateways/**",
-        "src/library/FOSSBilling/Extension/Contract/Server/Package.php"
+        "src/core/Extension/Contract/Server/Package.php"
     ]
 }

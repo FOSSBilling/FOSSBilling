@@ -619,7 +619,7 @@ $di['extension_dependencies'] = fn (): FOSSBilling\Extension\DependencyInstaller
  * @param string $manager The name of the server manager to create.
  * @param array $config The configuration options for the server manager.
  *
- * @return \FOSSBilling\Extension\Contract\Server\Manager The new server manager object that was just created.
+ * @return \FOSSBilling\Core\Extension\Contract\Server\Manager The new server manager object that was just created.
  */
 $di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
     $class = $di->offsetGet('extension_locator')->resolveClass(FOSSBilling\Extension\ExtensionType::Manager, ucfirst((string) $manager));

@@ -21,13 +21,13 @@ function createWhmManager(HttpClientInterface $httpClient): FOSSBilling\Extensio
     };
 }
 
-function createWhmAccount(FOSSBilling\Extension\Contract\Server\Package $package, bool $reseller): FOSSBilling\Extension\Contract\Server\Account
+function createWhmAccount(FOSSBilling\Core\Extension\Contract\Server\Package $package, bool $reseller): FOSSBilling\Core\Extension\Contract\Server\Account
 {
-    return (new FOSSBilling\Extension\Contract\Server\Account())
+    return (new FOSSBilling\Core\Extension\Contract\Server\Account())
         ->setUsername('example')
         ->setDomain('example.com')
         ->setPassword('secret')
-        ->setClient((new FOSSBilling\Extension\Contract\Server\Client())->setEmail('client@example.com'))
+        ->setClient((new FOSSBilling\Core\Extension\Contract\Server\Client())->setEmail('client@example.com'))
         ->setPackage($package)
         ->setReseller($reseller);
 }
@@ -61,7 +61,7 @@ function createWhmAccountCreationClient(array &$requests): MockHttpClient
 test('createAccount sets up the reseller but does not touch the ACL list when the plan has no acl custom value', function (): void {
     $requests = [];
     $manager = createWhmManager(createWhmAccountCreationClient($requests));
-    $account = createWhmAccount(new FOSSBilling\Extension\Contract\Server\Package(), true);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), true);
 
     expect($manager->createAccount($account))->toBeTrue();
 
@@ -76,7 +76,7 @@ test('createAccount sets up the reseller but does not touch the ACL list when th
 test('createAccount assigns the plan\'s acl custom value to the reseller via setacls', function (): void {
     $requests = [];
     $manager = createWhmManager(createWhmAccountCreationClient($requests));
-    $package = (new FOSSBilling\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']);
+    $package = (new FOSSBilling\Core\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']);
     $account = createWhmAccount($package, true);
 
     expect($manager->createAccount($account))->toBeTrue();
@@ -100,7 +100,7 @@ test('synchronizeAccount casts the suspended flag to bool', function (): void {
         ],
     ])));
     $manager = createWhmManager($client);
-    $account = createWhmAccount(new FOSSBilling\Extension\Contract\Server\Package(), false);
+    $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), false);
 
     $updated = $manager->synchronizeAccount($account);
 
@@ -110,7 +110,7 @@ test('synchronizeAccount casts the suspended flag to bool', function (): void {
 test('createAccount never calls setupreseller or setacls for a non-reseller account', function (): void {
     $requests = [];
     $manager = createWhmManager(createWhmAccountCreationClient($requests));
-    $package = (new FOSSBilling\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']);
+    $package = (new FOSSBilling\Core\Extension\Contract\Server\Package())->setCustomValues(['acl' => 'reseller_basic']);
     $account = createWhmAccount($package, false);
 
     expect($manager->createAccount($account))->toBeTrue();

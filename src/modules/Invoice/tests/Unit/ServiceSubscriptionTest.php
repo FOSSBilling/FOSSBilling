@@ -27,8 +27,8 @@ use Box\Mod\Product\Service as ProductService;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManagerInterface;
-use FOSSBilling\Extension\Contract\Payment\CancelsSubscriptions;
-use FOSSBilling\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
@@ -219,7 +219,7 @@ test('period-end scheduling preserves cancellation recorded during the provider 
     $em->persist($subscription);
     $em->flush();
     $db = $em->getConnection();
-    $adapter = new class($db, $subscription, $canceled) implements \FOSSBilling\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd {
+    $adapter = new class($db, $subscription, $canceled) implements \FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd {
         public ?string $scheduled = null;
 
         public function __construct(private readonly Connection $db, private readonly Subscription $subscription, private readonly bool $canceled)

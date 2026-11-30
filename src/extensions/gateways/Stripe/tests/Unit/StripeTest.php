@@ -252,7 +252,7 @@ describe('getStripeRecurringParams', function (): void {
         // Billing periods allow up to 5Y, but Stripe's own recurring interval_count cap for
         // "year" is 3, so this must fail loudly instead of silently mis-billing.
         expect(fn (): mixed => invokePrivateMethod($this->adapter, 'getStripeRecurringParams', ['5Y']))
-            ->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class);
+            ->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
     });
 });
 
@@ -2746,7 +2746,7 @@ describe('processTransaction payload handling', function (): void {
         try {
             $this->adapter->processTransaction($apiAdmin, 7, [], 1);
             expect(false)->toBeTrue('empty Stripe payloads must throw');
-        } catch (FOSSBilling\Extension\Contract\Payment\Exception $e) {
+        } catch (FOSSBilling\Core\Extension\Contract\Payment\Exception $e) {
             expect($e->getMessage())->toBe('Stripe payment data is missing.')
                 ->and($e->getCode())->toBe(7020);
         }

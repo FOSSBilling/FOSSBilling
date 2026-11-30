@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension\Registrar\Email;
 
-class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
+class Email extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
     protected $config;
 
@@ -21,7 +21,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
             $this->config['email'] = $options['email'];
             unset($options['email']);
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Email', ':missing' => 'email'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'Email', ':missing' => 'email'], 3001);
         }
 
         $this->config['use_rdap'] = (bool) ($options['use_rdap'] ?? $options['use_whois'] ?? false);
@@ -47,12 +47,12 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         ];
     }
 
-    public function isDomainAvailable(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function isDomainAvailable(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $this->getLog()->debug('Checking domain availability: ' . $domain->getName());
 
         if (!$this->config['use_rdap']) {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception(':type: registrar is unable to :action:', [':type:' => 'Email', ':action:' => 'determine domain availability'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception(':type: registrar is unable to :action:', [':type:' => 'Email', ':action:' => 'determine domain availability'], 3001);
         }
 
         $result = $this->getRdap()->isDomainAvailable($domain->getName());
@@ -60,10 +60,10 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
             return $result;
         }
 
-        throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Unable to determine the availability of :domain via RDAP', [':domain' => $domain->getName()]);
+        throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Unable to determine the availability of :domain via RDAP', [':domain' => $domain->getName()]);
     }
 
-    public function isDomaincanBeTransferred(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomaincanBeTransferred(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $this->getLog()->debug('Checking if domain can be transferred: ' . $domain->getName());
 
@@ -78,7 +78,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return true;
     }
 
-    public function modifyNs(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function modifyNs(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Modify Name Servers';
@@ -87,7 +87,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function transferDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function transferDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Transfer domain';
@@ -96,12 +96,12 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function getDomainDetails(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function getDomainDetails(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         return $domain;
     }
 
-    public function deleteDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function deleteDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Delete domain';
@@ -110,7 +110,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function registerDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function registerDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Register domain';
@@ -119,7 +119,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function renewDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function renewDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Renew domain';
@@ -128,7 +128,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function modifyContact(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function modifyContact(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Modify Domain Contact';
@@ -137,7 +137,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function enablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function enablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Turn On Domain privacy protection';
@@ -146,7 +146,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function disablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function disablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Turn Off Domain privacy protection';
@@ -155,7 +155,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function getEpp(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): string
+    public function getEpp(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): string
     {
         $params = [];
         $params['subject'] = 'Request for Epp code was received';
@@ -165,7 +165,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return '';
     }
 
-    public function lock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function lock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Request to lock domain received';
@@ -174,7 +174,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    public function unlock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function unlock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [];
         $params['subject'] = 'Request to unlock domain received';
@@ -183,7 +183,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         return $this->sendEmail($domain, $params);
     }
 
-    private function sendEmail(\FOSSBilling\Extension\Contract\Registrar\Domain $domain, array $params): bool
+    private function sendEmail(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain, array $params): bool
     {
         $c = $params['content'];
         $c .= PHP_EOL;

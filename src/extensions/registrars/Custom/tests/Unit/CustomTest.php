@@ -32,20 +32,20 @@ function createCustomAdapter(array $options, ?callable $respond = null): FOSSBil
 test('the Custom adapter answers positively without registry lookups unless RDAP is enabled', function (): void {
     $adapter = createCustomAdapter([]);
 
-    expect($adapter->isDomainAvailable((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
+    expect($adapter->isDomainAvailable((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
         ->and($adapter->requestCount())->toBe(0);
 });
 
 test('a legacy use_whois opt-in enables RDAP lookups on the Custom adapter', function (): void {
     $adapter = createCustomAdapter(['use_whois' => '1'], fn (): MockResponse => new MockResponse('', ['http_code' => 404]));
 
-    expect($adapter->isDomainAvailable((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue();
+    expect($adapter->isDomainAvailable((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue();
 });
 
 test('an explicit use_rdap setting takes precedence over the legacy use_whois opt-in', function (): void {
     $adapter = createCustomAdapter(['use_whois' => '1', 'use_rdap' => '0']);
 
-    expect($adapter->isDomainAvailable((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
+    expect($adapter->isDomainAvailable((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
         ->and($adapter->requestCount())->toBe(0);
 });
 
@@ -55,7 +55,7 @@ test('the Custom adapter reports a registered domain as unavailable', function (
         ? new MockResponse('{"objectClassName":"domain"}', ['http_code' => 200])
         : new MockResponse($bootstrap));
 
-    expect($adapter->isDomainAvailable((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeFalse();
+    expect($adapter->isDomainAvailable((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeFalse();
 });
 
 test('the Custom adapter falls back to a positive answer when RDAP cannot determine availability', function (): void {
@@ -74,14 +74,14 @@ test('the Custom adapter falls back to a positive answer when RDAP cannot determ
         : new MockResponse($bootstrap));
     $adapter->setLog($logger);
 
-    expect($adapter->isDomainAvailable((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
+    expect($adapter->isDomainAvailable((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
         ->and(array_filter($logger->messages, fn (string $message): bool => str_contains($message, 'RDAP request against')))->not->toBeEmpty();
 });
 
 test('the Custom adapter allows transfers without registry lookups unless RDAP is enabled', function (): void {
     $adapter = createCustomAdapter([]);
 
-    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
+    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue()
         ->and($adapter->requestCount())->toBe(0);
 });
 
@@ -91,7 +91,7 @@ test('the Custom adapter allows transferring a registered domain', function (): 
         ? new MockResponse('{"objectClassName":"domain"}', ['http_code' => 200])
         : new MockResponse($bootstrap));
 
-    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue();
+    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue();
 });
 
 test('the Custom adapter refuses transferring an unregistered domain', function (): void {
@@ -100,7 +100,7 @@ test('the Custom adapter refuses transferring an unregistered domain', function 
         ? new MockResponse('', ['http_code' => 404])
         : new MockResponse($bootstrap));
 
-    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeFalse();
+    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeFalse();
 });
 
 test('the Custom adapter falls back to allowing a transfer when RDAP cannot determine availability', function (): void {
@@ -109,7 +109,7 @@ test('the Custom adapter falls back to allowing a transfer when RDAP cannot dete
         ? new MockResponse('', ['http_code' => 500])
         : new MockResponse($bootstrap));
 
-    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue();
+    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeTrue();
 });
 
 test('the Custom adapter configuration form offers an RDAP toggle', function (): void {

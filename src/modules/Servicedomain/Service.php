@@ -24,7 +24,7 @@ use Box\Mod\Servicedomain\Repository\TldRepository;
 use Doctrine\ORM\QueryBuilder;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\SortOptions;
-use FOSSBilling\Extension\Contract\Registrar\AdapterAbstract;
+use FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract;
 use FOSSBilling\Extension\ExtensionType;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 
@@ -639,7 +639,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         }
 
         // @adapterAction
-        $domain = new \FOSSBilling\Extension\Contract\Registrar\Domain();
+        $domain = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain();
         $domain->setTld($model->getTld());
         $domain->setSld($sld);
 
@@ -666,7 +666,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         }
 
         // @adapterAction
-        $domain = new \FOSSBilling\Extension\Contract\Registrar\Domain();
+        $domain = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain();
         $domain->setTld($model->getTld());
         $domain->setSld($sld);
 
@@ -770,7 +770,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             $adapter = $this->registrarGetRegistrarAdapter($tldRegistrar);
         }
 
-        $d = new \FOSSBilling\Extension\Contract\Registrar\Domain();
+        $d = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain();
 
         $d->setLocked($model->isLocked());
         $d->setNs1($model->getNs1());
@@ -799,7 +799,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $company_number = !empty($client->getCompanyNumber()) ? $client->getCompanyNumber() : '';
         $document_nr = (string) ($this->di['mod_service']('client')->resolveDocumentNumber($client) ?? '');
 
-        $contact = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
+        $contact = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
         $contact
             ->setEmail($email)
             ->setUsername($email)

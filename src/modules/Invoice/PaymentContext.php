@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice;
 
-use FOSSBilling\Extension\Contract\Payment\Context;
+use FOSSBilling\Core\Extension\Contract\Payment\Context;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 

@@ -24,8 +24,8 @@ use Box\Mod\Product\Entity\PromoRedemption;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
-use FOSSBilling\Extension\Contract\Payment\CancelsSubscriptions;
-use FOSSBilling\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd;
 
 class ServiceSubscription implements InjectionAwareInterface
 {

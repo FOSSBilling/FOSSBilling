@@ -19,7 +19,7 @@ function createRdapClient(array|string $bootstrapServices, ?callable $respond = 
 {
     $tracker = new RdapRequestTracker();
     $httpClient = new MockHttpClient(function (string $method, string $url, array $options) use ($tracker, $bootstrapServices, $respond): MockResponse {
-        if ($url === FOSSBilling\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL) {
+        if ($url === FOSSBilling\Core\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL) {
             $tracker->urls[] = $url;
 
             return new MockResponse(is_string($bootstrapServices)
@@ -35,7 +35,7 @@ function createRdapClient(array|string $bootstrapServices, ?callable $respond = 
         return new MockResponse('{}');
     });
 
-    return [new FOSSBilling\Extension\Contract\Registrar\Rdap($httpClient), $tracker];
+    return [new FOSSBilling\Core\Extension\Contract\Registrar\Rdap($httpClient), $tracker];
 }
 
 test('a domain query answered with 404 means the domain is available', function (): void {
@@ -43,7 +43,7 @@ test('a domain query answered with 404 means the domain is available', function 
 
     expect($rdap->isDomainAvailable('example.com'))->toBeTrue()
         ->and($tracker->urls)->toBe([
-            FOSSBilling\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL,
+            FOSSBilling\Core\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL,
             'https://rdap.example.com/com/v1/domain/example.com',
         ]);
 });
@@ -98,7 +98,7 @@ test('domains under zones without an RDAP service are left undetermined without 
     [$rdap, $tracker] = createRdapClient([[['com'], ['https://rdap.example.com/com/v1/']]]);
 
     expect($rdap->isDomainAvailable('example.mars'))->toBeNull()
-        ->and($tracker->urls)->toBe([FOSSBilling\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL]);
+        ->and($tracker->urls)->toBe([FOSSBilling\Core\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL]);
 });
 
 test('a failed bootstrap fetch disables all lookups and is not retried', function (): void {
@@ -117,7 +117,7 @@ test('a failed bootstrap fetch disables all lookups and is not retried', functio
             $this->records[] = [$level, (string) $message];
         }
     };
-    $rdap = new FOSSBilling\Extension\Contract\Registrar\Rdap($httpClient, $logger);
+    $rdap = new FOSSBilling\Core\Extension\Contract\Registrar\Rdap($httpClient, $logger);
 
     expect($rdap->isDomainAvailable('example.com'))->toBeNull()
         ->and($rdap->isDomainAvailable('example-two.com'))->toBeNull()
@@ -129,7 +129,7 @@ test('a failed bootstrap fetch disables all lookups and is not retried', functio
 
 test('a malformed bootstrap response disables all lookups for the instance', function (): void {
     $httpClient = new MockHttpClient(fn (): MockResponse => new MockResponse('not-json'));
-    $rdap = new FOSSBilling\Extension\Contract\Registrar\Rdap($httpClient);
+    $rdap = new FOSSBilling\Core\Extension\Contract\Registrar\Rdap($httpClient);
 
     expect($rdap->isDomainAvailable('example.com'))->toBeNull();
 });
@@ -138,7 +138,7 @@ test('a bootstrap response violating the expected schema disables all lookups', 
     [$rdap, $tracker] = createRdapClient($body, fn (): MockResponse => new MockResponse('', ['http_code' => 404]));
 
     expect($rdap->isDomainAvailable('example.com'))->toBeNull()
-        ->and($tracker->urls)->toBe([FOSSBilling\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL]);
+        ->and($tracker->urls)->toBe([FOSSBilling\Core\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL]);
 })->with([
     '"scalar"',
     '{"services": "oops"}',
@@ -191,5 +191,5 @@ test('the bootstrap registry is only fetched once per instance', function (): vo
 
     expect($rdap->isDomainAvailable('example.com'))->toBeTrue()
         ->and($rdap->isDomainAvailable('example-two.com'))->toBeTrue()
-        ->and(count(array_filter($tracker->urls, fn (string $url): bool => $url === FOSSBilling\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL)))->toBe(1);
+        ->and(count(array_filter($tracker->urls, fn (string $url): bool => $url === FOSSBilling\Core\Extension\Contract\Registrar\Rdap::BOOTSTRAP_URL)))->toBe(1);
 });

@@ -18,7 +18,7 @@ namespace FOSSBilling\Extension\Registrar\Resellerclub;
 use Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface;
 use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
 
-class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
+class Resellerclub extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
     public $config = [
         'userid' => null,
@@ -42,14 +42,14 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
             $this->config['userid'] = $options['userid'];
             unset($options['userid']);
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'ResellerClub', ':missing' => 'ResellerClub Reseller ID'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'ResellerClub', ':missing' => 'ResellerClub Reseller ID'], 3001);
         }
 
         if (isset($options['api-key']) && !empty($options['api-key'])) {
             $this->config['api-key'] = $options['api-key'];
             unset($options['api-key']);
         } else {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'ResellerClub', ':missing' => 'ResellerClub API Key'], 3001);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('The ":domain_registrar" domain registrar is not fully configured. Please configure the :missing', [':domain_registrar' => 'ResellerClub', ':missing' => 'ResellerClub API Key'], 3001);
         }
     }
 
@@ -78,7 +78,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         ];
     }
 
-    public function isDomainAvailable(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomainAvailable(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $sld = strtolower((string) $domain->getSld());
         $tld = strtolower((string) $domain->getTld());
@@ -96,13 +96,13 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         if (!isset($result[$domainName]['status'])) {
             $placeholders = [':action:' => 'domains/available', ':type:' => 'ResellerClub'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         return strtolower((string) $result[$domainName]['status']) === 'available';
     }
 
-    public function isDomaincanBeTransferred(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function isDomaincanBeTransferred(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'domain-name' => $domain->getName(),
@@ -112,7 +112,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return strtolower($result) == 'true';
     }
 
-    public function modifyNs(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyNs(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $ns = [];
         $ns[] = $domain->getNs1();
@@ -134,7 +134,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $result['status'] == 'Success';
     }
 
-    public function modifyContact(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function modifyContact(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         // ResellerClub deprecated contacts/modify in December 2016 due to ICANN's IRTP-C policy:
         // https://manage.resellerclub.com/kb/answer/791. Existing contacts can no longer be edited
@@ -162,7 +162,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $result['status'] == 'Success';
     }
 
-    public function transferDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function transferDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $customer = $this->_getCustomerDetails($domain);
         $contacts = $this->_getDefaultContactDetails($domain, $customer['customerid']);
@@ -201,7 +201,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $result['status'] == 'Success';
     }
 
-    private function _getDomainOrderId(\FOSSBilling\Extension\Contract\Registrar\Domain $d)
+    private function _getDomainOrderId(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $d)
     {
         $required_params = [
             'domain-name' => $d->getName(),
@@ -210,7 +210,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $this->_makeRequest('domains/orderid', $required_params);
     }
 
-    public function getDomainDetails(\FOSSBilling\Extension\Contract\Registrar\Domain $d)
+    public function getDomainDetails(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $d)
     {
         $orderid = $this->_getDomainOrderId($d);
         $params = [
@@ -226,7 +226,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
 
         /* Contact details */
         $wc = $data['admincontact'];
-        $c = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
+        $c = new \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
         $c->setId($wc['contactid'])
             ->setName($wc['name'])
             ->setEmail($wc['emailaddr'])
@@ -265,7 +265,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $d;
     }
 
-    public function deleteDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function deleteDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $required_params = [
             'order-id' => $this->_getDomainOrderId($domain),
@@ -275,7 +275,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return strtolower((string) $result['status']) == 'success';
     }
 
-    public function registerDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function registerDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         if ($this->_hasCompletedOrder($domain)) {
             return true;
@@ -331,7 +331,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
             $contact = $domain->getContactRegistrar();
 
             if (strlen(trim($contact->getCompanyNumber())) == 0) {
-                throw new \FOSSBilling\Extension\Contract\Registrar\Exception('A valid contact company number is mandatory for registering an .AU domain name');
+                throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('A valid contact company number is mandatory for registering an .AU domain name');
             }
             $params['attr-name1'] = 'id-type';
             $params['attr-value1'] = 'ACN';
@@ -348,7 +348,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $result['status'] == 'Success';
     }
 
-    public function renewDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function renewDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         // ResellerClub requires the domain's current expiry date (in epoch seconds) on every
         // renewal request, as a safeguard against renewing against stale data. FOSSBilling only
@@ -375,7 +375,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $result['actionstatus'] == 'Success';
     }
 
-    public function enablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function enablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $order_id = $this->_getDomainOrderId($domain);
         $params = [
@@ -389,7 +389,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return strtolower((string) $result['actionstatus']) == 'success';
     }
 
-    public function disablePrivacyProtection(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function disablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $order_id = $this->_getDomainOrderId($domain);
         $params = [
@@ -403,7 +403,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return strtolower((string) $result['actionstatus']) == 'success';
     }
 
-    public function getEpp(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function getEpp(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $params = [
             'order-id' => $this->_getDomainOrderId($domain),
@@ -413,13 +413,13 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         if (!isset($data['domsecret'])) {
             $placeholders = [':action:' => __trans('get the transfer code'), ':type:' => 'ResellerClub'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         return $data['domsecret'];
     }
 
-    public function lock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function lock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'order-id' => $this->_getDomainOrderId($domain),
@@ -429,7 +429,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return strtolower((string) $result['status']) == 'success';
     }
 
-    public function unlock(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    public function unlock(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $params = [
             'order-id' => $this->_getDomainOrderId($domain),
@@ -439,7 +439,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return strtolower((string) $result['status']) == 'success';
     }
 
-    private function _getCustomerDetails(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): array
+    private function _getCustomerDetails(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): array
     {
         $c = $domain->getContactRegistrar();
         $params = [
@@ -448,7 +448,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
 
         try {
             $result = $this->_makeRequest('customers/details', $params);
-        } catch (\FOSSBilling\Extension\Contract\Registrar\Exception) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Registrar\Exception) {
             $this->_createCustomer($domain);
             $result = $this->_makeRequest('customers/details', $params);
         }
@@ -456,7 +456,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return (array) $result;
     }
 
-    private function _createCustomer(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    private function _createCustomer(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $c = $domain->getContactRegistrar();
         $company = $c->getCompany();
@@ -501,7 +501,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $this->_makeRequest('customers/signup', $params, 'POST');
     }
 
-    public function getContactIdForDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function getContactIdForDomain(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain)
     {
         $c = $domain->getContactRegistrar();
         $customer = $this->_getCustomerDetails($domain);
@@ -555,7 +555,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $this->_makeRequest('contacts/add', $contact, 'POST');
     }
 
-    private function _getDefaultContactDetails(\FOSSBilling\Extension\Contract\Registrar\Domain $domain, $customerid)
+    private function _getDefaultContactDetails(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain, $customerid)
     {
         $params = [
             'customer-id' => $customerid,
@@ -565,7 +565,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $this->_makeRequest('contacts/default', $params, 'POST');
     }
 
-    private function _hasCompletedOrder(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
+    private function _hasCompletedOrder(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         try {
             $orderid = $this->_getDomainOrderId($domain);
@@ -610,7 +610,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
      * @param array  $params
      * @param string $method
      *
-     * @throws \FOSSBilling\Extension\Contract\Registrar\Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
     protected function _makeRequest($url, $params = [], $method = 'GET', $type = 'json'): array|string
     {
@@ -633,7 +633,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
             }
             $this->getLog()->info('API RESULT: ' . $result->getContent(false));
         } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
+            $e = new \FOSSBilling\Core\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
             $this->getLog()->error($e->getMessage());
 
             throw $e;
@@ -665,28 +665,28 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
             $this->getLog()->error("ResellerClub API response for {$url} could not be decoded as JSON.");
             $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         if (isset($json['status']) && $json['status'] == 'ERROR') {
             $this->getLog()->error('ResellerClub error: ' . $json['message']);
             $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         if (isset($json['status']) && $json['status'] == 'error') {
             $this->getLog()->error('ResellerClub error: ' . $json['error']);
             $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         if (isset($json['status']) && $json['status'] == 'Failed') {
             $this->getLog()->error('ResellerClub error: ' . $json['actionstatusdesc']);
             $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
 
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         return $json;
@@ -729,7 +729,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return preg_replace('~%5B(\d+)%5D~', '', $params);
     }
 
-    private function _getAllContacts($tld, $customer_id, \FOSSBilling\Extension\Contract\Registrar\Domain\Contact $client, bool $replaceExisting = true): array
+    private function _getAllContacts($tld, $customer_id, \FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact $client, bool $replaceExisting = true): array
     {
         if ($tld[0] != '.') {
             $tld = '.' . $tld; // $tld must start with a dot(.)
@@ -809,7 +809,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
 
         if ($tld == '.es') {
             if (strlen(trim((string) $client->getDocumentNr())) == 0) {
-                throw new \FOSSBilling\Extension\Contract\Registrar\Exception('A document number is required while registering an ES domain name. Enable a custom client field with a title containing "passport" or "document" (e.g. "Passport Number") and ask the client to fill it in.');
+                throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('A document number is required while registering an ES domain name. Enable a custom client field with a title containing "passport" or "document" (e.g. "Passport Number") and ask the client to fill it in.');
             }
 
             // @see http://manage.directi.com/kb/answer/790
@@ -828,7 +828,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
 
         if ($tld == '.asia') {
             if (strlen(trim((string) $client->getDocumentNr())) == 0) {
-                throw new \FOSSBilling\Extension\Contract\Registrar\Exception('A document number is required while registering an ASIA domain name. Enable a custom client field with a title containing "passport" or "document" (e.g. "Passport Number") and ask the client to fill it in.');
+                throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('A document number is required while registering an ASIA domain name. Enable a custom client field with a title containing "passport" or "document" (e.g. "Passport Number") and ask the client to fill it in.');
             }
 
             $contact['attr-name1'] = 'locality';
@@ -852,11 +852,11 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
 
         if ($tld == '.ru' || $tld == '.com.ru' || $tld == '.org.ru' || $tld == '.net.ru') {
             if (strlen(trim($client->getBirthday())) === 0 || strtotime($client->getBirthday()) === false) {
-                throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Valid contact birthdate is required while registering RU domain name');
+                throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Valid contact birthdate is required while registering RU domain name');
             }
 
             if (strlen(trim((string) $client->getDocumentNr())) === 0) {
-                throw new \FOSSBilling\Extension\Contract\Registrar\Exception('A document number is required while registering a RU domain name. Enable a custom client field with a title containing "passport" or "document" (e.g. "Passport Number") and ask the client to fill it in.');
+                throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('A document number is required while registering a RU domain name. Enable a custom client field with a title containing "passport" or "document" (e.g. "Passport Number") and ask the client to fill it in.');
             }
 
             if (str_word_count((string) $contact['company']) < 2) {
@@ -949,11 +949,11 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
                 ];
                 $result = $this->_makeRequest('contacts/search', $params, 'GET', 'json');
                 if ($result['recsonpage'] < 1) {
-                    throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Contact not found');
+                    throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Contact not found');
                 }
                 $existing_contact_id = $result['result'][0]['entity.entityid'];
                 $this->_makeRequest('contacts/delete', ['contact-id' => $existing_contact_id], 'POST');
-            } catch (\FOSSBilling\Extension\Contract\Registrar\Exception $e) {
+            } catch (\FOSSBilling\Core\Extension\Contract\Registrar\Exception $e) {
                 $this->getLog()->info($e->getMessage());
             }
         }

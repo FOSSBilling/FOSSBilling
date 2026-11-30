@@ -22,7 +22,7 @@ use FOSSBilling\Core\System\Environment;
 use FOSSBilling\Core\Validation\PriceValidator;
 use Pimple\Container;
 
-class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstract implements \FOSSBilling\Core\Container\InjectionAwareInterface
+class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAbstract implements \FOSSBilling\Core\Container\InjectionAwareInterface
 {
     protected ?Container $di = null;
 
@@ -46,7 +46,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
     public function __construct(private $config)
     {
         if (!isset($this->config['email'])) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'PayPal', ':missing' => 'PayPal Email address'], 4001);
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'PayPal', ':missing' => 'PayPal Email address'], 4001);
         }
     }
 
@@ -119,7 +119,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
     {
         $invoiceModel = $this->di['em']->getRepository(Invoice::class)->find($invoice_id);
         if (!$invoiceModel instanceof Invoice) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('Invoice not found');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Invoice not found');
         }
 
         $invoiceService = $this->di['mod_service']('Invoice');
@@ -171,10 +171,10 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
 
         $post = $data['post'] ?? [];
         if (!is_array($post) || $post === []) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment data is missing.', [], 7021);
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment data is missing.', [], 7021);
         }
         if (!Environment::isTesting() && !$this->_isIpnValid($data)) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('IPN is invalid');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('IPN is invalid');
         }
         $providerId = (string) ($post['txn_id'] ?? '');
         if ($providerId === '' || ($post['payment_status'] ?? '') !== 'Completed') {
@@ -185,7 +185,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
         $connection = $this->di['em']->getConnection();
         $lock = 'fb:paypal:' . substr(hash('sha256', $gateway_id . ':' . $providerId), 0, 50);
         if (!NamedLock::acquire($connection, $lock, 30)) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('Another PayPal notification is being processed.');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Another PayPal notification is being processed.');
         }
 
         try {
@@ -199,7 +199,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
     {
         $post = (isset($data['post']) && is_array($data['post'])) ? $data['post'] : [];
         if ($post === []) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment data is missing.', [], 7021);
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment data is missing.', [], 7021);
         }
 
         $this->withReceiptLock($id, function () use ($api_admin, $id, $data, $gateway_id): void {
@@ -249,7 +249,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
         // Set the invoice ID if it's not set. The value was authenticated above.
         if (!$tx['invoice_id']) {
             if ($verifiedInvoiceId === null) {
-                throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal transaction is not associated with an invoice');
+                throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal transaction is not associated with an invoice');
             }
             $tx['invoice_id'] = $verifiedInvoiceId;
             $api_admin->invoice_transaction_update(['id' => $id, 'invoice_id' => $verifiedInvoiceId]);
@@ -298,12 +298,12 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                     }
 
                     if (!isset($ipn['mc_gross'], $ipn['txn_id'])) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment is missing transaction details');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment is missing transaction details');
                     }
                     $this->validateCurrency($ipn['mc_currency'] ?? null, $invoice['currency'] ?? null);
                     $isSubscriptionPayment = in_array($txnType, ['subscr_payment', 'recurring_payment'], true);
                     if ($isSubscriptionPayment && !isset($ipn['subscr_id'])) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal subscription payment is missing the subscription ID');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription payment is missing the subscription ID');
                     }
                     if ($isSubscriptionPayment) {
                         $paymentSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => (string) $ipn['subscr_id']]);
@@ -311,7 +311,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                             && $paymentSubscription->getRelType() === 'invoice'
                             && $paymentSubscription->getRelId() !== null
                             && $paymentSubscription->getRelId() !== (int) $verifiedInvoiceId) {
-                            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal subscription ' . $ipn['subscr_id'] . ' is not linked to invoice ' . $tx['invoice_id']);
+                            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription ' . $ipn['subscr_id'] . ' is not linked to invoice ' . $tx['invoice_id']);
                         }
                     }
                     // A stale claim/error handler can overwrite receipt status
@@ -324,7 +324,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                     if ($retained !== false) {
                         $received = PriceValidator::validateAmount($ipn['mc_gross'], 'PayPal payment amount');
                         if ((int) $retained['client_id'] !== (int) $client_id || abs(round($received, 2) - (float) $retained['amount']) > 0.005) {
-                            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment differs from its retained credit');
+                            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment differs from its retained credit');
                         }
                         $this->completeReceipt($api_admin, $id);
 
@@ -363,7 +363,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                 }
                 $client = $this->di['em']->getRepository(Client::class)->find($client_id);
                 if (!$client instanceof Client) {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal client not found');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal client not found');
                 }
                 if ($invoiceService->gatewayReceiptExists($gateway_id, (string) $ipn['txn_id'], $client, (float) $ipn['mc_gross'], 'PayPal transaction ' . $ipn['txn_id'], 'PayPal')) {
                     $this->finishDuplicateReceipt($api_admin, $id, $gateway_id, (string) $ipn['txn_id']);
@@ -391,7 +391,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                                 'client' => $client_id, 'type' => ClientBalance::TYPE_PAYPAL_DEFERRED, 'relId' => (string) $id,
                             ]);
                             if (!$credit instanceof ClientBalance) {
-                                throw new \FOSSBilling\Extension\Contract\Payment\Exception('Deferred PayPal receipt was not recorded');
+                                throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Deferred PayPal receipt was not recorded');
                             }
                             $credit->setGatewayReceiptKey(hash('sha256', $gateway_id . ':' . $ipn['txn_id']))->setGatewayTransactionId($id);
                             $this->di['em']->flush();
@@ -402,7 +402,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                     }
                     $persistedTx = $this->di['em']->getRepository(Transaction::class)->find($id);
                     if (!$persistedTx instanceof Transaction) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal transaction not found');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal transaction not found');
                     }
                     $persistedTx->setOriginalInvoiceId((int) $originalInvoice->getId());
                     $persistedTx->setInvoice($renewalInvoice);
@@ -411,7 +411,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                     $invoiceDbModel = $renewalInvoice;
                 }
                 if (!$invoiceDbModel instanceof Invoice || (int) $invoiceDbModel->getClientId() !== (int) $client_id) {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment invoice does not belong to the client');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment invoice does not belong to the client');
                 }
                 if ($invoiceDbModel->getStatus() !== Invoice::STATUS_PAID) {
                     if (!$invoiceDbModel->isIssued()) {
@@ -420,7 +420,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                 }
                 $transaction = $this->di['em']->getRepository(Transaction::class)->find($id);
                 if (!$transaction instanceof Transaction) {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal transaction or client not found');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal transaction or client not found');
                 }
                 $transaction->setInvoice($invoiceDbModel);
                 $transaction->setAmount((string) $ipn['mc_gross']);
@@ -438,7 +438,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             case 'recurring_payment_profile_created':
                 $subscrId = (string) ($ipn['subscr_id'] ?? '');
                 if ($subscrId === '') {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal subscription signup is missing the subscription ID');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription signup is missing the subscription ID');
                 }
                 $this->validateCurrency($ipn['mc_currency'] ?? null, $invoice['currency'] ?? null);
                 $subscrPeriod = str_replace(' ', '', (string) ($ipn['period3'] ?? ''));
@@ -482,7 +482,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             case 'subscr_modify':
                 $modifySid = (string) ($ipn['subscr_id'] ?? '');
                 if ($modifySid === '') {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
                 }
                 $modifiedSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $modifySid]);
                 if (!$modifiedSubscription instanceof Box\Mod\Invoice\Entity\Subscription) {
@@ -513,7 +513,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             case 'subscr_cancel':
                 $cancelSid = (string) ($ipn['subscr_id'] ?? '');
                 if ($cancelSid === '') {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
                 }
 
                 $storedCancellation = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy([
@@ -540,7 +540,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             case 'subscr_failed':
                 $failedSid = (string) ($ipn['subscr_id'] ?? '');
                 if ($failedSid === '') {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
                 }
                 $failedSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $failedSid]);
                 if (!$failedSubscription instanceof Box\Mod\Invoice\Entity\Subscription) {
@@ -559,7 +559,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             case 'recurring_payment_skipped':
                 $skippedSid = (string) ($ipn['subscr_id'] ?? '');
                 if ($skippedSid === '') {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
                 }
                 // A skipped cycle leaves the subscription itself in place, so
                 // there is nothing to update — just leave a trace of the missed payment.
@@ -602,7 +602,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
         $balances = $em->getRepository(ClientBalance::class);
         $backing = $balances->findOneBy(['gatewayTransactionId' => $id]);
         if ($backing instanceof ClientBalance && $backing->getGatewayReceiptKey() !== $key) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal receipt is already linked to a different payment');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal receipt is already linked to a different payment');
         }
         $canonical = $balances->findOneBy(['gatewayReceiptKey' => $key]);
         $canonicalId = $canonical?->getGatewayTransactionId();
@@ -610,17 +610,17 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             $complete = function () use ($api, $canonicalId, $gatewayId, $providerId): void {
                 $receipt = $this->di['em']->getRepository(Transaction::class)->find($canonicalId);
                 if (!$receipt instanceof Transaction) {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
                 }
                 $this->di['em']->refresh($receipt);
                 if ($receipt->getGateway()?->getId() !== $gatewayId || $receipt->getTxnId() !== $providerId || $receipt->getTxnStatus() !== 'Completed') {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('The recorded PayPal payment differs from its receipt');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The recorded PayPal payment differs from its receipt');
                 }
                 if ($receipt->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
                     $credit = $this->di['em']->getRepository(ClientBalance::class)->findOneBy(['gatewayTransactionId' => $canonicalId]);
                     $client = $credit?->getClient();
                     if (!$client instanceof Client) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
                     }
                     $this->di['mod_service']('Invoice')->recordGatewayPayment($receipt, $client, $providerId, (string) $credit->getDescription(), (string) $credit->getType(), $credit->getRelId());
                 }
@@ -633,7 +633,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             }
             $this->withReceiptLock($canonicalId, $complete);
         } elseif ($backing instanceof ClientBalance) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
         }
         // Only a separate delivery without a wallet checkpoint is disposable.
         $duplicate = $em->getRepository(Transaction::class)->find($id);
@@ -659,7 +659,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
         $connection = $this->di['em']->getConnection();
         $name = 'paypal_receipt_' . $id;
         if (!NamedLock::acquire($connection, $name, 10)) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('Another worker is processing this PayPal receipt. Please retry.');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Another worker is processing this PayPal receipt. Please retry.');
         }
 
         try {
@@ -674,7 +674,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
     {
         $parentId = $ipn['parent_txn_id'] ?? null;
         if (!is_string($parentId) || $parentId === '') {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund is missing its original payment ID');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund is missing its original payment ID');
         }
         $settledInvoice = null;
         $settledParent = null;
@@ -710,13 +710,13 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                     }
                     $this->di['em']->refresh($parent);
                     if ($parent->getInvoice()?->getId() !== $invoiceId || (int) $credit['client_id'] !== $clientId) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund does not match the deferred payment owner');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund does not match the deferred payment owner');
                     }
                     $this->validateCurrency($ipn['mc_currency'] ?? null, $parent->getCurrency());
                     $amount = PriceValidator::validateSignedAmount($ipn['mc_gross'] ?? null, 'PayPal refund amount');
                     $refundId = $ipn['txn_id'] ?? null;
                     if ($amount >= 0 || round(-$amount, 2) <= 0 || !is_string($refundId) || $refundId === '' || strlen($refundId) > 20 || $refundId === $parent->getTxnId()) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund details are invalid');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund details are invalid');
                     }
                     $amount = round(-$amount, 2);
                     $type = ClientBalance::TYPE_PAYPAL_DEFERRED_REFUND_PREFIX . $parent->getId();
@@ -730,14 +730,14 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                         $refunded -= (float) $refund['amount'];
                         if ($refund['rel_id'] === $refundId) {
                             if (abs((float) $refund['amount'] + $amount) > 0.005) {
-                                throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund amount differs from the recorded refund');
+                                throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund amount differs from the recorded refund');
                             }
                             $duplicate = true;
                         }
                     }
                     if (!$duplicate) {
                         if ($refunded + $amount - (float) $credit['amount'] > 0.005) {
-                            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refunds exceed the deferred payment');
+                            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refunds exceed the deferred payment');
                         }
                         // The gateway already returned this money. Record the debt
                         // even if the credit was spent; never refund the old invoice.
@@ -761,7 +761,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
                     && $parentInvoice instanceof Invoice && $parentInvoice->getClientId() === $clientId
                     && in_array($parentInvoice->getStatus(), [Invoice::STATUS_PAID, Invoice::STATUS_REFUNDED], true)) {
                     if ($settledInvoice !== null && $settledInvoice->getId() !== $parentInvoice->getId()) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund has conflicting original payment invoices');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund has conflicting original payment invoices');
                     }
                     $settledInvoice = $parentInvoice;
                     $settledParent = $parent;
@@ -803,14 +803,14 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             || $parent->getGateway()?->getId() !== $gatewayId || $parent->getTxnId() !== ($ipn['parent_txn_id'] ?? null)
             || $parent->getStatus() !== Transaction::STATUS_PROCESSED || $parent->getTxnStatus() !== 'Completed'
             || !in_array($invoice->getStatus(), [Invoice::STATUS_PAID, Invoice::STATUS_REFUNDED], true)) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund no longer matches its settled payment');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund no longer matches its settled payment');
         }
         $this->validateCurrency($ipn['mc_currency'] ?? null, $parent->getCurrency());
         $this->validateCurrency($ipn['mc_currency'] ?? null, $invoice->getCurrency());
         $amount = PriceValidator::validateSignedAmount($ipn['mc_gross'] ?? null, 'PayPal refund amount');
         $refundId = $ipn['txn_id'] ?? null;
         if ($amount >= 0 || round(-$amount, 2) <= 0 || !is_string($refundId) || $refundId === '' || strlen($refundId) > 20 || $refundId === $parent->getTxnId()) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund details are invalid');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund details are invalid');
         }
         $total = round($this->di['mod_service']('Invoice')->getTotalWithTax($invoice), 2);
         // The invoice API refunds whole line quantities, not arbitrary cash
@@ -830,13 +830,13 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
         }
         $receipt = $em->find(Transaction::class, $id);
         if (!$receipt instanceof Transaction) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund receipt no longer exists');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund receipt no longer exists');
         }
         $em->refresh($receipt);
         if ($receipt->getGateway()?->getId() !== $gatewayId || $receipt->getInvoice()?->getClientId() !== $clientId
             || $receipt->getTxnId() !== $refundId || $receipt->getTxnStatus() !== 'Refunded'
             || abs((float) $receipt->getAmount() - $amount) > 0.005) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal refund differs from its stored receipt');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal refund differs from its stored receipt');
         }
         $this->validateCurrency($receipt->getCurrency(), $invoice->getCurrency());
         if ($receipt->getInvoice()->getId() !== $invoice->getId()) {
@@ -936,7 +936,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
             }
         }
 
-        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal callback signature is invalid');
+        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal callback signature is invalid');
     }
 
     /**
@@ -961,7 +961,7 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
 
         $echoedInvoice = trim((string) ($ipn['invoice'] ?? ''));
         if ($echoedInvoice !== '' && (int) $echoedInvoice !== (int) $invoice->getId()) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal invoice reference does not match invoice ' . $invoice->getId());
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal invoice reference does not match invoice ' . $invoice->getId());
         }
     }
 
@@ -987,10 +987,10 @@ class PayPalEmail extends \FOSSBilling\Extension\Contract\Payment\AdapterAbstrac
         $received = trim((string) $received);
         $expected = trim((string) $expected);
         if ($received === '' || $expected === '') {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment is missing currency details');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment is missing currency details');
         }
         if (strcasecmp($received, $expected) !== 0) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception(sprintf('PayPal payment currency %s does not match invoice currency %s', $received, $expected));
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception(sprintf('PayPal payment currency %s does not match invoice currency %s', $received, $expected));
         }
     }
 
@@ -1473,7 +1473,7 @@ document.addEventListener('DOMContentLoaded', function() {
             throw new FOSSBilling\Core\Exception\InformationException('PayPal refused the payment: :error', [':error' => $this->restError($body, $status)]);
         }
 
-        throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal answered HTTP :status to the payment of invoice #:id', [':status' => $status, ':id' => $invoice->getId()]);
+        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal answered HTTP :status to the payment of invoice #:id', [':status' => $status, ':id' => $invoice->getId()]);
     }
 
     /** Read-only recovery lookup of a capture created for this invoice. */
@@ -1484,7 +1484,7 @@ document.addEventListener('DOMContentLoaded', function() {
             return ['state' => 'unknown', 'reference' => $reference];
         }
         if (($capture['custom_id'] ?? null) !== 'fb-invoice-' . $invoiceId) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('Payment does not belong to this invoice');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Payment does not belong to this invoice');
         }
 
         return [
@@ -1502,15 +1502,15 @@ document.addEventListener('DOMContentLoaded', function() {
     {
         [$status, $capture] = $this->rest('GET', '/v2/payments/captures/' . rawurlencode($captureId));
         if ($status !== 200 || ($capture['id'] ?? null) !== $captureId) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment :id was not found', [':id' => $captureId]);
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment :id was not found', [':id' => $captureId]);
         }
         // Only orders made here name an invoice: a payment of another shop on the same PayPal account pays nothing.
         if (preg_match('/^fb-invoice-(\d+)$/', (string) ($capture['custom_id'] ?? ''), $match) !== 1) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment :id is not for a FOSSBilling invoice', [':id' => $captureId]);
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment :id is not for a FOSSBilling invoice', [':id' => $captureId]);
         }
         $invoice = $this->di['em']->getRepository(Invoice::class)->find((int) $match[1]);
         if (!$invoice instanceof Invoice) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('Invoice not found');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Invoice not found');
         }
         if (in_array($capture['status'] ?? '', ['DECLINED', 'FAILED'], true)) {
             $this->failRestCapture($api_admin, $id, $captureId, (int) $invoice->getId());
@@ -1524,7 +1524,7 @@ document.addEventListener('DOMContentLoaded', function() {
         $db = $em->getConnection();
         $lock = 'fb:paypal:' . substr(hash('sha256', $this->gatewayId() . ':' . $capture['id']), 0, 48);
         if (!NamedLock::acquire($db, $lock)) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment is already being processed');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment is already being processed');
         }
 
         try {
@@ -1557,7 +1557,7 @@ document.addEventListener('DOMContentLoaded', function() {
             $this->validateCurrency($currency, $invoice->getCurrency());
             $payment = $repo->find($id);
             if (!$payment instanceof Transaction) {
-                throw new \FOSSBilling\Extension\Contract\Payment\Exception('Transaction not found');
+                throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Transaction not found');
             }
             $this->di['mod_service']('Invoice')->settleClearingPayment($invoice, $payment, $payment, 'PayPal');
         } finally {
@@ -1574,7 +1574,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         $invoiceLock = 'fb:card-charge:' . $invoiceId;
         if (!NamedLock::acquire($db, $invoiceLock, 0)) {
-            throw new \FOSSBilling\Extension\Contract\Payment\Exception('The payment worker is still active. Retry this capture later.');
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The payment worker is still active. Retry this capture later.');
         }
         $paymentLock = 'fb:paypal:' . substr(hash('sha256', $this->gatewayId() . ':' . $captureId), 0, 48);
 
@@ -1582,14 +1582,14 @@ document.addEventListener('DOMContentLoaded', function() {
             // Do not wait with the charge lock held: a completion can already
             // hold the capture lock while waiting to settle this invoice.
             if (!NamedLock::acquire($db, $paymentLock, 0)) {
-                throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal payment is already being processed');
+                throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment is already being processed');
             }
 
             try {
                 $attempt = $db->fetchAssociative("SELECT id, owner_token FROM invoice_gateway_charge_attempt WHERE invoice_id = ? AND gateway_id = ? AND payment_id = ? AND state = 'pending' ORDER BY created_at, id LIMIT 1", [$invoiceId, $this->gatewayId(), $captureId]);
                 foreach (FOSSBilling\Core\Payment\ProcessingFence::claims() as $claim) {
                     if ($attempt && $claim['table'] === 'invoice_gateway_charge_attempt' && $claim['id'] === $attempt['id']) {
-                        throw new \FOSSBilling\Extension\Contract\Payment\Exception('The payment worker is still active. Retry this capture later.');
+                        throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The payment worker is still active. Retry this capture later.');
                     }
                 }
                 // A late failure response must not clear a payment that has
@@ -1605,7 +1605,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 $transaction = $db->fetchAssociative("SELECT invoice_id, gateway_id, txn_id FROM {$table} WHERE id = ?", [$transactionId]);
                 if (!$transaction || ($transaction['invoice_id'] !== null && (int) $transaction['invoice_id'] !== $invoiceId) || (int) $transaction['gateway_id'] !== $this->gatewayId()
                     || ($transaction['txn_id'] !== null && $transaction['txn_id'] !== '' && $transaction['txn_id'] !== $captureId)) {
-                    throw new \FOSSBilling\Extension\Contract\Payment\Exception('PayPal capture does not match this transaction');
+                    throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal capture does not match this transaction');
                 }
 
                 try {

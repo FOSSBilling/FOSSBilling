@@ -14,7 +14,7 @@ use Symfony\Component\HttpFoundation\Request;
  * @copyright FOSSBilling (https://www.fossbilling.org)
  * @license   http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
-class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \FOSSBilling\Extension\Contract\Server\SsoClientIpInterface
+class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implements \FOSSBilling\Core\Extension\Contract\Server\SsoClientIpInterface
 {
     private ?Client $_client = null;
     private ?string $_clientIp = null;
@@ -52,11 +52,11 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * Returns the login URL for a reseller account.
      * This method is a wrapper for the getLoginUrl method.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account the account for which the login URL should be retrieved
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account the account for which the login URL should be retrieved
      *
      * @return string the login URL for the reseller account
      */
-    public function getResellerLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getResellerLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         return $this->getLoginUrl();
     }
@@ -78,11 +78,11 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * If an account is provided, a session is created for the account and the session ID is appended to the URL.
      * The session is bound to the visitor IP set via setSsoClientIp() when available.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account|null $account the account for which the login URL should be retrieved
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account|null $account the account for which the login URL should be retrieved
      *
      * @return string the login URL for the account
      */
-    public function getLoginUrl(?\FOSSBilling\Extension\Contract\Server\Account $account = null): string
+    public function getLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
         $protocol = $this->_config['secure'] ? 'https' : 'http';
         $url = $protocol . '://' . $this->_config['host'] . ':' . $this->_config['port'];
@@ -101,14 +101,14 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      *
      * @return true if the connection to the Plesk server is successful
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the connection to the Plesk server fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the connection to the Plesk server fails
      */
     public function testConnection(): bool
     {
         $stats = $this->_client->server()->getStatistics();
 
         if ($stats->other->uptime < 0) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'Plesk']);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'Plesk']);
         }
 
         return true;
@@ -117,13 +117,13 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
     /**
      * Throws an exception indicating that account synchronization is not supported.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be synchronized
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be synchronized
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception
      */
-    public function synchronizeAccount(\FOSSBilling\Extension\Contract\Server\Account $account): never
+    public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('account synchronization')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('account synchronization')]);
     }
 
     /**
@@ -131,13 +131,13 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * If the account is a reseller account, an exclusive IP address is assigned to the account if available.
      * A client is created for the account and a subscription is set for the client.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be created
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be created
      *
      * @return true if the account is successfully created
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the client creation fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the client creation fails
      */
-    public function createAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function createAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $this->getLog()->info('Creating account ' . $account->getUsername());
 
@@ -152,7 +152,7 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
             /*
             if (count($ips['exclusive']) == 0) {
                 // Disabled. Resellers can also use shared IP addresses.
-                // throw new \FOSSBilling\Extension\Contract\Server\Exception('Out of free IP addresses');
+                // throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Out of free IP addresses');
             }
             */
             if (\FOSSBilling\Core\Utils\Arr::safeCount($ips['exclusive']) > 0) {
@@ -165,7 +165,7 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
         if (!$this->createClient($account)) {
             $placeholders = [':action:' => __trans('create account'), ':type:' => 'Plesk'];
 
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         $this->setSubscription($account);
@@ -176,9 +176,9 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
     /**
      * Sets a subscription for a given account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the subscription should be set
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the subscription should be set
      */
-    public function setSubscription(\FOSSBilling\Extension\Contract\Server\Account $account): void
+    public function setSubscription(\FOSSBilling\Core\Extension\Contract\Server\Account $account): void
     {
         $this->getLog()->info('Setting subscription for account ' . $account->getUsername());
 
@@ -191,12 +191,12 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * Suspends a given account.
      * The customer's status is set to 16, which is suspended.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be suspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be suspended
      * @param bool                                           $suspend Whether the account should be suspended. Defaults to true.
      *
      * @return bool the result of the API request to suspend the account
      */
-    public function suspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account, bool $suspend = true): bool
+    public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account, bool $suspend = true): bool
     {
         return $this->_client->customer()->setProperties('login', $account->getUsername(), ['status' => 16]);
     }
@@ -205,11 +205,11 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * Unsuspends a given account.
      * Set the customer's status to 0, which is active.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be unsuspended
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be unsuspended
      *
      * @return bool the result of the API request to unsuspend the account
      */
-    public function unsuspendAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function unsuspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         return $this->_client->customer()->setProperties('login', $account->getUsername(), ['status' => 0]);
     }
@@ -218,11 +218,11 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * Cancels a given account.
      * Delete the customer or reseller associated with the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account to be cancelled
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be cancelled
      *
      * @return bool the result of the API request to cancel the account
      */
-    public function cancelAccount(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         if ($account->getReseller()) {
             $result = $this->_client->reseller()->delete('login', $account->getUsername());
@@ -238,18 +238,18 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * The client's properties are modified and the subscription is updated.
      * If the account is a reseller account, a nameserver (NS) record is added for the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the package should be changed
-     * @param \FOSSBilling\Extension\Contract\Server\Package $package the new package
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the package should be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the new package
      *
      * @return true if the package is successfully changed
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception if the client modification fails
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the client modification fails
      */
-    public function changeAccountPackage(\FOSSBilling\Extension\Contract\Server\Account $account, \FOSSBilling\Extension\Contract\Server\Package $package): bool
+    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
     {
         $result = $this->modifyClient($account);
         if (!$result) {
-            throw new \FOSSBilling\Extension\Contract\Server\Exception('Can\'t modify client');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Can\'t modify client');
         }
 
         $account->setPackage($package);
@@ -262,9 +262,9 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * Updates the subscription for a given account.
      * Sends a request to the Plesk API to update the subscription for the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the subscription should be updated
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the subscription should be updated
      */
-    public function updateSubscription(\FOSSBilling\Extension\Contract\Server\Account $account): void
+    public function updateSubscription(\FOSSBilling\Core\Extension\Contract\Server\Account $account): void
     {
         $this->getLog()->info('Updating subscription for account ' . $account->getUsername());
 
@@ -274,12 +274,12 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
     /**
      * Changes the password of a given account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the password should be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password should be changed
      * @param string                                         $newPassword the new password
      *
      * @return bool the result of the API request to change the password
      */
-    public function changeAccountPassword(\FOSSBilling\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
     {
         $this->getLog()->info('Changing password for account ' . $account->getUsername());
 
@@ -289,26 +289,26 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
     /**
      * This is not implemented for Plesk.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account     the account for which the username should be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username should be changed
      * @param string                                         $newUsername the new username
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception
      */
-    public function changeAccountUsername(\FOSSBilling\Extension\Contract\Server\Account $account, string $newUsername): never
+    public function changeAccountUsername(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newUsername): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('username changes')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('username changes')]);
     }
 
     /**
      * Changes the domain of a given account.
      * The domain of the account is updated and a request is sent to the Plesk API to update the domain of the account.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account   the account for which the domain should be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain should be changed
      * @param string                                         $newDomain the new domain
      *
      * @return bool the result of the API request to change the domain
      */
-    public function changeAccountDomain(\FOSSBilling\Extension\Contract\Server\Account $account, string $newDomain): bool
+    public function changeAccountDomain(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newDomain): bool
     {
         $this->getLog()->info('Updating domain for account ' . $account->getUsername());
 
@@ -340,25 +340,25 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
     /**
      * This is not implemented for Plesk.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the IP should be changed
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP should be changed
      * @param string                                         $newIp   the new IP address
      *
-     * @throws \FOSSBilling\Extension\Contract\Server\Exception always throws an exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception
      */
-    public function changeAccountIp(\FOSSBilling\Extension\Contract\Server\Account $account, string $newIp): never
+    public function changeAccountIp(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newIp): never
     {
-        throw new \FOSSBilling\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('changing the account IP')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('changing the account IP')]);
     }
 
     /**
      * Deletes a subscription for a given account.
      * Sends a request to the Plesk API to delete the webspace associated with the account's domain.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the subscription should be deleted
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the subscription should be deleted
      *
      * @return mixed the result of the API request to delete the webspace
      */
-    public function deleteSubscription(\FOSSBilling\Extension\Contract\Server\Account $account): mixed
+    public function deleteSubscription(\FOSSBilling\Core\Extension\Contract\Server\Account $account): mixed
     {
         return $this->_client->webspace()->delete('name', $account->getDomain());
     }
@@ -390,11 +390,11 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * Sends a request to the Plesk API to create a customer or reseller based on the account type.
      * The client's properties include the company name, full name, username, password, telephone number, fax number, email address, address, city, and state.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the client should be created
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the client should be created
      *
      * @return bool returns true after the client has been created
      */
-    private function createClient(\FOSSBilling\Extension\Contract\Server\Account $account): bool
+    private function createClient(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $client = $account->getClient();
 
@@ -434,12 +434,12 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * @see https://docs.plesk.com/en-US/obsidian/api-rpc/reference/managing-subscriptions-webspaces/creating-a-subscription-webspace.33892/
      * @see https://docs.plesk.com/en-US/obsidian/api-rpc/reference/managing-subscriptions-webspaces/setting-subscription-parameters.33907/
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the properties should be created
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the properties should be created
      * @param string                                         $action  the action to be performed on the subscription ('add' or 'set')
      *
      * @return array the array of subscription properties
      */
-    private function createSubscriptionProps(\FOSSBilling\Extension\Contract\Server\Account $account, string $action): array
+    private function createSubscriptionProps(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $action): array
     {
         $package = $account->getPackage();
         $maxMailLists = $package->getCustomValue('nemailml');
@@ -625,11 +625,11 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
     /**
      * Modifies the properties of a client account on the Plesk server.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the properties should be modified
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the properties should be modified
      *
      * @return mixed the result of the API request to modify the client's properties
      */
-    private function modifyClient(\FOSSBilling\Extension\Contract\Server\Account $account): mixed
+    private function modifyClient(\FOSSBilling\Core\Extension\Contract\Server\Account $account): mixed
     {
         return $this->_client->customer()->setProperties('login', $account->getUsername(), $this->createClientProps($account));
     }
@@ -638,11 +638,11 @@ class Plesk extends \FOSSBilling\Extension\Contract\Server\Manager implements \F
      * Creates an array of properties for a client account.
      * The properties include the client's company name, full name, username, password, telephone number, fax number, email address, address, city, and state.
      *
-     * @param \FOSSBilling\Extension\Contract\Server\Account $account the account for which the properties should be created
+     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the properties should be created
      *
      * @return array the array of client properties
      */
-    private function createClientProps(\FOSSBilling\Extension\Contract\Server\Account $account): array
+    private function createClientProps(\FOSSBilling\Core\Extension\Contract\Server\Account $account): array
     {
         $client = $account->getClient();
 

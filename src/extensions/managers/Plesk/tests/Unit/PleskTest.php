@@ -6,7 +6,7 @@ use PleskX\Api\Client;
 use PleskX\Api\Operator\Session;
 use Symfony\Component\HttpFoundation\Request;
 
-function invokePleskCreateSubscriptionProps(FOSSBilling\Extension\Manager\Plesk\Plesk $manager, FOSSBilling\Extension\Contract\Server\Account $account, string $action): array
+function invokePleskCreateSubscriptionProps(FOSSBilling\Extension\Manager\Plesk\Plesk $manager, FOSSBilling\Core\Extension\Contract\Server\Account $account, string $action): array
 {
     $reflection = new ReflectionClass($manager);
     $method = $reflection->getMethod('createSubscriptionProps');
@@ -21,13 +21,13 @@ beforeEach(function (): void {
         'password' => 'secret',
     ]);
 
-    $this->account = (new FOSSBilling\Extension\Contract\Server\Account())
+    $this->account = (new FOSSBilling\Core\Extension\Contract\Server\Account())
         ->setUsername('example')
         ->setDomain('example.com')
         ->setIp('192.0.2.10')
         ->setPassword('secret')
-        ->setClient(new FOSSBilling\Extension\Contract\Server\Client())
-        ->setPackage((new FOSSBilling\Extension\Contract\Server\Package())->setName('Business Hosting'));
+        ->setClient(new FOSSBilling\Core\Extension\Contract\Server\Client())
+        ->setPackage((new FOSSBilling\Core\Extension\Contract\Server\Package())->setName('Business Hosting'));
 });
 
 test('createSubscriptionProps sends the settings directly under <add>, in schema order', function (): void {

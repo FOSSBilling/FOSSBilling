@@ -20,11 +20,11 @@ use Doctrine\DBAL\LockMode;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Sanitizer\GatewaySvgSanitizer;
-use FOSSBilling\Extension\Contract\Payment\CheckoutUrls;
-use FOSSBilling\Extension\Contract\Payment\ContextAware;
-use FOSSBilling\Extension\Contract\Payment\Gateway;
-use FOSSBilling\Extension\Contract\Payment\SupportsSubscriptions;
-use FOSSBilling\Extension\Contract\Payment\ValidatesSettings;
+use FOSSBilling\Core\Extension\Contract\Payment\CheckoutUrls;
+use FOSSBilling\Core\Extension\Contract\Payment\ContextAware;
+use FOSSBilling\Core\Extension\Contract\Payment\Gateway;
+use FOSSBilling\Core\Extension\Contract\Payment\SupportsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\ValidatesSettings;
 use FOSSBilling\Extension\ExtensionType;
 use FOSSBilling\Extension\Manifest;
 use Symfony\Component\Filesystem\Filesystem;
@@ -454,7 +454,7 @@ class ServicePayGateway implements InjectionAwareInterface
                 if ($instance instanceof ValidatesSettings) {
                     $instance->validateSettings($config);
                 }
-            } catch (\FOSSBilling\Extension\Contract\Payment\Exception $e) {
+            } catch (\FOSSBilling\Core\Extension\Contract\Payment\Exception $e) {
                 throw new \FOSSBilling\Core\Exception\BaseException($e->getMessage(), null, 819);
             }
 

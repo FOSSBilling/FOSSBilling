@@ -863,7 +863,7 @@ test('processing a manual transaction directs the admin to approve', function ()
     $transactionService->shouldNotReceive('preProcessTransaction');
     $transactionService->shouldReceive('manualApprovalException')
         ->once()
-        ->andReturnUsing(fn (PayGateway $gateway): FOSSBilling\Extension\Contract\Payment\Exception => new FOSSBilling\Extension\Contract\Payment\Exception('Custom payments must be approved by an administrator.', [], 7002));
+        ->andReturnUsing(fn (PayGateway $gateway): FOSSBilling\Core\Extension\Contract\Payment\Exception => new FOSSBilling\Core\Extension\Contract\Payment\Exception('Custom payments must be approved by an administrator.', [], 7002));
 
     $gateway = createEntity(PayGateway::class, ['id' => 1]);
     $gateway->setGateway('Custom');
@@ -883,7 +883,7 @@ test('processing a manual transaction directs the admin to approve', function ()
     $api->setDi($di);
 
     expect(fn () => $api->transaction_process(['id' => 1]))
-        ->toThrow(FOSSBilling\Extension\Contract\Payment\Exception::class, 'approved by an administrator');
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'approved by an administrator');
 });
 
 test('processing an already processed manual transaction stays a success', function (): void {
