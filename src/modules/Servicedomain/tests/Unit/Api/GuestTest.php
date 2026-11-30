@@ -281,7 +281,7 @@ test('propagates service failures when checking domain availability', function (
         });
 })->with([
     'TLD does not allow registration' => [new FOSSBilling\Core\Exception\InformationException('Domain cannot be registered', null, 403), 403],
-    'registrar cannot determine availability' => [new Registrar_Exception('Unable to determine the availability of :domain via RDAP', [':domain' => 'example']), 0],
+    'registrar cannot determine availability' => [new FOSSBilling\Core\Extension\Contract\Registrar\Exception('Unable to determine the availability of :domain via RDAP', [':domain' => 'example']), 0],
 ]);
 
 test('throws exception when checking an inactive tld', function (): void {
@@ -417,7 +417,7 @@ test('propagates service failures when checking a transfer', function (Throwable
         });
 })->with([
     'TLD does not allow transfers' => [new FOSSBilling\Core\Exception\InformationException('Domain cannot be transferred', null, 403), 403],
-    'registrar cannot determine transferability' => [new Registrar_Exception('Failed to :action: with the :type: registrar, check the error logs for further details', [':action:' => 'domains/validate-transfer', ':type:' => 'ResellerClub']), 0],
+    'registrar cannot determine transferability' => [new FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', [':action:' => 'domains/validate-transfer', ':type:' => 'ResellerClub']), 0],
 ]);
 
 test('omits timestamps from the guest TLD pricing response', function (): void {
