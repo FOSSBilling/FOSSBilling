@@ -247,7 +247,7 @@ test('createAccount rethrows addpkg failures unrelated to already-exists', funct
     $account = createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), false);
 
     // The WHM reason stays in the logs; API callers only see the generic message.
-    expect(fn () => $manager->createAccount($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'Failed to addpkg on the cPanel server');
+    expect(fn (): bool => $manager->createAccount($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'Failed to addpkg on the cPanel server');
 });
 
 test('addpkg already-exists does not leak the WHM reason to callers', function (): void {
@@ -326,7 +326,7 @@ test('WHM refuses to checkpoint an account that existed before provisioning', fu
     ])));
     $manager = createWhmManager($client);
 
-    expect(fn () => $manager->prepareAccountCreation(createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), true)))
+    expect(fn (): bool => $manager->prepareAccountCreation(createWhmAccount(new FOSSBilling\Core\Extension\Contract\Server\Package(), true)))
         ->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'The hosting account already exists');
 });
 

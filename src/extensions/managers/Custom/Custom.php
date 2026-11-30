@@ -190,7 +190,7 @@ class Custom extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the username of an account on the server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username is to be changed
-     * @param string                                         $newUsername the new username
+     * @param string                                              $newUsername the new username
      *
      * @return bool returns true if the username is successfully changed
      */
@@ -209,7 +209,7 @@ class Custom extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the domain of an account on the server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
-     * @param string                                         $newDomain the new domain
+     * @param string                                              $newDomain the new domain
      *
      * @return bool returns true if the domain is successfully changed
      */
@@ -228,7 +228,7 @@ class Custom extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the password of an account on the server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password is to be changed
-     * @param string                                         $newPassword the new password
+     * @param string                                              $newPassword the new password
      *
      * @return bool returns true if the password is successfully changed
      */
@@ -247,7 +247,7 @@ class Custom extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the IP of an account on the server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP is to be changed
-     * @param string                                         $newIp   the new IP
+     * @param string                                              $newIp   the new IP
      *
      * @return bool returns true if the IP is successfully changed
      */

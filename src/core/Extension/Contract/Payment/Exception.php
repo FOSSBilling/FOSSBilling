@@ -8,6 +8,7 @@ declare(strict_types=1);
  * @copyright FOSSBilling (https://www.fossbilling.org)
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
+
 namespace FOSSBilling\Core\Extension\Contract\Payment;
 
 class Exception extends \FOSSBilling\Core\Exception\BaseException

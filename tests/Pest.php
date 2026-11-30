@@ -79,7 +79,7 @@ foreach (glob(__DIR__ . '/../src/extensions/*/*/vendor/autoload.php') ?: [] as $
 }
 foreach (Composer\Autoload\ClassLoader::getRegisteredLoaders() as $vendorDir => $loader) {
     if (str_contains((string) $vendorDir, DIRECTORY_SEPARATOR . 'extensions' . DIRECTORY_SEPARATOR)) {
-        spl_autoload_unregister([$loader, 'loadClass']);
+        spl_autoload_unregister($loader->loadClass(...));
         $loader->register(false);
     }
 }

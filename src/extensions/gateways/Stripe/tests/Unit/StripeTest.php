@@ -207,7 +207,7 @@ function buildEntityManagerMocks(): array
     $invoiceRepo->shouldReceive('findByHash')->byDefault()->andReturn(null);
 
     $clientRepo = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
-    $clientRepo->shouldReceive('find')->byDefault()->andReturnUsing(fn (int $id) => createEntity(Box\Mod\Client\Entity\Client::class, ['id' => $id, 'currency' => 'USD']));
+    $clientRepo->shouldReceive('find')->byDefault()->andReturnUsing(fn (int $id): object => createEntity(Box\Mod\Client\Entity\Client::class, ['id' => $id, 'currency' => 'USD']));
     $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
     $connection->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT client_id, gateway_transaction_id/'), Mockery::any())->byDefault()->andReturn(false);
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
@@ -386,7 +386,7 @@ test('releases the Stripe object lock when processing fails', function (): void 
     expect(fn (): mixed => invokePrivateMethod($this->adapter, 'withStripeObjectLock', [
         'pi_failure',
         2,
-        fn () => throw new RuntimeException('Processing failed'),
+        fn (): never => throw new RuntimeException('Processing failed'),
     ]))->toThrow(RuntimeException::class, 'Processing failed');
 });
 
@@ -1738,7 +1738,7 @@ test('Stripe refuses to create a recurring price when the invoice no longer has 
     $di = container();
     $di['mod_service'] = $di->protect(fn (string $name, string $sub = '') => $sub === 'Subscription' ? $subscriptions : $billing);
     $this->adapter->setDi($di);
-    expect(fn () => invokePrivateMethod($this->adapter, 'getOrCreatePriceId', [$invoice]))
+    expect(fn (): mixed => invokePrivateMethod($this->adapter, 'getOrCreatePriceId', [$invoice]))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'no longer eligible for a subscription');
 });
 

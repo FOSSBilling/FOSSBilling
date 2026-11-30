@@ -528,8 +528,8 @@ describe('PayPal subscription IPN handling', function (): void {
             ->and($em->getRepository(Box\Mod\Invoice\Entity\Transaction::class)->find(42)->getInvoice()->getId())->toBe(99);
     })->with([
         'immediate settlement' => null,
-        'retry after contention' => fn () => new Box\Mod\Invoice\Exception\RenewalLockException('Quote lock busy'),
-        'retry after issuance failure' => fn () => new Box\Mod\Invoice\Exception\RetryableCallbackException('Invoice issuance unavailable'),
+        'retry after contention' => fn (): Box\Mod\Invoice\Exception\RenewalLockException => new Box\Mod\Invoice\Exception\RenewalLockException('Quote lock busy'),
+        'retry after issuance failure' => fn (): Box\Mod\Invoice\Exception\RetryableCallbackException => new Box\Mod\Invoice\Exception\RetryableCallbackException('Invoice issuance unavailable'),
     ]);
 
     test('non-completed payments keep their error instead of being marked processed', function (): void {
@@ -1981,5 +1981,5 @@ test('PayPal refunds send the durable request id and accept a replay response', 
     $adapter->setDi($di);
 
     expect($adapter->refundPayment('capture-1', 10.0, 'USD', ['attempt' => str_repeat('a', 32)]))->toBe('refund-1');
-    expect(fn () => $adapter->refundPayment('capture-1', 10.0, 'USD'))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'durable refund attempt');
+    expect(fn (): string => $adapter->refundPayment('capture-1', 10.0, 'USD'))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'durable refund attempt');
 });

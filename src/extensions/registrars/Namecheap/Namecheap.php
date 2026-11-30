@@ -555,8 +555,6 @@ class Namecheap extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAb
     }
 
     /**
-     * @return bool
-     *
      * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
     public function enablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
@@ -580,8 +578,6 @@ class Namecheap extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAb
     }
 
     /**
-     * @return bool
-     *
      * @throws \FOSSBilling\Core\Extension\Contract\Registrar\Exception
      */
     public function disablePrivacyProtection(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool

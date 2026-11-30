@@ -18,8 +18,6 @@ use Box\Mod\Invoice\Entity\PayGatewayCustomer;
 use Box\Mod\Invoice\Entity\Subscription;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Repository\PayGatewayCustomerRepository;
-use FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail as PayPalEmailGateway;
-use FOSSBilling\Extension\Gateway\Stripe\Stripe as StripeGateway;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
@@ -27,6 +25,8 @@ use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Events\EventDispatcher;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Payment\ProcessingFence;
+use FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail as PayPalEmailGateway;
+use FOSSBilling\Extension\Gateway\Stripe\Stripe as StripeGateway;
 
 /**
  * Automatic payments with saved payment methods. A client saves a Stripe
@@ -410,7 +410,7 @@ class ServiceSavedCards implements InjectionAwareInterface
             throw new InformationException('The payment gateway for the saved method is not available.');
         }
         $this->di['mod_service']('Invoice', 'GatewayFees')->apply($invoice, $gateway);
-        $card = (string) ($adapter->savedCard((int) $invoice->getClientId())['card'] ?? '');
+        $card = $adapter->savedCard((int) $invoice->getClientId())['card'] ?? '';
 
         $ownerToken = null;
         $attemptId = GatewayChargeAttempts::begin($connection, (int) $invoice->getId(), $adapter->gatewayId(), $ownerToken);

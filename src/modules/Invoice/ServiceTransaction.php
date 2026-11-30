@@ -1202,7 +1202,7 @@ class ServiceTransaction implements InjectionAwareInterface
             return false;
         }
 
-        return (int) ($receipt['gateway_transaction_id'] ?? 0) === (int) $tx->getId();
+        return (int) ($receipt['gateway_transaction_id'] ?? 0) === $tx->getId();
     }
 
     private function settleCaptured(Transaction $tx): void

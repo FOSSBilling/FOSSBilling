@@ -826,7 +826,7 @@ test('gets adapter class name', function (): void {
     $service->setDi(payGatewayService()->getDi());
     $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
 
-    $expected = 'FOSSBilling\\Extension\\Gateway\\Custom\\Custom';
+    $expected = \FOSSBilling\Extension\Gateway\Custom\Custom::class;
 
     $result = $service->getAdapterClassName($payGateway);
     expect($result)->toBeString()->toBe($expected);

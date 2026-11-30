@@ -472,6 +472,7 @@
         "FileCacheExcption",
         "Autoloader",
         "autoloader",
+        "autoloaders",
         "autoloading",
         "autoloaded",
         "qwertyuiopasdfghjklzxccvbnm",
@@ -686,7 +687,12 @@
         "emailaddr",
         "telno",
         "telnocc",
-        "actionstatus"
+        "actionstatus",
+        "classmap",
+        "blocklist",
+        "introspectable",
+        "renamespacing",
+        "embeddability"
     ],
     "overrides": [
         {

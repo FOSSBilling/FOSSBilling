@@ -60,7 +60,7 @@ test('CWP substitutes the action and server name when suspension fails', functio
     $manager = createCwpManager(json_encode(['status' => 'Error', 'msg' => 'Account unavailable']));
     $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('example');
 
-    expect(fn () => $manager->suspendAccount($account))->toThrow(
+    expect(fn (): bool => $manager->suspendAccount($account))->toThrow(
         FOSSBilling\Core\Extension\Contract\Server\Exception::class,
         'Failed to suspend account on the CWP server, check the error logs for further details',
     );

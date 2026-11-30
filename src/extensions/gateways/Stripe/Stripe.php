@@ -509,11 +509,11 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
                 }
             }
             if ($clientId <= 0) {
-                $clientId = (int) ($this->numericMetadata($paymentIntent, 'client_id') ?? 0);
+                $clientId = $this->numericMetadata($paymentIntent, 'client_id') ?? 0;
             }
             $this->rememberPaidCard($paymentIntent, $clientId, null);
         } catch (\Throwable $e) {
-            $this->debugLog('Stripe: the card saved with payment ' . (string) ($paymentIntent->id ?? '') . ' was not kept: ' . $e->getMessage());
+            $this->debugLog('Stripe: the card saved with payment ' . ($paymentIntent->id ?? '') . ' was not kept: ' . $e->getMessage());
         }
     }
 
