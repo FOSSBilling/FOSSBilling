@@ -31,7 +31,6 @@ use Box\Mod\Product\Service as ProductService;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
-use FOSSBilling\Core\SortOptions;
 
 class Service implements InjectionAwareInterface
 {
@@ -108,22 +107,6 @@ class Service implements InjectionAwareInterface
         return [
             'hide_permissions' => true,
         ];
-    }
-
-    public function getSearchQuery($data): array
-    {
-        $sql = '
-            SELECT cart.id FROM cart
-            LEFT JOIN currency ON cart.currency_id = currency.id
-            LEFT JOIN promo ON cart.promo_id = promo.id';
-
-        $sort = SortOptions::fromArray(is_array($data) ? $data : [], [
-            'id' => 'cart.id',
-        ]);
-        $orderBy = $sort->toOrderByClause('cart.id') ?? 'cart.id ASC';
-        $sql .= " ORDER BY {$orderBy}";
-
-        return [$sql, []];
     }
 
     public function transferFromOtherSession(string $sessionID): bool

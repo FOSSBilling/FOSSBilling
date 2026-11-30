@@ -35,18 +35,13 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      */
     public function get_list($data)
     {
-        [$sql, $params] = $this->getService()->getSearchQuery($data);
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, Options::fromArray($data));
+        $repository = $this->getDi()['em']->getRepository(Cart::class);
 
-        foreach ($pager['list'] as $key => $cartArr) {
-            $cart = $this->getDi()['em']->getRepository(Cart::class)->find((int) $cartArr['id']);
-            if (!$cart instanceof Cart) {
-                throw new \FOSSBilling\Core\Exception\BaseException('Cart not found');
-            }
-            $pager['list'][$key] = $this->getService()->toApiArray($cart);
-        }
-
-        return $pager;
+        return $this->getDi()['pager']->paginateMappedQuery(
+            $repository->getSearchQueryBuilder($data),
+            Options::fromArray($data),
+            fn (Cart $cart): array => $this->getService()->toApiArray($cart),
+        );
     }
 
     /**

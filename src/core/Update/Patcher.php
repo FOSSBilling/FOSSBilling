@@ -11,6 +11,9 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Core\Update;
 
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Schema\Index;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\DbCompat;
 use FOSSBilling\Core\Doctrine\Driver;
@@ -467,7 +470,7 @@ class Patcher implements InjectionAwareInterface
                 throw $syncError;
             }
 
-            if ($connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
+            if ($connection->getDatabasePlatform() instanceof AbstractMySQLPlatform) {
                 $this->widenLegacyTextColumns('client_order_cancel_request', ['reason']);
             }
             $this->storeSchemaMetadataHash(EntityManagerFactory::entityDefinitionsHash());
@@ -1130,7 +1133,7 @@ class Patcher implements InjectionAwareInterface
             }
 
             // Safe/no-op if the row doesn't currently hold the old value.
-            $this->executeSettingStatement('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
+            $this->executePortableStatement('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
                 'new_value' => $rename['newCode'],
                 'param' => $rename['settingParam'],
                 'old_value' => $oldCode,
@@ -1141,11 +1144,11 @@ class Patcher implements InjectionAwareInterface
             // 'settings' rows in rel_id, the 'preset'/'current' row in meta_key. Without
             // this, a staff member's customized theme settings would silently fall back
             // to the shipped defaults once the theme is renamed.
-            $this->executeSql("UPDATE extension_meta SET rel_id = :new_code WHERE extension = 'mod_theme' AND rel_type = 'settings' AND rel_id = :old_code", [
+            $this->executePortableStatement("UPDATE extension_meta SET rel_id = :new_code WHERE extension = 'mod_theme' AND rel_type = 'settings' AND rel_id = :old_code", [
                 'new_code' => $rename['newCode'],
                 'old_code' => $oldCode,
             ]);
-            $this->executeSql("UPDATE extension_meta SET meta_key = :new_code WHERE extension = 'mod_theme' AND rel_type = 'preset' AND rel_id = 'current' AND meta_key = :old_code", [
+            $this->executePortableStatement("UPDATE extension_meta SET meta_key = :new_code WHERE extension = 'mod_theme' AND rel_type = 'preset' AND rel_id = 'current' AND meta_key = :old_code", [
                 'new_code' => $rename['newCode'],
                 'old_code' => $oldCode,
             ]);
@@ -1377,7 +1380,7 @@ class Patcher implements InjectionAwareInterface
             if ($this->fetchSettingValue(self::SCHEMA_METADATA_HASH_FAILED_PARAM) === false) {
                 $this->insertPrivateSetting(self::SCHEMA_METADATA_HASH_FAILED_PARAM, $currentHash);
             } else {
-                $this->executeSettingStatement('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
+                $this->executePortableStatement('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
                     'value' => $currentHash,
                     'updated_at' => date('Y-m-d H:i:s'),
                     'param' => self::SCHEMA_METADATA_HASH_FAILED_PARAM,
@@ -1426,7 +1429,7 @@ class Patcher implements InjectionAwareInterface
         try {
             $module = ExtensionType::Module->value;
 
-            $stale = $this->fetchOne(
+            $stale = $this->fetchPortableValue(
                 'SELECT 1 FROM extension WHERE type = :old UNION ALL SELECT 1 FROM extension_meta WHERE rel_type = :old LIMIT 1',
                 ['old' => 'mod']
             );
@@ -1442,18 +1445,18 @@ class Patcher implements InjectionAwareInterface
             // row must not shadow an installed legacy one. When both (or neither)
             // are installed, the canonical 'module' row is retained as the newer
             // record.
-            $this->executeSql(
+            $this->executePortableStatement(
                 "DELETE FROM extension WHERE type = :new AND (status IS NULL OR status <> 'installed') AND name IN (SELECT name FROM (SELECT name FROM extension WHERE type = :old AND status = 'installed') AS legacy)",
                 ['new' => $module, 'old' => 'mod']
             );
 
-            $this->executeSql(
+            $this->executePortableStatement(
                 'DELETE FROM extension WHERE type = :old AND name IN (SELECT name FROM (SELECT name FROM extension WHERE type = :new) AS canonical)',
                 ['old' => 'mod', 'new' => $module]
             );
 
-            $this->executeSql('UPDATE extension SET type = :new WHERE type = :old', ['new' => $module, 'old' => 'mod']);
-            $this->executeSql('UPDATE extension_meta SET rel_type = :new WHERE rel_type = :old', ['new' => $module, 'old' => 'mod']);
+            $this->executePortableStatement('UPDATE extension SET type = :new WHERE type = :old', ['new' => $module, 'old' => 'mod']);
+            $this->executePortableStatement('UPDATE extension_meta SET rel_type = :new WHERE rel_type = :old', ['new' => $module, 'old' => 'mod']);
         } catch (\Throwable $e) {
             // Runs from healSchemaDrift() on every request, which must not throw
             // (an unreachable database simply reports "nothing to do"). The next
@@ -1499,7 +1502,7 @@ class Patcher implements InjectionAwareInterface
                 }
             }
 
-            $stale = $this->fetchOne(
+            $stale = $this->fetchPortableValue(
                 'SELECT 1 FROM extension WHERE type = :type AND (' . implode(' OR ', $conditions) . ') LIMIT 1',
                 $params
             );
@@ -1520,7 +1523,7 @@ class Patcher implements InjectionAwareInterface
                         continue;
                     }
 
-                    $this->executeSql(
+                    $this->executePortableStatement(
                         'UPDATE extension SET version = :new WHERE type = :type AND name = :name AND version = :old',
                         ['new' => $target, 'type' => $type, 'name' => $name, 'old' => $old]
                     );
@@ -1568,7 +1571,7 @@ class Patcher implements InjectionAwareInterface
 
         // Paid invoices keep their issued number, so the retired paid-only
         // series has no reader left. Remove it unconditionally.
-        $this->executeSettingStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_series_paid']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_series_paid']);
 
         // The auto-approval toggle was renamed to match the issue terminology.
         $this->migrateInvoiceAutoIssueSetting();
@@ -1612,8 +1615,8 @@ class Patcher implements InjectionAwareInterface
             }
         }
 
-        $this->executeSettingStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_edit_unpaid']);
-        $this->executeSettingStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_delete_approved']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_edit_unpaid']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_delete_approved']);
     }
 
     /**
@@ -1633,7 +1636,7 @@ class Patcher implements InjectionAwareInterface
             $this->insertPrivateSetting('invoice_auto_issue', $autoApproval);
         }
 
-        $this->executeSettingStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_auto_approval']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_auto_approval']);
     }
 
     /**
@@ -1645,94 +1648,62 @@ class Patcher implements InjectionAwareInterface
      */
     private function renameInvoiceApprovedColumn(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
+        $connection = $this->getDbalConnection();
+        if ($connection === null) {
             return;
         }
 
-        $table = $this->di['em']->getConnection()->createSchemaManager()->introspectTableByUnquotedName('invoice');
+        $table = $connection->createSchemaManager()->introspectTableByUnquotedName('invoice');
         if (!$table->hasColumn('approved') || $table->hasColumn('issued')) {
             return;
         }
 
-        if ($this->isLegacyPatchDriver()) {
-            $this->executeSql('ALTER TABLE `invoice` CHANGE `approved` `issued` TINYINT(1) NOT NULL DEFAULT 0');
-        } else {
-            $this->executeSql('ALTER TABLE invoice RENAME COLUMN approved TO issued');
-        }
+        $connection->executeStatement($connection->getDatabasePlatform() instanceof AbstractMySQLPlatform
+            ? 'ALTER TABLE invoice CHANGE approved issued TINYINT(1) NOT NULL DEFAULT 0'
+            : 'ALTER TABLE invoice RENAME COLUMN approved TO issued');
     }
 
-    /**
-     * Swaps the legacy invoice_status_approved_due_at_idx composite index for
-     * its issued-column successor. Portable across drivers via the DBAL schema
-     * manager for the existence checks; runs unconditionally from
-     * applyCorePatches() on every platform like the rest of this block.
-     */
     private function renameInvoiceStatusIndex(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
+        $connection = $this->getDbalConnection();
+        if ($connection === null) {
             return;
         }
 
         $old = 'invoice_status_approved_due_at_idx';
         $new = 'invoice_status_issued_due_at_idx';
-
-        $schemaManager = $this->di['em']->getConnection()->createSchemaManager();
-        $dropOld = $schemaManager->introspectTableByUnquotedName('invoice')->hasIndex($old);
-        $missingNew = !$schemaManager->introspectTableByUnquotedName('invoice')->hasIndex($new);
-        if ($dropOld) {
-            $this->executeSql($this->isLegacyPatchDriver()
-                ? "DROP INDEX `$old` ON `invoice`"
-                : "DROP INDEX $old");
+        $schemaManager = $connection->createSchemaManager();
+        $table = $schemaManager->introspectTableByUnquotedName('invoice');
+        if ($table->hasIndex($old)) {
+            $schemaManager->dropIndex($old, 'invoice');
         }
-
-        if ($missingNew) {
-            $this->executeSql('CREATE INDEX ' . $new . ' ON invoice (status, issued, due_at)');
+        if (!$table->hasIndex($new)) {
+            $schemaManager->createIndex(new Index($new, ['status', 'issued', 'due_at']), 'invoice');
         }
     }
 
-    /**
-     * Drops the dead invoice.buyer_phone_cc column, which the entity no
-     * longer maps. Portable across drivers via the DBAL schema manager for
-     * the existence check; every supported driver accepts DROP COLUMN.
-     * Idempotent: fresh installs never have it, migrated ones no longer do.
-     */
     private function dropInvoiceBuyerPhoneCcColumn(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
-            return;
-        }
-
-        if (!$this->di['em']->getConnection()->createSchemaManager()->introspectTableByUnquotedName('invoice')->hasColumn('buyer_phone_cc')) {
-            return;
-        }
-
-        $this->executeSql($this->isLegacyPatchDriver()
-            ? 'ALTER TABLE `invoice` DROP COLUMN `buyer_phone_cc`'
-            : 'ALTER TABLE invoice DROP COLUMN buyer_phone_cc');
+        $this->dropPortableColumn('invoice', 'buyer_phone_cc');
     }
 
-    /**
-     * Drops the dead transaction.validate_ipn column, which nothing ever
-     * read and the entity no longer maps. Portable across drivers via the
-     * DBAL schema manager for the existence check; every supported driver
-     * accepts DROP COLUMN. Idempotent: fresh installs never have it,
-     * migrated ones no longer do.
-     */
     private function dropTransactionValidateIpnColumn(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
+        $this->dropPortableColumn('transaction', 'validate_ipn');
+    }
+
+    private function dropPortableColumn(string $table, string $column): void
+    {
+        $connection = $this->getDbalConnection();
+        if ($connection === null || !$connection->createSchemaManager()->introspectTableByUnquotedName($table)->hasColumn($column)) {
             return;
         }
 
-        if (!$this->di['em']->getConnection()->createSchemaManager()->introspectTableByUnquotedName('transaction')->hasColumn('validate_ipn')) {
-            return;
-        }
-
-        // `transaction` is reserved on every driver: quote it, or the ALTER
-        // is a syntax error outside MySQL's backticks.
-        $this->executeSql($this->isLegacyPatchDriver()
-            ? 'ALTER TABLE `transaction` DROP COLUMN `validate_ipn`'
-            : 'ALTER TABLE "transaction" DROP COLUMN "validate_ipn"');
+        $connection->executeStatement(sprintf(
+            'ALTER TABLE %s DROP COLUMN %s',
+            $connection->quoteSingleIdentifier($table),
+            $connection->quoteSingleIdentifier($column),
+        ));
     }
 
     /**
@@ -2196,14 +2167,17 @@ class Patcher implements InjectionAwareInterface
 
     private function fetchSettingValue(string $param, ?\Doctrine\DBAL\Connection $connection = null): mixed
     {
-        $sql = 'SELECT value FROM setting WHERE param = :param';
-        $params = ['param' => $param];
+        return $this->fetchPortableValue('SELECT value FROM setting WHERE param = :param', ['param' => $param], $connection);
+    }
+
+    private function fetchPortableValue(string $sql, array $params, ?\Doctrine\DBAL\Connection $connection = null): mixed
+    {
         $connection ??= $this->getDbalConnection();
 
         return $connection === null ? $this->fetchOne($sql, $params) : $connection->fetchOne($sql, $params);
     }
 
-    private function executeSettingStatement(string $sql, array $params, ?\Doctrine\DBAL\Connection $connection = null): void
+    private function executePortableStatement(string $sql, array $params = [], ?\Doctrine\DBAL\Connection $connection = null): void
     {
         $connection ??= $this->getDbalConnection();
         if ($connection === null) {
@@ -2218,7 +2192,7 @@ class Patcher implements InjectionAwareInterface
     private function insertPrivateSetting(string $param, ?string $value, ?\Doctrine\DBAL\Connection $connection = null): void
     {
         $now = date('Y-m-d H:i:s');
-        $this->executeSettingStatement(
+        $this->executePortableStatement(
             'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)',
             ['param' => $param, 'value' => $value, 'created_at' => $now, 'updated_at' => $now],
             $connection,
@@ -2237,7 +2211,7 @@ class Patcher implements InjectionAwareInterface
         if ($existing === false) {
             $this->insertPrivateSetting(self::SCHEMA_METADATA_HASH_PARAM, $hash);
         } elseif ($existing !== $hash) {
-            $this->executeSettingStatement('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
+            $this->executePortableStatement('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
                 'value' => $hash,
                 'updated_at' => date('Y-m-d H:i:s'),
                 'param' => self::SCHEMA_METADATA_HASH_PARAM,
@@ -2311,8 +2285,8 @@ class Patcher implements InjectionAwareInterface
 
     private function removeRetiredHookData(): void
     {
-        $this->executeSql("DELETE FROM extension_meta WHERE extension = 'mod_hook' AND meta_key = 'listener'");
-        $this->executeSql("DELETE FROM extension WHERE type = 'hook'");
+        $this->executePortableStatement("DELETE FROM extension_meta WHERE extension = 'mod_hook' AND meta_key = 'listener'");
+        $this->executePortableStatement("DELETE FROM extension WHERE type = 'hook'");
     }
 
     public function migrateDefaultBrandingAssetsToPublicDirectory(): void
@@ -2342,7 +2316,7 @@ class Patcher implements InjectionAwareInterface
             $oldValues = array_slice($values, 1);
 
             foreach ($oldValues as $oldValue) {
-                $this->executeSettingStatement('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
+                $this->executePortableStatement('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
                     'new_value' => $newValue,
                     'param' => $param,
                     'old_value' => $oldValue,
@@ -2352,11 +2326,7 @@ class Patcher implements InjectionAwareInterface
 
         foreach (['public/branding/logo.svg', 'public/branding/favicon.ico'] as $path) {
             // A custom setting may still use an old asset, such as the light logo in dark mode.
-            $sql = 'SELECT value FROM setting WHERE value = :value LIMIT 1';
-            $params = ['value' => $path];
-            $connection = $this->getDbalConnection();
-            $reference = $connection === null ? $this->fetchOne($sql, $params) : $connection->fetchOne($sql, $params);
-            if ($reference !== false) {
+            if ($this->fetchPortableValue('SELECT value FROM setting WHERE value = :value LIMIT 1', ['value' => $path]) !== false) {
                 continue;
             }
 
@@ -3119,11 +3089,20 @@ class Patcher implements InjectionAwareInterface
         $crypt = $this->di['crypt'];
         $salt = Config::getProperty('info.salt');
 
-        $rows = $this->fetchAll(sprintf(
-            'SELECT id, %s AS adapter, config FROM %s',
-            $this->quoteIdentifier($adapterColumn),
-            $this->quoteIdentifier($table)
-        ));
+        $connection = $this->getDbalConnection();
+        $platform = $connection?->getDatabasePlatform();
+        $driver = $platform === null ? $this->getPdo()->getAttribute(\PDO::ATTR_DRIVER_NAME) : null;
+        $mysql = $platform instanceof AbstractMySQLPlatform || $driver === 'mysql';
+        $postgres = $platform instanceof PostgreSQLPlatform || $driver === 'pgsql';
+        $tableName = $this->quoteIdentifier($table);
+        $quotedTable = $connection?->quoteSingleIdentifier($tableName) ?? ($mysql ? "`$tableName`" : '"' . $tableName . '"');
+        $select = sprintf('SELECT id, %s AS adapter, config FROM %s', $this->quoteIdentifier($adapterColumn), $quotedTable);
+        $rows = $connection?->fetchAllAssociative($select) ?? $this->fetchAll($select);
+        $comparison = match (true) {
+            $mysql => 'CAST(config AS BINARY) = CAST(:previous AS BINARY)',
+            $postgres => 'CAST(config AS TEXT) = :previous',
+            default => 'config = :previous',
+        };
 
         foreach ($rows as $row) {
             $config = json_decode((string) ($row['config'] ?? ''), true);
@@ -3144,16 +3123,9 @@ class Patcher implements InjectionAwareInterface
             // Only write when the row still holds what was read: an admin save
             // racing the migration keeps its newer values instead of being
             // overwritten, and the row is picked up by a later run.
-            $driver = $this->getPdo()->getAttribute(\PDO::ATTR_DRIVER_NAME);
-            if (in_array($driver, ['pgsql', 'mysql'], true)) {
-                $quote = $driver === 'mysql' ? '`' : '"';
-                $comparison = $driver === 'mysql' ? 'CAST(config AS BINARY) = CAST(:previous AS BINARY)' : 'CAST(config AS TEXT) = :previous';
-                $this->executeSql(sprintf('UPDATE %s%s%s SET config = :config WHERE id = :id AND %s', $quote, $this->quoteIdentifier($table), $quote, $comparison), [
-                    'config' => json_encode($encrypted, JSON_THROW_ON_ERROR), 'id' => $row['id'], 'previous' => $row['config'],
-                ]);
-            } else {
-                $this->updateTable($table, ['config' => json_encode($encrypted)], ['id' => $row['id'], 'config' => $row['config']]);
-            }
+            $this->executePortableStatement("UPDATE $quotedTable SET config = :config WHERE id = :id AND $comparison", [
+                'config' => json_encode($encrypted, JSON_THROW_ON_ERROR), 'id' => $row['id'], 'previous' => $row['config'],
+            ], $connection);
         }
     }
 

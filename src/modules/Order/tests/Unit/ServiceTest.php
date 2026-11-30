@@ -1703,7 +1703,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'hide_addons' => [
         ['hide_addons' => true],
-        'co.group_master = 1',
+        'co.group_master = TRUE',
         [],
     ],
     'created_at' => [

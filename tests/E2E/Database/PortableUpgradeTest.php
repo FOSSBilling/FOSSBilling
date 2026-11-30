@@ -2,15 +2,24 @@
 
 declare(strict_types=1);
 
+use Box\Mod\Cart\Entity\Cart;
+use Box\Mod\Client\Entity\Client;
+use Box\Mod\Client\ServiceBalance;
+use Box\Mod\Staff\Entity\Admin;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DriverException;
+use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Schema\Index;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManager;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\InstallDatabase;
 use FOSSBilling\Core\Doctrine\InstallSeeder;
 use FOSSBilling\Core\Doctrine\SchemaInstaller;
+use FOSSBilling\Core\Pagination\Options;
+use FOSSBilling\Core\Pagination\Service as Pager;
+use FOSSBilling\Core\Security\Crypt;
 use FOSSBilling\Core\Update\Patcher;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Process\Process;
@@ -96,6 +105,59 @@ test('the installer prepares, seeds and reconnects to the target database', func
     }
 });
 
+test('shared database listings preserve filters and response data', function (): void {
+    $connection = $this->connection = InstallDatabase::connect($this->databaseConfig);
+    $em = EntityManagerFactory::create($connection);
+    SchemaInstaller::createSchema($em);
+    $pager = new Pager();
+    $di = new Pimple\Container(['em' => $em, 'pager' => $pager, 'logger' => new Psr\Log\NullLogger()]);
+    $pager->setDi($di);
+
+    $connection->insert('cart', ['id' => 1, 'session_id' => 'cart-one']);
+    $connection->insert('cart', ['id' => 2, 'session_id' => 'cart-two']);
+    $cartQuery = $em->getRepository(Cart::class)->getSearchQueryBuilder(['sort' => 'id', 'direction' => 'desc']);
+    $carts = $pager->paginateMappedQuery($cartQuery, Options::fromArray(['per_page' => 1]), fn (Cart $cart): int => $cart->getId());
+    expect($carts['list'])->toBe([2])->and($carts['total'])->toBe(2);
+
+    $connection->insert('admin', ['id' => 1, 'name' => 'Test', 'email' => 'test@example.test', 'status' => 'active']);
+    $connection->insert('admin', ['id' => 2, 'name' => 'Test', 'system_name' => Admin::SYSTEM_CRON, 'status' => 'active']);
+    $connection->insert('admin', ['id' => 3, 'name' => 'Test', 'email' => 'other@example.test', 'status' => 'active']);
+    $staff = new Box\Mod\Staff\Service();
+    $staff->setDi($di);
+    $filters = ['search' => 'Test', 'status' => 'active', 'sort' => 'name', 'direction' => 'desc', 'per_page' => 1];
+    $staffPage = $staff->getList($filters);
+    expect(array_column($staffPage['list'], 'id'))->toBe([3])->and($staffPage['total'])->toBe(2)
+        ->and($staff->getList($filters + ['no_cron' => false])['total'])->toBe(3);
+
+    $connection->insert('client', ['id' => 1, 'currency' => 'USD']);
+    $connection->insert('client', ['id' => 2, 'currency' => 'EUR']);
+    $connection->insert('client_balance', ['id' => 1, 'client_id' => 1, 'amount' => '3.25', 'description' => 'Client entry', 'created_at' => '2026-01-02 12:00:00']);
+    $connection->insert('client_balance', ['id' => 2, 'client_id' => 2, 'amount' => '2.50', 'created_at' => '2026-01-02 12:00:00']);
+    $connection->insert('client_balance', ['id' => 3, 'amount' => '3.25', 'created_at' => '2026-01-02 12:00:00']);
+    $connection->insert('client_balance', ['id' => 4, 'client_id' => 1, 'amount' => '1.50', 'created_at' => '2026-01-01 12:00:00']);
+    $balance = new ServiceBalance();
+    $balance->setDi($di);
+    $filters = ['date_from' => '2026-01-02', 'date_to' => '2026-01-03', 'sort' => 'amount', 'direction' => 'desc'];
+    $adminPage = $balance->getList($filters);
+    expect(array_map(intval(...), array_column($adminPage['list'], 'id')))->toBe([3, 1, 2])
+        ->and($adminPage['list'][0]['currency'])->toBeNull();
+    $clientPage = $balance->getList($filters + ['client_id' => 2], $em->find(Client::class, 1));
+    expect($clientPage['list'])->toBe([[
+        'id' => 1, 'description' => 'Client entry', 'amount' => '3.25', 'currency' => 'USD', 'created_at' => '2026-01-02 12:00:00',
+    ]])->and($clientPage['total'])->toBe(1);
+    expect($connection->transactional(fn (): float => $balance->getClientBalanceForUpdate(1)))->toBe(4.75);
+
+    $connection->insert('client_order', ['id' => 1, 'title' => 'Main order', 'group_master' => true, 'price' => '3.25', 'quantity' => 2, 'notes' => 'Staff only'], ['group_master' => ParameterType::BOOLEAN]);
+    $connection->insert('client_order', ['id' => 2, 'title' => 'Addon', 'group_master' => false], ['group_master' => ParameterType::BOOLEAN]);
+    $order = new Box\Mod\Order\Service();
+    $order->setDi($di);
+    $orderPage = $order->getPaginatedList(['hide_addons' => true], $em->find(Client::class, 1));
+    expect($orderPage['total'])->toBe(1)
+        ->and($orderPage['list'][0]['title'])->toBe('Main order')
+        ->and($orderPage['list'][0])->not->toHaveKey('notes');
+    expect($order->getPaginatedList(['hide_addons' => true], $em->find(Admin::class, 1))['list'][0]['notes'])->toBe('Staff only');
+});
+
 test('upgrades and drift repair preserve customized settings and priorities', function (): void {
     $connection = $this->connection = InstallDatabase::connect($this->databaseConfig);
     $schema = $connection->createSchemaManager();
@@ -129,6 +191,16 @@ test('upgrades and drift repair preserve customized settings and priorities', fu
         $connection->executeStatement("DELETE FROM setting WHERE param IN ('invoice_dn_starting_number', 'invoice_auto_issue', 'invoice_immutability')");
         $connection->insert('setting', ['param' => 'invoice_auto_approval', 'value' => '0']);
         $connection->insert('setting', ['param' => 'invoice_allow_edit_unpaid', 'value' => '1']);
+        $connection->executeStatement('ALTER TABLE invoice RENAME COLUMN issued TO approved');
+        $schema->dropIndex('invoice_status_issued_due_at_idx', 'invoice');
+        $schema->createIndex(new Index('invoice_status_approved_due_at_idx', ['status', 'approved', 'due_at']), 'invoice');
+        $connection->executeStatement('ALTER TABLE invoice ADD COLUMN buyer_phone_cc VARCHAR(8)');
+        $transaction = $connection->quoteSingleIdentifier('transaction');
+        $connection->executeStatement("ALTER TABLE $transaction ADD COLUMN validate_ipn BOOLEAN");
+        $connection->insert('invoice', ['id' => 70, 'status' => 'paid', 'approved' => true, 'nr' => 42], ['approved' => ParameterType::BOOLEAN]);
+        $connection->insert('pay_gateway', ['id' => 70, 'gateway' => 'Stripe', 'config' => '{"api_key":"fixture-key","pub_key":"fixture-public"}']);
+        $connection->insert('extension', ['type' => 'mod', 'name' => 'legacy-module', 'status' => 'deactivated']);
+        $connection->insert('extension_meta', ['extension' => 'mod_theme', 'rel_type' => 'settings', 'rel_id' => 'huraga', 'meta_key' => 'legacy-theme-setting']);
         $schema->dropTable('invoice_event');
         $connection->executeStatement('ALTER TABLE client ADD COLUMN client_group_id BIGINT DEFAULT NULL');
         $connection->insert('client_group', ['id' => 70, 'title' => 'Legacy group']);
@@ -148,6 +220,19 @@ test('upgrades and drift repair preserve customized settings and priorities', fu
         };
 
         $runUpgrade('upgrade');
+        $invoice = $schema->introspectTableByUnquotedName('invoice');
+        expect($invoice->hasColumn('approved'))->toBeFalse()
+            ->and($invoice->hasColumn('buyer_phone_cc'))->toBeFalse()
+            ->and($invoice->hasIndex('invoice_status_approved_due_at_idx'))->toBeFalse()
+            ->and($invoice->hasIndex('invoice_status_issued_due_at_idx'))->toBeTrue()
+            ->and($connection->getDatabasePlatform()->convertFromBoolean($connection->fetchOne('SELECT issued FROM invoice WHERE id = 70')))->toBeTrue()
+            ->and($schema->introspectTableByUnquotedName('transaction')->hasColumn('validate_ipn'))->toBeFalse()
+            ->and($connection->fetchOne("SELECT type FROM extension WHERE name = 'legacy-module'"))->toBe('module')
+            ->and($connection->fetchOne("SELECT rel_id FROM extension_meta WHERE meta_key = 'legacy-theme-setting'"))->toBe('default/client');
+        $gatewayConfig = json_decode($connection->fetchOne('SELECT config FROM pay_gateway WHERE id = 70'), true, flags: JSON_THROW_ON_ERROR);
+        $ciphertext = $gatewayConfig['api_key']['_fossbilling_encrypted'] ?? null;
+        expect((new Crypt())->decrypt($ciphertext, $config['info']['salt']))->toBe('fixture-key')
+            ->and($gatewayConfig['pub_key'])->toBe('fixture-public');
         $priority = $schema->introspectTableByUnquotedName('product_category')->getColumn('priority');
         expect($priority->getTypeName())->toBe(Types::BIGINT)
             ->and($categoryPriorities())->toBe([700, 800]);

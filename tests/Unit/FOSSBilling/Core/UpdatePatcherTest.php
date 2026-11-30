@@ -220,8 +220,9 @@ test('fresh installs start at the latest patch level', function (): void {
     expect((int) ($matches[1] ?? 0))->toBe((new Patcher())->latestPatchLevel());
 });
 
-test('secret encryption migration encrypts stored gateway and registrar secrets', function (): void {
-    $pdo = new PDO('sqlite::memory:');
+test('secret encryption migration encrypts stored gateway and registrar secrets', function (bool $hasDbal): void {
+    $dbal = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $pdo = $dbal->getNativeConnection();
     $pdo->exec('CREATE TABLE pay_gateway (id INTEGER PRIMARY KEY, gateway TEXT, config TEXT)');
     $pdo->exec('CREATE TABLE tld_registrar (id INTEGER PRIMARY KEY, registrar TEXT, config TEXT)');
     $insertGateway = $pdo->prepare('INSERT INTO pay_gateway (gateway, config) VALUES (?, ?)');
@@ -243,7 +244,12 @@ test('secret encryption migration encrypts stored gateway and registrar secrets'
     $registrarDi['crypt'] = $crypt;
     $registrarService->setDi($registrarDi);
 
-    $di = new Pimple\Container(['pdo' => $pdo, 'crypt' => $crypt, 'filesystem' => new Filesystem()]);
+    $di = new Pimple\Container(['crypt' => $crypt, 'filesystem' => new Filesystem()]);
+    if ($hasDbal) {
+        $di['em'] = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($dbal);
+    } else {
+        $di['pdo'] = $pdo;
+    }
     $di['mod_service'] = $di->protect(
         static fn (string $mod, string $sub = ''): object => match ([$mod, $sub]) {
             ['invoice', 'PayGateway'] => $payGatewayService,
@@ -277,7 +283,7 @@ test('secret encryption migration encrypts stored gateway and registrar secrets'
         ->and($namecheap['username'])->toBe('reseller');
 
     expect(json_decode($registrarRows[1]['config'], true))->toBe(['note' => 'nothing secret here']);
-});
+})->with(['early PDO' => false, 'shared DBAL' => true]);
 
 test('fresh installs index order suspension candidates', function (): void {
     $indexes = updatePatcherEntityIndexes(Order::class);

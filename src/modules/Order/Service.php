@@ -62,6 +62,7 @@ use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Logging\Logger;
+use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\SortOptions;
 use FOSSBilling\Core\Validation\NonNegativeIntegerValidator;
 use FOSSBilling\Core\Validation\PriceValidator;
@@ -707,6 +708,16 @@ class Service implements InjectionAwareInterface
         return $data;
     }
 
+    public function getPaginatedList(array $data, mixed $identity, bool $expiring = false): array
+    {
+        [$sql, $params] = $expiring ? $this->getSoonExpiringActiveOrdersQuery($data) : $this->getSearchQuery($data);
+        $page = $this->di['pager']->getPaginatedResultSet($sql, $params, Options::fromArray($data));
+        $ids = $this->normalizeIds(array_column($page['list'], 'id'));
+        $page['list'] = $this->formatBatchForApi($this->orderRowsByIds($page['list'], $ids), $identity);
+
+        return $page;
+    }
+
     /**
      * Get multiple orders in a batch for API response.
      *
@@ -724,11 +735,12 @@ class Service implements InjectionAwareInterface
 
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $orders = $this->di['em']->getConnection()->fetchAllAssociative("SELECT * FROM client_order WHERE id IN ($placeholders)", $ids);
-        if (empty($orders)) {
-            return [];
-        }
-        $orders = $this->orderRowsByIds($orders, $ids);
 
+        return $this->formatBatchForApi($this->orderRowsByIds($orders, $ids), $identity);
+    }
+
+    private function formatBatchForApi(array $orders, mixed $identity): array
+    {
         $orderIds = array_column($orders, 'id');
         $clientIds = $this->normalizeIds(array_column($orders, 'client_id'));
         $productIds = $this->normalizeIds(array_column($orders, 'product_id'));
@@ -789,6 +801,7 @@ class Service implements InjectionAwareInterface
                 'created_at',
                 'updated_at',
             );
+            unset($data['renewal_cutoff']);
             $data['config'] = json_decode($order['config'] ?? 'null', true, 512, JSON_THROW_ON_ERROR) ?? [];
             $data['total'] = $this->calculateTotal($order['price'], $order['quantity']);
             $data['title'] = $order['title'];
@@ -915,7 +928,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ($hide_addons) {
-            $where[] = 'co.group_master = 1';
+            $where[] = 'co.group_master = TRUE';
         }
 
         if ($created_at) {
