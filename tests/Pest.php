@@ -66,6 +66,14 @@ if ($extensionFailures !== []) {
     exit(1);
 }
 
+// Core tests drive bundled gateways directly (e.g. Stripe\Subscription for
+// renewal recovery), but their SDKs live in the extension's own vendor dir
+// since core no longer ships them. Register those autoloaders so the SDK
+// classes resolve in this process.
+foreach (glob(__DIR__ . '/../src/extensions/*/*/vendor/autoload.php') ?: [] as $extensionAutoload) {
+    require_once $extensionAutoload;
+}
+
 // Load test helpers
 require_once __DIR__ . '/Helpers/Container.php';
 require_once __DIR__ . '/Helpers/Database.php';

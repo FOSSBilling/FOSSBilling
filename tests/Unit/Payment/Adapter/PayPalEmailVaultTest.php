@@ -23,9 +23,9 @@ if (!defined('SYSTEM_URL')) {
     define('SYSTEM_URL', 'https://billing.example/');
 }
 
-function paypalEmailAdapter(array $config = []): Payment_Adapter_PayPalEmail
+function paypalEmailAdapter(array $config = []): FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail
 {
-    return new Payment_Adapter_PayPalEmail(array_merge([
+    return new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(array_merge([
         'email' => 'pay@example.com',
         'test_mode' => true,
         'test_api_client_id' => 'cid',

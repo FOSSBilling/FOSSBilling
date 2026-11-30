@@ -158,9 +158,6 @@ test('converts to api array', function (): void {
     ]);
 
     $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
-    $serviceMock->shouldReceive('getAdapterConfig')
-        ->atLeast()->once()
-        ->andReturn([]);
     $serviceMock->shouldReceive('getAcceptedCurrencies')->andReturn([]);
     $serviceMock->shouldReceive('getFormElements')->andReturn([]);
     $serviceMock->shouldReceive('getDescription')->andReturn(null);
@@ -177,8 +174,8 @@ test('converts to api array', function (): void {
     expect($result['allow_recurrent'])->toBeFalse();
     expect($result['enabled'])->toBeTrue();
     expect($result['test_mode'])->toBeFalse();
-    expect($result['supports_one_time_payments'])->toBeFalse();
-    expect($result['supports_subscriptions'])->toBeFalse();
+    expect($result['supports_one_time_payments'])->toBeTrue();
+    expect($result['supports_subscriptions'])->toBeTrue();
     expect($result['callback'])->toBe(SYSTEM_URL . 'ipn.php?gateway_id=1');
 });
 
@@ -594,7 +591,7 @@ test('payment adapter receives decrypted secrets from encrypted storage', functi
 
     $adapter = $service->getPaymentAdapter($payGateway);
 
-    expect($adapter)->toBeInstanceOf(Payment_Adapter_Stripe::class);
+    expect($adapter)->toBeInstanceOf(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
 
     $storedConfig = (new ReflectionClass($adapter))->getProperty('config')->getValue($adapter);
     expect($storedConfig['api_key'])->toBe('sk_live_secret');
@@ -740,12 +737,7 @@ test('active gateways without an adapter logo get a default logo', function (): 
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
     $di['em'] = $em;
     $service->setDi($di);
-    $service->shouldReceive('getPaymentAdapter')->once()->andReturn(new class {
-        public function getConfig(): array
-        {
-            return [];
-        }
-    });
+    $service->shouldReceive('getAdapterConfig')->andReturn([]);
 
     $result = $service->getActive([]);
 
@@ -790,26 +782,10 @@ test('gets payment adapter', function (): void {
     ]);
     $invoiceModel = createEntity(Invoice::class);
 
-    $expected = 'Payment_Adapter_Custom';
-
-    $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
-    $serviceMock->shouldReceive('getAdapterClassName')
-        ->atLeast()->once()
-        ->andReturn($expected);
-
-    $urlMock = Mockery::mock(FOSSBilling\Core\Url::class);
-    $urlMock->shouldReceive('link')
-        ->atLeast()->once();
-
     $service = payGatewayService();
-    $service->getDi()['url'] = $urlMock;
-    $serviceMock->setDi($service->getDi());
 
-    $optional = [
-        'auto_redirect' => '',
-    ];
-    $result = $serviceMock->getPaymentAdapter($payGateway, $invoiceModel, $optional);
-    expect($result)->toBeInstanceOf($expected);
+    $result = $service->getPaymentAdapter($payGateway, $invoiceModel, ['auto_redirect' => '']);
+    expect($result)->toBeInstanceOf(FOSSBilling\Core\Extension\Contract\Payment\Gateway::class);
 });
 
 test('throws exception when payment gateway adapter class is missing', function (): void {
@@ -826,12 +802,7 @@ test('throws exception when payment gateway adapter class is missing', function 
         ->atLeast()->once()
         ->andReturn('');
 
-    $urlMock = Mockery::mock(FOSSBilling\Core\Url::class);
-    $urlMock->shouldReceive('link')
-        ->atLeast()->once();
-
     $service = payGatewayService();
-    $service->getDi()['url'] = $urlMock;
     $serviceMock->setDi($service->getDi());
 
     expect(fn () => $serviceMock->getPaymentAdapter($payGateway, $invoiceModel))
@@ -840,84 +811,14 @@ test('throws exception when payment gateway adapter class is missing', function 
 
 test('gets adapter config', function (): void {
     $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
-    $expected = '\Payment_Adapter_Custom';
-
-    $filesystemMock = Mockery::mock(Symfony\Component\Filesystem\Filesystem::class);
-    $filesystemMock->shouldReceive('exists')
-        ->zeroOrMoreTimes()
-        ->andReturn(true);
-
-    $serviceMock = Mockery::mock(ServicePayGateway::class, [$filesystemMock])->makePartial();
-    $serviceMock->shouldReceive('getAdapterClassName')
-        ->atLeast()->once()
-        ->andReturn($expected);
 
     $service = payGatewayService();
-    $serviceMock->setDi($service->getDi());
 
-    $result = $serviceMock->getAdapterConfig($payGateway);
-    expect($result)->toBeArray();
-});
-
-test('logs and returns an empty config when an adapter has no getConfig method', function (): void {
-    $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
-
-    $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
-    $serviceMock->shouldReceive('getAdapterClassName')
-        ->once()
-        ->andReturn(stdClass::class);
-
-    $service = payGatewayService();
-    $logger = new Tests\Helpers\TestLogger();
-    $service->getDi()['logger'] = $logger;
-    $serviceMock->setDi($service->getDi());
-
-    expect($serviceMock->getAdapterConfig($payGateway))->toBe([])
-        ->and($logger->calls)->toContain([
-            'method' => 'error',
-            'params' => ['Payment stdClass gateway does not have getConfig method'],
-        ]);
-});
-
-test('throws exception when adapter class does not exist', function (): void {
-    $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
-    $expected = 'Payment_Adapter_ClassDoesNotExists';
-
-    $filesystemMock = Mockery::mock(Symfony\Component\Filesystem\Filesystem::class);
-    $filesystemMock->shouldReceive('exists')
-        ->zeroOrMoreTimes()
-        ->andReturn(true);
-
-    $serviceMock = Mockery::mock(ServicePayGateway::class, [$filesystemMock])->makePartial();
-    $serviceMock->shouldReceive('getAdapterClassName')
-        ->atLeast()->once()
-        ->andReturn($expected);
-
-    $service = payGatewayService();
-    $serviceMock->setDi($service->getDi());
-
-    expect(fn () => $serviceMock->getAdapterConfig($payGateway))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Payment gateway %s was not found', $payGateway->getGateway()));
-});
-
-test('throws exception when adapter does not exist', function (): void {
-    $payGateway = createEntity(PayGateway::class, ['gateway' => 'Unknown']);
-
-    $filesystemMock = Mockery::mock(Symfony\Component\Filesystem\Filesystem::class);
-    $filesystemMock->shouldReceive('exists')
-        ->zeroOrMoreTimes()
-        ->andReturn(false);
-
-    $serviceMock = Mockery::mock(ServicePayGateway::class, [$filesystemMock])->makePartial();
-    $serviceMock->shouldReceive('getAdapterClassName')
-        ->atLeast()->once()
-        ->andReturn('Payment_Adapter_Unknown');
-
-    $service = payGatewayService();
-    $serviceMock->setDi($service->getDi());
-
-    expect(fn () => $serviceMock->getAdapterConfig($payGateway))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Payment gateway %s was not found', $payGateway->getGateway()));
+    $result = $service->getAdapterConfig($payGateway);
+    expect($result)->toBeArray()
+        ->and($result['description'])->toBeString()
+        ->and($result['form'])->toBeArray()
+        ->and($result['logo'])->toBeArray();
 });
 
 test('gets adapter class name', function (): void {
@@ -925,10 +826,19 @@ test('gets adapter class name', function (): void {
     $service->setDi(payGatewayService()->getDi());
     $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
 
-    $expected = 'Payment_Adapter_Custom';
+    $expected = 'FOSSBilling\\Extension\\Gateway\\Custom\\Custom';
 
     $result = $service->getAdapterClassName($payGateway);
     expect($result)->toBeString()->toBe($expected);
+});
+
+test('rejects adapter config for unknown gateways', function (): void {
+    $payGateway = createEntity(PayGateway::class, ['gateway' => 'NoSuchGateway']);
+
+    $service = payGatewayService();
+
+    expect(fn () => $service->getAdapterConfig($payGateway))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('gets accepted currencies', function (): void {

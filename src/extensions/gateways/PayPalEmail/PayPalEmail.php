@@ -22,7 +22,7 @@ use FOSSBilling\Core\System\Environment;
 use FOSSBilling\Core\Validation\PriceValidator;
 use Pimple\Container;
 
-class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAbstract implements \FOSSBilling\Core\Container\InjectionAwareInterface
+class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAbstract implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards
 {
     protected ?Container $di = null;
 
@@ -306,8 +306,8 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                         throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription payment is missing the subscription ID');
                     }
                     if ($isSubscriptionPayment) {
-                        $paymentSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => (string) $ipn['subscr_id']]);
-                        if ($paymentSubscription instanceof Box\Mod\Invoice\Entity\Subscription
+                        $paymentSubscription = $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => (string) $ipn['subscr_id']]);
+                        if ($paymentSubscription instanceof \Box\Mod\Invoice\Entity\Subscription
                             && $paymentSubscription->getRelType() === 'invoice'
                             && $paymentSubscription->getRelId() !== null
                             && $paymentSubscription->getRelId() !== (int) $verifiedInvoiceId) {
@@ -452,9 +452,9 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                     }
                 }
 
-                $existingSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $subscrId]);
+                $existingSubscription = $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $subscrId]);
 
-                if (!$existingSubscription instanceof Box\Mod\Invoice\Entity\Subscription) {
+                if (!$existingSubscription instanceof \Box\Mod\Invoice\Entity\Subscription) {
                     $sd = [
                         'client_id' => $client_id,
                         'gateway_id' => $gateway_id,
@@ -484,8 +484,8 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                 if ($modifySid === '') {
                     throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
                 }
-                $modifiedSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $modifySid]);
-                if (!$modifiedSubscription instanceof Box\Mod\Invoice\Entity\Subscription) {
+                $modifiedSubscription = $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $modifySid]);
+                if (!$modifiedSubscription instanceof \Box\Mod\Invoice\Entity\Subscription) {
                     $this->di['logger']->warning('Ignoring PayPal subscr_modify IPN for unknown subscription ' . $modifySid . ' on transaction ' . $id);
 
                     break;
@@ -516,13 +516,13 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                     throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
                 }
 
-                $storedCancellation = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy([
+                $storedCancellation = $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Subscription::class)->findOneBy([
                     'sid' => $cancelSid,
                     'payGateway' => $gateway_id,
                     'relType' => 'invoice',
                     'relId' => (int) ($verifiedInvoiceId ?? $tx['invoice_id']),
                 ]);
-                if (!$storedCancellation instanceof Box\Mod\Invoice\Entity\Subscription) {
+                if (!$storedCancellation instanceof \Box\Mod\Invoice\Entity\Subscription) {
                     // Nothing to cancel for an unknown subscription, so acknowledge
                     // the notification instead of failing the IPN.
                     $this->di['logger']->warning('Ignoring PayPal ' . $txnType . ' IPN for unknown subscription ' . $cancelSid . ' on transaction ' . $id);
@@ -542,8 +542,8 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                 if ($failedSid === '') {
                     throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal subscription update is missing the subscription ID');
                 }
-                $failedSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $failedSid]);
-                if (!$failedSubscription instanceof Box\Mod\Invoice\Entity\Subscription) {
+                $failedSubscription = $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $failedSid]);
+                if (!$failedSubscription instanceof \Box\Mod\Invoice\Entity\Subscription) {
                     $this->di['logger']->warning('Ignoring PayPal ' . $txnType . ' IPN for unknown subscription ' . $failedSid . ' on transaction ' . $id);
 
                     break;
@@ -899,15 +899,15 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
         }
         $invoiceId = (int) $invoiceId;
 
-        if (FOSSBilling\Core\Security\Credential::verifyCallbackSignature($gatewayId, $invoiceId, $get['sig'] ?? null)) {
+        if (\FOSSBilling\Core\Security\Credential::verifyCallbackSignature($gatewayId, $invoiceId, $get['sig'] ?? null)) {
             return $invoiceId;
         }
 
         $post = $data['post'] ?? [];
         $subscrId = (string) ($post['subscr_id'] ?? $post['recurring_payment_id'] ?? '');
         if ($subscrId !== '') {
-            $storedSubscription = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $subscrId]);
-            if ($storedSubscription instanceof Box\Mod\Invoice\Entity\Subscription
+            $storedSubscription = $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Subscription::class)->findOneBy(['sid' => $subscrId]);
+            if ($storedSubscription instanceof \Box\Mod\Invoice\Entity\Subscription
                 && $storedSubscription->getRelType() === 'invoice'
                 && $storedSubscription->getRelId() !== null
                 && $storedSubscription->getRelId() === $invoiceId) {
@@ -976,7 +976,7 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
             return $url;
         }
 
-        $sig = FOSSBilling\Core\Security\Credential::signCallbackParams((int) $gatewayId, (int) $invoiceId);
+        $sig = \FOSSBilling\Core\Security\Credential::signCallbackParams((int) $gatewayId, (int) $invoiceId);
         $separator = str_contains($url, '?') ? '&' : '?';
 
         return $url . $separator . 'sig=' . urlencode($sig);
@@ -1228,7 +1228,7 @@ document.addEventListener('DOMContentLoaded', function() {
     public function cancelSubscription(string $subscriptionId): void
     {
         if ($this->restKeys() === null) {
-            throw new FOSSBilling\Core\Exception\InformationException('Cancel subscription :id in PayPal: FOSSBilling marks it canceled when PayPal reports it.', [':id' => $subscriptionId]);
+            throw new \FOSSBilling\Core\Exception\InformationException('Cancel subscription :id in PayPal: FOSSBilling marks it canceled when PayPal reports it.', [':id' => $subscriptionId]);
         }
         [$status, $body] = $this->rest('POST', '/v1/billing/subscriptions/' . rawurlencode($subscriptionId) . '/cancel', ['reason' => 'Cancelled in FOSSBilling']);
         // Already cancelled or ended at PayPal (by the client, or by an earlier try) is what was asked.
@@ -1236,7 +1236,7 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
         if ($status !== 204) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal did not cancel subscription :id: :error', [':id' => $subscriptionId, ':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not cancel subscription :id: :error', [':id' => $subscriptionId, ':error' => $this->restError($body, $status)]);
         }
     }
 
@@ -1245,7 +1245,7 @@ document.addEventListener('DOMContentLoaded', function() {
     {
         try {
             [$status, $body] = $this->rest('GET', '/v1/billing/subscriptions/' . rawurlencode($subscriptionId));
-        } catch (Throwable) {
+        } catch (\Throwable) {
             return false;
         }
 
@@ -1263,13 +1263,13 @@ document.addEventListener('DOMContentLoaded', function() {
     {
         $requestId = $metadata['attempt'] ?? null;
         if (!is_string($requestId) || !preg_match('/^[a-f0-9]{32}$/', $requestId)) {
-            throw new FOSSBilling\Core\Exception\InformationException('A durable refund attempt is required.');
+            throw new \FOSSBilling\Core\Exception\InformationException('A durable refund attempt is required.');
         }
         [$status, $body] = $this->rest('POST', '/v2/payments/captures/' . rawurlencode($txnId) . '/refund', [
             'amount' => ['value' => $this->moneyFormat($amount, $currency), 'currency_code' => $currency],
         ], ['PayPal-Request-Id' => $requestId]);
         if (!in_array($status, [200, 201], true) || empty($body['id'])) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal did not refund payment :id: :error', [':id' => $txnId, ':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not refund payment :id: :error', [':id' => $txnId, ':error' => $this->restError($body, $status)]);
         }
 
         return (string) $body['id'];
@@ -1293,7 +1293,7 @@ document.addEventListener('DOMContentLoaded', function() {
     private function restToken(): string
     {
         if ($this->restToken === null) {
-            [$id, $secret] = $this->restKeys() ?? throw new FOSSBilling\Core\Exception\InformationException('Enter the PayPal REST API client ID and secret first.');
+            [$id, $secret] = $this->restKeys() ?? throw new \FOSSBilling\Core\Exception\InformationException('Enter the PayPal REST API client ID and secret first.');
             $response = $this->di['http_client']->request('POST', $this->restUrl('/v1/oauth2/token'), [
                 'auth_basic' => [$id, $secret],
                 'body' => ['grant_type' => 'client_credentials'],
@@ -1301,7 +1301,7 @@ document.addEventListener('DOMContentLoaded', function() {
             ]);
             $body = $response->toArray(false);
             if ($response->getStatusCode() !== 200 || empty($body['access_token'])) {
-                throw new FOSSBilling\Core\Exception\InformationException('PayPal did not accept the REST API keys: :error', [':error' => (string) ($body['error_description'] ?? $response->getStatusCode())]);
+                throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not accept the REST API keys: :error', [':error' => (string) ($body['error_description'] ?? $response->getStatusCode())]);
             }
             $this->restToken = (string) $body['access_token'];
         }
@@ -1338,11 +1338,11 @@ document.addEventListener('DOMContentLoaded', function() {
     public function balances(): array
     {
         if (!$this->hasApiKeys()) {
-            throw new FOSSBilling\Core\Exception\InformationException('Add the REST API keys to PayPal to see its balance.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Add the REST API keys to PayPal to see its balance.');
         }
         [$status, $body] = $this->rest('GET', '/v1/reporting/balances');
         if ($status !== 200) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal did not give the balance: :error', [':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not give the balance: :error', [':error' => $this->restError($body, $status)]);
         }
 
         return array_map(static fn (array $balance): array => [
@@ -1382,7 +1382,7 @@ document.addEventListener('DOMContentLoaded', function() {
         ]]]);
         $url = $this->restLink($body, 'approve');
         if (!in_array($status, [200, 201], true) || empty($body['id']) || $url === null) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal did not start saving your account: :error', [':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not start saving your account: :error', [':error' => $this->restError($body, $status)]);
         }
 
         return ['id' => (string) $body['id'], 'url' => $url];
@@ -1393,7 +1393,7 @@ document.addEventListener('DOMContentLoaded', function() {
     {
         [$status, $body] = $this->rest('POST', '/v3/vault/payment-tokens', ['payment_source' => ['token' => ['id' => $setupTokenId, 'type' => 'SETUP_TOKEN']]]);
         if (!in_array($status, [200, 201], true) || empty($body['id'])) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal did not save your account: :error', [':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not save your account: :error', [':error' => $this->restError($body, $status)]);
         }
         $this->rememberAccount($clientId, (string) $body['id'], (string) ($body['customer']['id'] ?? ''), (string) ($body['payment_source']['paypal']['email_address'] ?? ''));
     }
@@ -1421,7 +1421,7 @@ document.addEventListener('DOMContentLoaded', function() {
         ]);
         $url = $this->restLink($body, 'payer-action');
         if (!in_array($status, [200, 201], true) || empty($body['id']) || $url === null) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal did not start the payment: :error', [':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not start the payment: :error', [':error' => $this->restError($body, $status)]);
         }
 
         return ['id' => (string) $body['id'], 'url' => $url];
@@ -1440,7 +1440,7 @@ document.addEventListener('DOMContentLoaded', function() {
         $unit = $body['purchase_units'][0] ?? [];
         $capture = $unit['payments']['captures'][0] ?? [];
         if (!in_array($status, [200, 201], true) || empty($capture['id']) || (string) ($unit['custom_id'] ?? '') !== 'fb-invoice-' . $invoice->getId()) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal did not take the payment: :error', [':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal did not take the payment: :error', [':error' => $this->restError($body, $status)]);
         }
         $vault = $body['payment_source']['paypal']['attributes']['vault'] ?? [];
         if (!empty($vault['id'])) {
@@ -1456,7 +1456,7 @@ document.addEventListener('DOMContentLoaded', function() {
      */
     public function chargeSavedCard(Invoice $invoice, string $attempt): string
     {
-        $saved = $this->savedCard((int) $invoice->getClientId()) ?? throw new FOSSBilling\Core\Exception\InformationException('The client has no saved PayPal account.');
+        $saved = $this->savedCard((int) $invoice->getClientId()) ?? throw new \FOSSBilling\Core\Exception\InformationException('The client has no saved PayPal account.');
         [$status, $body] = $this->rest('POST', '/v2/checkout/orders', [
             'intent' => 'CAPTURE',
             'purchase_units' => [$this->purchaseUnit($invoice)],
@@ -1464,13 +1464,13 @@ document.addEventListener('DOMContentLoaded', function() {
         ], ['PayPal-Request-Id' => 'fb-invoice-' . $invoice->getId() . '-' . $attempt]);
         $capture = $body['purchase_units'][0]['payments']['captures'][0] ?? [];
         if (in_array($status, [200, 201], true) && in_array($capture['status'] ?? '', ['DECLINED', 'FAILED'], true)) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal refused the payment: :error', [':error' => $capture['status']]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal refused the payment: :error', [':error' => $capture['status']]);
         }
         if (in_array($status, [200, 201], true) && !empty($capture['id'])) {
             return (string) $capture['id'];
         }
         if ($status >= 400 && $status < 500) {
-            throw new FOSSBilling\Core\Exception\InformationException('PayPal refused the payment: :error', [':error' => $this->restError($body, $status)]);
+            throw new \FOSSBilling\Core\Exception\InformationException('PayPal refused the payment: :error', [':error' => $this->restError($body, $status)]);
         }
 
         throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal answered HTTP :status to the payment of invoice #:id', [':status' => $status, ':id' => $invoice->getId()]);
@@ -1570,7 +1570,7 @@ document.addEventListener('DOMContentLoaded', function() {
     {
         $db = $this->di['em']->getConnection();
         if ($db->isTransactionActive()) {
-            throw new LogicException('Payment failure processing must begin outside a database transaction.');
+            throw new \LogicException('Payment failure processing must begin outside a database transaction.');
         }
         $invoiceLock = 'fb:card-charge:' . $invoiceId;
         if (!NamedLock::acquire($db, $invoiceLock, 0)) {
@@ -1587,7 +1587,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             try {
                 $attempt = $db->fetchAssociative("SELECT id, owner_token FROM invoice_gateway_charge_attempt WHERE invoice_id = ? AND gateway_id = ? AND payment_id = ? AND state = 'pending' ORDER BY created_at, id LIMIT 1", [$invoiceId, $this->gatewayId(), $captureId]);
-                foreach (FOSSBilling\Core\Payment\ProcessingFence::claims() as $claim) {
+                foreach (\FOSSBilling\Core\Payment\ProcessingFence::claims() as $claim) {
                     if ($attempt && $claim['table'] === 'invoice_gateway_charge_attempt' && $claim['id'] === $attempt['id']) {
                         throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The payment worker is still active. Retry this capture later.');
                     }
@@ -1623,11 +1623,11 @@ document.addEventListener('DOMContentLoaded', function() {
                                 $parameters[] = $attempt['owner_token'];
                             }
                             if ($db->executeStatement("UPDATE invoice_gateway_charge_attempt SET state = 'failed', resolved_at = ? WHERE id = ? AND state = 'pending' AND {$owner}", $parameters) !== 1) {
-                                throw new FOSSBilling\Core\Payment\OwnershipLost('The charge attempt changed while processing its failure.');
+                                throw new \FOSSBilling\Core\Payment\OwnershipLost('The charge attempt changed while processing its failure.');
                             }
                         }
                     });
-                } catch (Throwable $e) {
+                } catch (\Throwable $e) {
                     $this->di['em']->close();
 
                     throw $e;
@@ -1666,7 +1666,7 @@ document.addEventListener('DOMContentLoaded', function() {
     {
         try {
             $this->rest('DELETE', '/v3/vault/payment-tokens/' . rawurlencode($tokenId));
-        } catch (Throwable $e) {
+        } catch (\Throwable $e) {
             $this->di['logger']->warning('PayPal: the saved account {token} was not removed at PayPal: {message}', ['token' => $tokenId, 'message' => $e->getMessage()]);
         }
     }

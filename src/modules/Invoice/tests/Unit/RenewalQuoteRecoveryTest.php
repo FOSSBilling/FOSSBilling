@@ -741,7 +741,7 @@ test('background Stripe recovery replays authenticated callbacks after the signa
         $invoiceLookup->shouldReceive('retrieve')->with('in_background', [])->andReturn(Stripe\Invoice::constructFrom($stripeInvoice));
         $sdk->invoices = $invoiceLookup;
     }
-    $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_background', 'gateway_id' => $gateway->getId()]);
+    $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_background', 'gateway_id' => $gateway->getId()]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $adapter->setDi($di);
     $subscriptions = new Box\Mod\Invoice\ServiceSubscription();
@@ -1305,7 +1305,7 @@ test('cron keeps live subscriptions separate even when the subscription is pendi
     $di = $billing->getDi();
     $subscriptions->setDi($di);
     $di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('getSubscriptionStatus')->times($merged ? 2 : 0)->with('sub_cron')->andReturn('canceled');
     $gateways = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
     $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);

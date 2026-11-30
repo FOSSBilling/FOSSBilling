@@ -136,7 +136,7 @@ describe('gateway resolution', function (): void {
         $repo->shouldReceive('findEnabledByGateway')->once()->with('PayPalAutoPay')->andReturn(null);
         $repo->shouldReceive('findEnabledByGateway')->once()->with('PayPalEmail')->andReturn(null);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $payGatewayService = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
         $payGatewayService->shouldReceive('getPaymentAdapter')->twice()->with($gateway)->andReturn($adapter);
 
@@ -305,7 +305,7 @@ describe('runDue', function (): void {
         $repo->shouldReceive('findEnabledByGateway')->with('PayPalAutoPay')->andReturn(null);
         $repo->shouldReceive('findEnabledByGateway')->with('PayPalEmail')->andReturn(null);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('gatewayId')->byDefault()->andReturn(4);
         $adapter->shouldReceive('testMode')->byDefault()->andReturn(false);
         $adapter->shouldNotReceive('savedCard');
@@ -357,7 +357,7 @@ describe('charge', function (): void {
         $connection->shouldReceive('executeStatement')->once()->with('SELECT RELEASE_LOCK(:name)', Mockery::any());
 
         $invoice = createEntity(Invoice::class, ['id' => 11]);
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldNotReceive('chargeSavedCard');
 
         $em = Mockery::mock(EntityManagerInterface::class);
@@ -386,7 +386,7 @@ describe('charge', function (): void {
         $connection->shouldReceive('executeStatement')->once()->with('SELECT RELEASE_LOCK(:name)', Mockery::any());
 
         $invoice = createEntity(Invoice::class, ['id' => 12]);
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldNotReceive('chargeSavedCard');
 
         $em = Mockery::mock(EntityManagerInterface::class);
@@ -419,7 +419,7 @@ describe('charge success', function (): void {
         $invoice = createEntity(Invoice::class, ['id' => 21, 'client_id' => 7]);
         $gateway = createEntity(PayGateway::class, ['id' => 5, 'gateway' => 'Stripe']);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('gatewayId')->byDefault()->andReturn(5);
         $adapter->shouldReceive('savedCard')->once()->with(7)->andReturn(['payment_method' => 'pm_1', 'card' => 'Visa •••• 4242', 'auto_pay_at' => '2026-01-05 10:00:00']);
         $adapter->shouldReceive('chargeSavedCard')->once()->with($invoice, Mockery::pattern('/^[a-f0-9]{32}$/'))->andReturn('pi_ok');
@@ -459,7 +459,7 @@ describe('runDue charges', function (): void {
         $repo->shouldReceive('findEnabledByGateway')->with('PayPalAutoPay')->andReturn(null);
         $repo->shouldReceive('findEnabledByGateway')->with('PayPalEmail')->andReturn(null);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('gatewayId')->byDefault()->andReturn(5);
         $adapter->shouldReceive('testMode')->byDefault()->andReturn(false);
         $adapter->shouldReceive('savedCard')->with(7)->andReturn(['payment_method' => 'pm_1', 'card' => 'Visa •••• 4242', 'auto_pay_at' => '2026-01-05 10:00:00']);
@@ -549,13 +549,13 @@ describe('paypal subscription teardown', function (): void {
     test('runDue cancels gateway subscriptions once a PayPal account is saved', function (): void {
         $subscription = createEntity(Box\Mod\Invoice\Entity\Subscription::class, ['id' => 5, 'sid' => 'I-1']);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('gatewayId')->byDefault()->andReturn(4);
         $adapter->shouldReceive('testMode')->byDefault()->andReturn(false);
         $autopay = Mockery::mock(Payment_Adapter_PayPalAutoPay::class);
         $autopay->shouldReceive('gatewayId')->byDefault()->andReturn(5);
         $autopay->shouldReceive('testMode')->byDefault()->andReturn(false);
-        $paypal = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+        $paypal = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
         $paypal->shouldReceive('canVault')->andReturn(true);
         $paypal->shouldReceive('gatewayId')->andReturn(6);
         $paypal->shouldReceive('testMode')->andReturn(false);
@@ -621,7 +621,7 @@ test('automatic charge query runs against the invoice schema', function (): void
     $repo->shouldReceive('findEnabledByGateway')->with('Stripe')->andReturn($gateway);
     $repo->shouldReceive('findEnabledByGateway')->with('PayPalAutoPay')->andReturn(null);
     $repo->shouldReceive('findEnabledByGateway')->with('PayPalEmail')->andReturn(null);
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('gatewayId')->andReturn(4);
     $adapter->shouldReceive('testMode')->andReturn(false);
     $payGateway = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
@@ -654,7 +654,7 @@ test('queued automatic charges refresh retry limits and timing under the charge 
     $staleRecord = $otherEm->find(InvoiceCardCharge::class, $invoice->getId());
     $otherInvoice = $otherEm->find(Invoice::class, $invoice->getId());
     $expected = $scenario === 'eligible retry' ? 2 : 1;
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('gatewayId')->andReturn($gateway->getId());
     $adapter->shouldReceive('savedCard')->times($expected)->andReturn(['card' => 'Saved card']);
     $adapter->shouldReceive('chargeSavedCard')->times($expected)->andThrow(new FOSSBilling\Core\Exception\InformationException('Declined'));
@@ -708,7 +708,7 @@ test('cron recovers after saved payment settlement closes its entity manager', f
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service = Mockery::mock(ServiceSavedCards::class)->makePartial();
     $service->setDi($di);
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('gatewayId')->andReturn((int) $gateway->getId());
     $adapter->shouldReceive('testMode')->andReturn(false);
     $adapter->shouldReceive('savedCard')->andReturnUsing(fn (int $client): ?array => $service->saved((int) $gateway->getId(), false, $client));
@@ -848,7 +848,7 @@ test('saved charges reject drafts and deletion holds before changing payment sta
         $db->insert('invoice_item', ['invoice_id' => $invoice->getId(), 'type' => 'order', 'order_id' => $typedId, 'rel_id' => $reference]);
         $db->insert('client_order_meta', ['client_order_id' => 7, 'name' => 'deletion_state', 'value' => $case]);
     }
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('gatewayId')->andReturn($gateway->getId());
     $adapter->shouldNotReceive('chargeSavedCard', 'savedCard');
     $fees = Mockery::mock(Box\Mod\Invoice\ServiceGatewayFees::class);
@@ -889,7 +889,7 @@ test('automatic selection excludes due drafts while retaining issued invoices', 
     $em->persist($issued);
     $em->persist((new PayGatewayCustomer())->setPayGateway($gateway)->setClientId(7)->setTestMode(false)->setSavedCards(true)->setExternalCustomerId('cus_7')->setDefaultPaymentMethod('pm_7'));
     $em->flush();
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('gatewayId')->andReturn($gateway->getId());
     $adapter->shouldReceive('testMode')->andReturnFalse();
     $service = Mockery::mock(ServiceSavedCards::class)->makePartial();

@@ -259,7 +259,7 @@ class ServiceSubscription implements InjectionAwareInterface
         $adapter = $this->getGatewayAdapter($model);
 
         if (!$adapter instanceof CancelsSubscriptions) {
-            throw new \FOSSBilling\InformationException('The payment gateway does not support cancelling this subscription remotely. It must be cancelled directly with the provider, or the local record removed without notifying the provider.');
+            throw new \FOSSBilling\Core\Exception\InformationException('The payment gateway does not support cancelling this subscription remotely. It must be cancelled directly with the provider, or the local record removed without notifying the provider.');
         }
 
         $adapter->cancelSubscription($subscriptionId);

@@ -712,7 +712,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $savedCards = $this->getDi()['mod_service']('Invoice', 'SavedCards');
         $method = $savedCards->method((int) $invoice->getClientId());
         $adapter = $method['adapter'] ?? null;
-        if (!$adapter instanceof \Payment_Adapter_Stripe && !$adapter instanceof \Payment_Adapter_PayPalAutoPay && !$adapter instanceof \Payment_Adapter_PayPalEmail) {
+        if (!$adapter instanceof \FOSSBilling\Extension\Gateway\Stripe\Stripe && !$adapter instanceof \Payment_Adapter_PayPalAutoPay && !$adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail) {
             throw new InformationException('The client has no saved payment method.');
         }
 

@@ -661,7 +661,7 @@ test('PayPal resumes financially processed receipts through the transaction work
     });
     $payload = ['get' => ['invoice_id' => $invoice->getId(), 'sig' => FOSSBilling\Core\Security\Credential::signCallbackParams($gateway->getId(), $invoice->getId())],
         'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed', 'txn_id' => 'PAYPAL-COMPLETION', 'mc_gross' => '15', 'mc_currency' => 'USD']];
-    $adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+    $adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(['email' => 'merchant@example.com']);
     $adapterCalls = 0;
     $configure = function (EntityManager $manager) use ($dispatcher, $adapter, $payload, $client, $gateway, &$adapterCalls): array {
         $billing = gatewayDepositTestService($manager);
@@ -671,7 +671,7 @@ test('PayPal resumes financially processed receipts through the transaction work
         $adapter->setDi($di);
         $di['api_system'] = $api;
         $bridge = new class($adapter, $payload, $gateway->getId(), $adapterCalls) {
-            public function __construct(private readonly Payment_Adapter_PayPalEmail $adapter, private readonly array $payload, private readonly int $gatewayId, private int &$calls)
+            public function __construct(private readonly FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail $adapter, private readonly array $payload, private readonly int $gatewayId, private int &$calls)
             {
             }
 

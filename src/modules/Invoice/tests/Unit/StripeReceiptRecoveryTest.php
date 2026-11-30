@@ -49,7 +49,7 @@ test('Stripe keeps the canonical receipt through post-commit failure and competi
     $sdk = Mockery::mock(Stripe\StripeClient::class);
     $sdk->subscriptions = $subscriptions;
     $sdk->setupIntents = $setups;
-    $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_recovery', 'gateway_id' => $gatewayId]);
+    $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_recovery', 'gateway_id' => $gatewayId]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $api = Mockery::mock();
     $api->shouldReceive('invoice_subscription_create')->andReturnUsing(function (array $data) use ($em): int {
@@ -210,7 +210,7 @@ test('Stripe replay keeps a legacy invoice link when provenance was not yet reco
     ]);
     $sdk = Mockery::mock(Stripe\StripeClient::class);
     $sdk->subscriptions = $subscriptions;
-    $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'gateway_id' => $gateway->getId()]);
+    $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'gateway_id' => $gateway->getId()]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $adapter->setDi($di);
     $invoice = (object) ['id' => 'in_legacy', 'billing_reason' => 'subscription_cycle', 'amount_paid' => 1500, 'currency' => 'usd'];

@@ -2219,7 +2219,7 @@ describe('saved cards', function (): void {
         $api->setDi($di);
 
         expect($api->card_charge(['id' => 21]))->toBeTrue();
-    })->with([Payment_Adapter_Stripe::class, Payment_Adapter_PayPalAutoPay::class, Payment_Adapter_PayPalEmail::class]);
+    })->with([FOSSBilling\Extension\Gateway\Stripe\Stripe::class, Payment_Adapter_PayPalAutoPay::class, FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class]);
 
     test('refuses to charge without a saved method', function (): void {
         $api = apiEndpoint(new Admin());
@@ -2251,7 +2251,7 @@ describe('saved cards', function (): void {
         $invoiceRepo->shouldReceive('find')->once()->with(21)->andReturn($invoice);
         $api->setService($serviceMock);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
         $savedCards->shouldReceive('method')->once()->with(7)->andReturn(['adapter' => $adapter]);
         $savedCards->shouldReceive('charge')->once()->andReturn(['paid' => false, 'error' => 'The card was declined.']);
@@ -2267,7 +2267,7 @@ describe('saved cards', function (): void {
     test('finds saved cards at Stripe for clients without one', function (): void {
         $api = apiEndpoint(new Admin());
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('findCards')->once()->with(0, 25)->andReturn(['checked' => 25, 'found' => 3, 'next' => 40]);
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
         $savedCards->shouldReceive('stripe')->once()->andReturn($adapter);

@@ -994,9 +994,9 @@ class ServiceTransaction implements InjectionAwareInterface
                 return $this->settleWebhook($tx, (int) $gtw->getId(), $adapter);
             }
 
-            // PayPalEmail and Stripe still settle their own webhooks via
+            // PayPalEmail still settles its own webhooks via
             // processTransaction()/isIpnValid() rather than implementing
-            // HandlesWebhooks. Delete this branch once both are migrated.
+            // HandlesWebhooks. Delete this branch once it is migrated.
             if (!method_exists($adapter, 'processTransaction')) {
                 throw new \FOSSBilling\Core\Exception\BaseException('Payment adapter :adapter does not support action :action', [':adapter' => $gtw->getName(), ':action' => 'processTransaction'], 705);
             }
@@ -1086,16 +1086,26 @@ class ServiceTransaction implements InjectionAwareInterface
             throw new \FOSSBilling\Core\Exception\BaseException('Transaction :id is not associated with an invoice.', [':id' => $tx->getId()], 702);
         }
 
-        if (!$this->claimForProcessing((int) $tx->getId())) {
-            return;
+        // The entry point already holds this transaction's processing claim;
+        // re-claiming here could never succeed and would silently skip
+        // settlement. Duplicate deliveries are deduped by core on
+        // (gateway, provider reference) before reaching this point.
+        $connection = $this->di['em']->getConnection();
+        $settled = $connection->fetchOne('SELECT id FROM client_balance WHERE gateway_transaction_id = ? LIMIT 1', [(int) $tx->getId()]);
+        if ($settled === false) {
+            $this->debitTransaction($tx);
         }
 
-        $this->debitTransaction($tx);
         $tx->setStatus(Transaction::STATUS_PROCESSED);
+        // Mirrors recordGatewayPayment(): the receipt commits first so a
+        // later crash still recovers it, then local completion (events, item
+        // tasks, DONE marker) runs in the same worker pass.
+        $tx->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
         $tx->setUpdatedAt(new \DateTimeImmutable());
         $this->di['em']->flush();
 
         $this->di['mod_service']('Invoice')->tryPayWithCredits($tx->getInvoice());
+        $this->di['mod_service']('Invoice')->completeGatewayPayment($tx);
     }
 
     private function settleRefunded(Transaction $tx, PaymentEvent $event): void
@@ -1350,21 +1360,21 @@ class ServiceTransaction implements InjectionAwareInterface
     {
         $invoice = $tx->getInvoice();
         if (!$invoice instanceof Invoice) {
-            throw new \FOSSBilling\Exception('Transaction #:id is not associated with an invoice', [':id' => $tx->getId()], 703);
+            throw new \FOSSBilling\Core\Exception\BaseException('Transaction #:id is not associated with an invoice', [':id' => $tx->getId()], 703);
         }
 
         $client = $this->di['em']->getRepository(Client::class)->find((int) $invoice->getClientId());
         if (!$client instanceof Client) {
-            throw new \FOSSBilling\Exception('Client #:id not found', [':id' => $invoice->getClientId()], 703);
+            throw new \FOSSBilling\Core\Exception\BaseException('Client #:id not found', [':id' => $invoice->getClientId()], 703);
         }
 
         if ($client->getCurrency() != $invoice->getCurrency()) {
-            throw new \FOSSBilling\Exception('Client currency does not match invoice currency');
+            throw new \FOSSBilling\Core\Exception\BaseException('Client currency does not match invoice currency');
         }
 
         // do not debit negative or zero amount
         if ((float) $tx->getAmount() < 0) {
-            throw new \FOSSBilling\Exception('Cannot add negative amount to client balance for debit transaction');
+            throw new \FOSSBilling\Core\Exception\BaseException('Cannot add negative amount to client balance for debit transaction');
         }
 
         $credit = new ClientBalance();
@@ -1373,6 +1383,13 @@ class ServiceTransaction implements InjectionAwareInterface
         $credit->setRelId((string) $tx->getId());
         $credit->setDescription('Invoice #' . $invoice->getId() . ' payment received from transaction #' . $tx->getId());
         $credit->setAmount($tx->getAmount());
+        // Link the receipt to its transaction the way recordGatewayPayment()
+        // does for legacy settlements, so reconciliation, clearing and the
+        // admin wallet history can attribute it. The receipt key doubles as
+        // the idempotency key core dedupes replays on.
+        $credit->setGatewayTransactionId($tx->getId());
+        $credit->setGatewayReceiptKey(hash('sha256', $tx->getGateway()?->getId() . ':' . ($tx->getTxnId() ?? '')));
+        $credit->setPaymentKey(PaymentCredit::forTransaction($tx, ['type' => 'transaction']));
         $this->di['em']->persist($credit);
         $this->di['em']->flush();
     }

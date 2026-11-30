@@ -20,21 +20,48 @@ function refundedDepositCallback(Service $service, EntityManager $em, int $trans
     $gatewayId = (int) $tx->getGateway()->getId();
     if ($provider === 'Stripe') {
         $secret = 'whsec_refunded_deposit';
-        $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => $secret, 'gateway_id' => $gatewayId]);
-        $adapter->setDi($service->getDi());
+        // The bundle adapter is resolved through getPaymentAdapter like in
+        // production, so the gateway row carries test credentials.
+        $tx->getGateway()->setTestMode(true);
+        $tx->getGateway()->setConfig(['test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => $secret]);
         $payload = json_encode(['id' => 'evt_refunded_deposit', 'object' => 'event', 'type' => 'payment_intent.succeeded', 'data' => ['object' => [
             'id' => 'pi_refunded_deposit', 'object' => 'payment_intent', 'status' => 'succeeded', 'amount' => 10000, 'currency' => 'usd',
             'metadata' => ['invoice_id' => (string) $invoice->getId(), 'client_id' => (string) $invoice->getClientId(), 'gateway_id' => (string) $gatewayId],
         ]]], JSON_THROW_ON_ERROR);
         $timestamp = time();
-        $data = ['http_raw_post_data' => $payload, 'server' => ['HTTP_STRIPE_SIGNATURE' => 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $payload, $secret)]];
-        (new ReflectionMethod($adapter, 'processWebhookEvent'))->invoke($adapter, new stdClass(), $tx, $data, $gatewayId);
+        // Intake stores the verified callback payload on a received transaction;
+        // processing starts from a claim like any other worker would take.
+        $tx->setStatus(Transaction::STATUS_RECEIVED);
+        $tx->setIpn([
+            'http_raw_post_data' => $payload,
+            'server' => ['HTTP_STRIPE_SIGNATURE' => 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $payload, $secret)],
+            'get' => [],
+            'post' => [],
+        ]);
+        $em->flush();
+        // Route through the real PayGateway service like production does, so
+        // the bundle adapter is resolved from disk rather than mocked.
+        $payGatewayService = new Box\Mod\Invoice\ServicePayGateway();
+        $payGatewayService->setDi($service->getDi());
+        $di = $service->getDi();
+        $prevModService = $di['mod_service'];
+        unset($di['mod_service']);
+        $di['mod_service'] = $di->protect(static function (string $module, string $sub = '') use ($prevModService, $payGatewayService): object {
+            if ($module === 'Invoice' && $sub === 'PayGateway') {
+                return $payGatewayService;
+            }
+
+            return $prevModService($module, $sub);
+        });
+        $worker = new Box\Mod\Invoice\ServiceTransaction();
+        $worker->setDi($di);
+        $worker->processAndCatchErrors((int) $tx->getId());
 
         return;
     }
     $client = $em->find(Box\Mod\Client\Entity\Client::class, $invoice->getClientId());
     $api = deferredPayPalApi(['em' => $em, 'connection' => $em->getConnection(), 'client' => $client, 'di' => $service->getDi()]);
-    $adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+    $adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(['email' => 'merchant@example.com']);
     $adapter->setDi($service->getDi());
     $payload = [
         'get' => ['invoice_id' => $invoice->getId(), 'sig' => FOSSBilling\Core\Security\Credential::signCallbackParams($gatewayId, $invoice->getId())],
@@ -71,17 +98,46 @@ test('refunded deposits retain callback receipts and recover interruptions witho
     $service->getDi()['event_dispatcher'] = $events;
     if ($interruption === 'before commit') {
         $connection->executeStatement('CREATE TRIGGER interrupt_deposit_receipt BEFORE INSERT ON client_balance BEGIN SELECT RAISE(ABORT, \'receipt interrupted\'); END');
-        expect(fn () => refundedDepositCallback($service, $em, $id, $provider))->toThrow(Doctrine\DBAL\Exception\DriverException::class, 'receipt interrupted');
-        expect((int) $connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_transaction_id = ?', [$id]))->toBe(0)
-            ->and((float) $connection->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(0.0);
+        if ($provider === 'Stripe') {
+            // processAndCatchErrors records worker failures on the transaction
+            // instead of propagating them, so a deadlocked insert surfaces here
+            // as an errored transaction with no journal rows.
+            refundedDepositCallback($service, $em, $id, $provider);
+            expect($connection->fetchOne('SELECT status FROM ' . $table . ' WHERE id = ?', [$id]))->toBe(Transaction::STATUS_ERROR)
+                ->and((int) $connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_transaction_id = ?', [$id]))->toBe(0)
+                ->and((float) $connection->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(0.0);
+        } else {
+            // The legacy PayPalEmail adapter settles synchronously, so a
+            // receipt-insert failure propagates to the caller.
+            expect(fn () => refundedDepositCallback($service, $em, $id, $provider))->toThrow(Doctrine\DBAL\Exception\DriverException::class, 'receipt interrupted');
+            expect((int) $connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_transaction_id = ?', [$id]))->toBe(0)
+                ->and((float) $connection->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(0.0);
+        }
         $connection->executeStatement('DROP TRIGGER interrupt_deposit_receipt');
     } elseif ($interruption === 'after commit') {
-        $service->shouldReceive('completeGatewayPayment')->once()->andThrow(new Error('worker stopped after receipt commit'));
-        expect(fn () => refundedDepositCallback($service, $em, $id, $provider))->toThrow(Error::class, 'worker stopped after receipt commit');
-        expect($connection->fetchOne("SELECT status FROM $table WHERE id = ?", [$id]))->toBe(Transaction::STATUS_PROCESSED)
-            ->and((int) $connection->fetchOne("SELECT gateway_completion_state FROM $table WHERE id = ?", [$id]))->toBe(Transaction::GATEWAY_COMPLETION_RUNNING)
-            ->and((int) $connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_transaction_id = ?', [$id]))->toBe(1)
-            ->and((float) $connection->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(100.0);
+        if ($provider === 'Stripe') {
+            // Crash *after* the receipt insert but before local completion: the
+            // journal row is durable while the transaction still needs its
+            // completion pass, so it stays immediately retryable (pending)
+            // instead of cooling down as an in-progress claim.
+            $service->shouldReceive('tryPayWithCredits')->once()->andThrow(new Error('worker stopped after receipt commit'));
+            refundedDepositCallback($service, $em, $id, $provider);
+            expect($connection->fetchOne("SELECT status FROM $table WHERE id = ?", [$id]))->toBe(Transaction::STATUS_PROCESSED)
+                ->and((int) $connection->fetchOne("SELECT gateway_completion_state FROM $table WHERE id = ?", [$id]))->toBe(Transaction::GATEWAY_COMPLETION_PENDING)
+                ->and((int) $connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_transaction_id = ?', [$id]))->toBe(1)
+                ->and((float) $connection->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(100.0);
+        } else {
+            // Legacy PayPalEmail path commits the receipt inside
+            // recordGatewayPayment() and only then runs completion, so a
+            // completion crash leaves the receipt durable with a RUNNING
+            // marker for the recovery pass.
+            $service->shouldReceive('completeGatewayPayment')->once()->andThrow(new Error('worker stopped after receipt commit'));
+            expect(fn () => refundedDepositCallback($service, $em, $id, $provider))->toThrow(Error::class, 'worker stopped after receipt commit');
+            expect($connection->fetchOne("SELECT status FROM $table WHERE id = ?", [$id]))->toBe(Transaction::STATUS_PROCESSED)
+                ->and((int) $connection->fetchOne("SELECT gateway_completion_state FROM $table WHERE id = ?", [$id]))->toBe(Transaction::GATEWAY_COMPLETION_RUNNING)
+                ->and((int) $connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_transaction_id = ?', [$id]))->toBe(1)
+                ->and((float) $connection->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(100.0);
+        }
     }
     if ($interruption === 'stale invoice') {
         // Another worker refunds after this manager has loaded the unpaid invoice.

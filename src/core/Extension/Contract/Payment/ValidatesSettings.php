@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Core\Extension\Contract\Payment;
 
-use FOSSBilling\Exception;
+use FOSSBilling\Core\Exception\BaseException;
 
 /**
  * Cross-field settings validation the manifest's JSON schema can't express —
@@ -26,7 +26,7 @@ interface ValidatesSettings
     /**
      * @param array<string, mixed> $settings the merchant settings about to be saved
      *
-     * @throws Exception if the settings are not acceptable
+     * @throws BaseException if the settings are not acceptable
      */
     public function validateSettings(array $settings): void;
 }

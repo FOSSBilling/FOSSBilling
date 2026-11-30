@@ -458,7 +458,7 @@ class ServicePayGateway implements InjectionAwareInterface
                 throw new \FOSSBilling\Core\Exception\BaseException($e->getMessage(), null, 819);
             }
 
-            // BC for legacy adapters (Stripe, PayPalEmail, PayPalAutoPay) which validate via constructor.
+            // BC for legacy adapters (PayPalEmail, PayPalAutoPay) which validate via constructor.
             $adapterConfig = $config;
             $adapterConfig['test_mode'] = $testMode;
             new $class($adapterConfig);
@@ -481,7 +481,7 @@ class ServicePayGateway implements InjectionAwareInterface
             $value = $config[$name] ?? null;
 
             if ($this->isSettingsFieldRequired($field, $context) && ($value === null || $value === '')) {
-                throw new \FOSSBilling\Exception('Payment gateway configuration error: :field is required', [':field' => $field['label'] ?? $name]);
+                throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway configuration error: :field is required', [':field' => $field['label'] ?? $name]);
             }
         }
     }
@@ -820,7 +820,7 @@ class ServicePayGateway implements InjectionAwareInterface
 
         try {
             return Manifest::fromDirectory(ExtensionType::Gateway->pathFor($code), $code, ExtensionType::Gateway)->manualApproval;
-        } catch (\FOSSBilling\InformationException) {
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
             return false;
         }
     }
@@ -838,7 +838,7 @@ class ServicePayGateway implements InjectionAwareInterface
         }
 
         // New contract gateways receive return/cancel/callback via CheckoutRequest::$urls,
-        // not smuggled settings. Old adapters (Stripe, PayPalEmail, PayPalAutoPay) still
+        // not smuggled settings. Old adapters (PayPalEmail, PayPalAutoPay) still
         // need them in the constructor array until migrated.
         if (is_a($class, Gateway::class, true)) {
             $adapter = new $class($config);

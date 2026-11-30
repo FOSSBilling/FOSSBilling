@@ -3507,7 +3507,7 @@ class Service implements InjectionAwareInterface
         }
 
         if (GatewayRefundAttempt::pending($this->di['em']->getConnection(), (int) $invoice->getId()) !== null
-            && !$adapter instanceof \Payment_Adapter_PayPalEmail && !$adapter instanceof \Payment_Adapter_PayPalAutoPay) {
+            && !$adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail && !$adapter instanceof \Payment_Adapter_PayPalAutoPay) {
             throw new InformationException('Reconcile the pending PayPal refund before recording another refund.');
         }
 
@@ -3542,11 +3542,11 @@ class Service implements InjectionAwareInterface
         }
 
         $paypalAttempt = null;
-        if ($adapter instanceof \Payment_Adapter_PayPalEmail || $adapter instanceof \Payment_Adapter_PayPalAutoPay) {
+        if ($adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail || $adapter instanceof \Payment_Adapter_PayPalAutoPay) {
             $fingerprint = $this->paypalRefundFingerprint($invoice, $gateway, $paymentTx, $amount, $items, $customLine);
             $paypalAttempt = GatewayRefundAttempt::prepare(
                 $this->di['em']->getConnection(), (int) $invoice->getId(), $fingerprint,
-                $adapter instanceof \Payment_Adapter_PayPalEmail
+                $adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail
             );
         }
 
@@ -6648,8 +6648,9 @@ class Service implements InjectionAwareInterface
             };
         }
 
-        // PayPalEmail and Stripe still return raw HTML from getHtml() rather
-        // than implementing Gateway. Delete this branch once both are migrated.
+        // Old adapters (PayPalEmail, PayPalAutoPay) still return raw HTML
+        // from getHtml() rather than implementing Gateway. Delete this branch
+        // once they are migrated.
         if (method_exists($adapter, 'setDi')) {
             $adapter->setDi($this->di);
         }
@@ -6658,15 +6659,57 @@ class Service implements InjectionAwareInterface
             $adapter->setLog($this->di['logger']);
         }
 
-        $html = $adapter->getHtml($this->di['api_system'], $invoice->getId(), $subscribe);
+        // Main called getConfig() unconditionally for legacy adapters;
+        // preserve that so existing mocks/behaviour keep working. New
+        // bundles have no getConfig(); their embeddability comes from the
+        // manifest instead.
+        try {
+            $pgc = (array) $adapter->getConfig();
+        } catch (\Throwable) {
+            $pgc = [];
+        }
+
+        // @since v2.9.15
+        if (method_exists($adapter, 'getHtml')) {
+            $html = $adapter->getHtml($this->di['api_system'], (int) $invoice->getId(), $subscribe);
+
+            // New bundles expose embeddability via the manifest; legacy
+            // adapters expose it via getConfig()['can_load_in_iframe'].
+            $iframe = isset($pgc['can_load_in_iframe']) && (bool) $pgc['can_load_in_iframe'];
+            if ($pgc === []) {
+                try {
+                    $iframe = (bool) ($payGatewayService->getAdapterConfig($gtw)['embeddable'] ?? false);
+                } catch (\Throwable) {
+                    $iframe = false;
+                }
+            }
+
+            return [
+                'iframe' => $iframe,
+                'type' => 'html',
+                'service_url' => '',
+                'subscription' => $subscribe,
+                'result' => $html,
+            ];
+        }
+
+        // Fallback for third-party legacy adapters speaking the old
+        // Payment_Invoice API (singlePayment/recurrentPayment).
+        $i = clone $invoice;
+        $mpi = $this->getPaymentInvoice($i, $subscribe);
+        $r = ($subscribe) ? $adapter->recurrentPayment($mpi) : $adapter->singlePayment($mpi);
         $this->di['logger']->info('Went to pay for invoice #{invoice_id} via {gateway}', ['invoice_id' => $invoice->getId(), 'gateway' => $gtw->getGateway()]);
 
+        // @bug https://github.com/boxbilling/boxbilling/issues/108
+        if ($adapter->getType() != 'html') {
+            $r = (array) $r;
+        }
+
         return [
-            'iframe' => (bool) ($payGatewayService->getAdapterConfig($gtw)['embeddable'] ?? false),
-            'type' => 'html',
-            'service_url' => '',
+            'type' => $adapter->getType(),
+            'service_url' => $adapter->getServiceURL(),
             'subscription' => $subscribe,
-            'result' => $html,
+            'result' => $r,
         ];
     }
 
@@ -6698,6 +6741,7 @@ class Service implements InjectionAwareInterface
             subtotal: (float) ($api['subtotal'] ?? 0),
             tax: (float) ($api['tax'] ?? 0),
             lines: is_array($api['lines'] ?? null) ? $api['lines'] : [],
+            balanceDue: $this->getBalanceDue($invoice),
         );
     }
 

@@ -19,14 +19,31 @@ use Box\Mod\Invoice\Entity\PayGatewayProduct;
 use Box\Mod\Invoice\Entity\Subscription;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Exception\RetryableCallbackException;
+use Closure;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd;
+use FOSSBilling\Core\Extension\Contract\Payment\Checkout;
+use FOSSBilling\Core\Extension\Contract\Payment\CheckoutRequest;
+use FOSSBilling\Core\Extension\Contract\Payment\CheckoutUrls;
+use FOSSBilling\Core\Extension\Contract\Payment\EventKind;
+use FOSSBilling\Core\Extension\Contract\Payment\Exception as PaymentException;
+use FOSSBilling\Core\Extension\Contract\Payment\Gateway;
+use FOSSBilling\Core\Extension\Contract\Payment\HandlesWebhooks;
+use FOSSBilling\Core\Extension\Contract\Payment\PaymentEvent;
+use FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards;
+use FOSSBilling\Core\Extension\Contract\Payment\SupportsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\ValidatesSettings;
+use FOSSBilling\Core\Extension\Contract\Payment\WebhookRequest;
+use FOSSBilling\Core\Extension\Contract\Payment\WebhookResult;
 use FOSSBilling\Core\Period;
+use Pimple\Container;
 use Stripe\StripeClient;
 
-class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FOSSBilling\Core\Payment\JsonWebhookAuthenticatorInterface
+class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FOSSBilling\Core\Payment\JsonWebhookAuthenticatorInterface, Gateway, SupportsSubscriptions, CancelsSubscriptions, CancelsSubscriptionsAtPeriodEnd, HandlesWebhooks, ValidatesSettings, SupportsSavedCards
 {
     /** The bank debit clients can save for each currency, besides cards (Stripe needs it on in the dashboard). */
     private const array BANK_DEBITS = ['aud' => 'au_becs_debit', 'eur' => 'sepa_debit', 'gbp' => 'bacs_debit'];
@@ -45,7 +62,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
      */
     private const array STRIPE_THREE_DECIMAL_CURRENCIES = ['BHD', 'JOD', 'KWD', 'OMR', 'TND'];
 
-    protected ?Pimple\Container $di = null;
+    protected ?Container $di = null;
 
     private StripeClient $stripe;
 
@@ -60,16 +77,15 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     /**
      * Memoized isolated EntityManager - see newIsolatedEntityManager().
      */
-    private ?Doctrine\ORM\EntityManagerInterface $isolatedEntityManager = null;
+    private ?\Doctrine\ORM\EntityManagerInterface $isolatedEntityManager = null;
 
     /**
-     * Stripe webhook event types that this adapter processes.
-     * Events not in this list are silently acknowledged and their
-     * transaction records are deleted to keep the transactions list clean.
+     * Stripe webhook event types that this adapter classifies.
+     * Events not in this list are acknowledged without events for core to
+     * settle. See handleWebhook().
      */
     public const HANDLED_EVENT_TYPES = [
         'customer.subscription.created',
-        'customer.subscription.updated',
         'customer.subscription.deleted',
         'invoice.payment_succeeded',
         'invoice.paid',
@@ -82,12 +98,12 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         'refund.created',
     ];
 
-    public function setDi(Pimple\Container $di): void
+    public function setDi(Container $di): void
     {
         $this->di = $di;
     }
 
-    public function getDi(): ?Pimple\Container
+    public function getDi(): ?Container
     {
         return $this->di;
     }
@@ -113,9 +129,9 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
      * do), so the memoized instance is discarded and rebuilt once that
      * happens rather than reused into an unusable state.
      */
-    private function newIsolatedEntityManager(): Doctrine\ORM\EntityManagerInterface
+    private function newIsolatedEntityManager(): \Doctrine\ORM\EntityManagerInterface
     {
-        if ($this->entityManagerFactory === null && FOSSBilling\Core\Payment\ProcessingFence::claims() !== []
+        if ($this->entityManagerFactory === null && \FOSSBilling\Core\Payment\ProcessingFence::claims() !== []
             && $this->di['em']->getConnection()->isTransactionActive()) {
             // A second session would wait on this session's own fence row lock.
             return EntityManagerFactory::create($this->di['em']->getConnection());
@@ -141,100 +157,23 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     {
         if ($this->config['test_mode']) {
             if (!isset($this->config['test_api_key'])) {
-                throw new \Payment_Exception('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'Test API Key'], 4001);
+                throw new PaymentException('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'Test API Key'], 4001);
             }
             if (!isset($this->config['test_pub_key'])) {
-                throw new \Payment_Exception('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'Test publishable key'], 4001);
+                throw new PaymentException('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'Test publishable key'], 4001);
             }
 
             $this->stripe = new StripeClient($this->config['test_api_key']);
         } else {
             if (!isset($this->config['api_key'])) {
-                throw new \Payment_Exception('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'API key'], 4001);
+                throw new PaymentException('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'API key'], 4001);
             }
             if (!isset($this->config['pub_key'])) {
-                throw new \Payment_Exception('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'Publishable key'], 4001);
+                throw new PaymentException('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => 'Publishable key'], 4001);
             }
 
             $this->stripe = new StripeClient($this->config['api_key']);
         }
-    }
-
-    public static function getConfig(): array
-    {
-        return [
-            'supports_one_time_payments' => true,
-            'supports_subscriptions' => true,
-            'description' => 'You authenticate to the Stripe API by providing one of your API keys in the request. You can manage your API keys from your account.',
-            'logo' => [
-                'logo' => 'stripe.png',
-                'height' => '30px',
-                'width' => '65px',
-            ],
-            'form' => [
-                'pub_key' => [
-                    'text', [
-                        'label' => 'Live Publishable Key:',
-                        'required_when' => ['enabled' => true, 'test_mode' => false],
-                    ],
-                ],
-                'api_key' => [
-                    'password', [
-                        'label' => 'Live Secret Key:',
-                        'required_when' => ['enabled' => true, 'test_mode' => false],
-                        'secret' => true,
-                    ],
-                ],
-                'webhook_secret' => [
-                    'password', [
-                        'label' => 'Live Webhook signing secret:',
-                        'required_when' => ['enabled' => true, 'test_mode' => false],
-                        'secret' => true,
-                    ],
-                ],
-                'test_pub_key' => [
-                    'text', [
-                        'label' => 'Test Publishable Key:',
-                        'required_when' => ['enabled' => true, 'test_mode' => true],
-                    ],
-                ],
-                'test_api_key' => [
-                    'password', [
-                        'label' => 'Test Secret Key:',
-                        'required_when' => ['enabled' => true, 'test_mode' => true],
-                        'secret' => true,
-                    ],
-                ],
-                'test_webhook_secret' => [
-                    'password', [
-                        'label' => 'Test Webhook signing secret:',
-                        'required_when' => ['enabled' => true, 'test_mode' => true],
-                        'secret' => true,
-                    ],
-                ],
-                'bank_debits' => [
-                    'radio', [
-                        'label' => 'Saved bank accounts:',
-                        'description' => 'Besides cards, clients can save a bank account for automatic payments: BECS Direct Debit for AUD, SEPA Direct Debit for EUR and Bacs Direct Debit for GBP. Turn the method on in your Stripe dashboard first. A bank payment takes a few days to clear: meanwhile the invoice shows "Payment pending".',
-                        'multiOptions' => ['1' => __trans('On'), '0' => __trans('Off')],
-                    ],
-                ],
-            ],
-        ];
-    }
-
-    public function getHtml(FOSSBilling\Core\Api\Proxy $api_admin, int $invoice_id, bool $subscription): string
-    {
-        $invoiceModel = $this->di['em']->getRepository(Invoice::class)->find($invoice_id);
-        if (!$invoiceModel instanceof Invoice) {
-            throw new FOSSBilling\Core\Exception\BaseException('Invoice not found');
-        }
-
-        if ($subscription) {
-            return $this->_generateSubscriptionForm($invoiceModel);
-        }
-
-        return $this->_generateForm($invoiceModel);
     }
 
     /**
@@ -249,10 +188,432 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         return is_string($encoded) ? $encoded : "''";
     }
 
+    /**
+     * Gateway checkout: render the inline Stripe Elements form.
+     *
+     * One-time payments create a PaymentIntent up front; subscriptions create
+     * a SetupIntent (the subscription itself is created when Stripe redirects
+     * back or posts the webhook — see handleWebhook()). Amounts, titles and
+     * metadata are computed exactly like the legacy inline form did; only the
+     * URLs now come from core instead of smuggled settings.
+     *
+     * The save-card box and customer session need the container (logged-in
+     * client, invoice pricing); without one the plain form still pays.
+     * Transitional, like the rest of this bundle's container use.
+     */
+    public function checkout(CheckoutRequest $request): Checkout
+    {
+        $settings = $this->config;
+        $pubKey = $request->testMode
+            ? ($settings['test_pub_key'] ?? null)
+            : ($settings['pub_key'] ?? null);
+        if (!is_string($pubKey) || $pubKey === '') {
+            throw new PaymentException('The ":pay_gateway" payment gateway is not fully configured. Please configure the :missing', [':pay_gateway' => 'Stripe', ':missing' => $request->testMode ? 'Test publishable key' : 'Publishable key'], 4001);
+        }
+
+        if ($this->di === null) {
+            throw new PaymentException('Stripe checkout needs the application container, which core always provides.');
+        }
+        $invoice = $this->di['em']->getRepository(Invoice::class)->find($request->invoice->id);
+        if (!$invoice instanceof Invoice) {
+            throw new PaymentException('Invoice not found');
+        }
+
+        if ($request->subscription) {
+            return Checkout::html($this->_generateSubscriptionForm($invoice, $request->urls));
+        }
+
+        return Checkout::html($this->_generateForm($invoice, $request->urls));
+    }
+
+    /**
+     * Classify a Stripe notification for core to settle. A gateway parses;
+     * core settles — this method never touches invoices, credit or
+     * transaction rows.
+     *
+     * Two shapes arrive here: real webhook POSTs (verified by signature) and
+     * browser redirects from Stripe.js (payment/setup intent ids in the
+     * query, created by checkout() above). Both are reduced to PaymentEvents;
+     * anything else — unlisted event types, foreign objects, dashboard
+     * refunds — is ignored for core to leave alone.
+     */
+    public function handleWebhook(WebhookRequest $request): WebhookResult
+    {
+        if (isset($request->query['payment_intent']) || isset($request->query['setup_intent'])) {
+            return new WebhookResult($this->classifyReturnCallback($request->query));
+        }
+
+        $event = $this->verifiedEvent($request->rawBody, $request->headers);
+
+        return new WebhookResult($this->classifyEvent($event));
+    }
+
+    /**
+     * The settings schema (extension.json) already validates shape; this is
+     * for semantics it cannot express: each mode's key set is all or nothing.
+     */
+    public function validateSettings(array $settings): void
+    {
+        foreach ([['api_key', 'pub_key', 'webhook_secret'], ['test_api_key', 'test_pub_key', 'test_webhook_secret']] as $keys) {
+            $filled = array_filter($keys, static fn (string $key): bool => isset($settings[$key]) && (string) $settings[$key] !== '');
+            if ($filled !== [] && count($filled) !== count($keys)) {
+                throw new PaymentException('Stripe needs a complete key set per mode: secret key, publishable key and webhook signing secret together, or none of them.', [], 819);
+            }
+        }
+    }
+
+    /**
+     * Verify a raw webhook body against the configured signing secret.
+     *
+     * @throws PaymentException when the payload is missing, unsigned or forged
+     */
+    private function verifiedEvent(string $rawBody, array $headers): \Stripe\Event
+    {
+        $sigHeader = '';
+        foreach ($headers as $name => $value) {
+            if (strtolower((string) $name) === 'stripe-signature') {
+                $sigHeader = (string) $value;
+
+                break;
+            }
+        }
+
+        $webhookSecret = !empty($this->config['test_mode'])
+            ? ($this->config['test_webhook_secret'] ?? '')
+            : ($this->config['webhook_secret'] ?? '');
+        if ($webhookSecret === '') {
+            throw new PaymentException('Stripe webhook signing secret is not configured');
+        }
+        if ($sigHeader === '') {
+            throw new PaymentException('Missing Stripe webhook signature');
+        }
+
+        try {
+            return \Stripe\Webhook::constructEvent($rawBody, $sigHeader, $webhookSecret);
+        } catch (\UnexpectedValueException) {
+            throw new PaymentException('Invalid Stripe webhook payload');
+        } catch (\Stripe\Exception\SignatureVerificationException) {
+            throw new PaymentException('Invalid Stripe webhook signature');
+        }
+    }
+
+    /**
+     * Handle the browser redirect back from Stripe.js: the query carries the
+     * payment or setup intent the checkout form confirmed.
+     *
+     * @param array<string, mixed> $query
+     *
+     * @return list<PaymentEvent>
+     */
+    private function classifyReturnCallback(array $query): array
+    {
+        $gatewayId = (int) ($this->config['gateway_id'] ?? 0);
+
+        if (isset($query['payment_intent'])) {
+            $intent = $this->stripe->paymentIntents->retrieve((string) $query['payment_intent'], []);
+            $this->assertIntentOwnership($intent, $gatewayId, 'payment_intent');
+
+            if ($intent->status !== 'succeeded') {
+                throw new PaymentException('The Stripe payment did not complete (:status).', [':status' => (string) ($intent->status ?? 'unknown')]);
+            }
+
+            return [new PaymentEvent(
+                kind: EventKind::Captured,
+                reference: (string) $intent->id,
+                amount: $this->getAmountFromMinorUnits((int) $intent->amount, (string) $intent->currency),
+                currency: strtoupper((string) $intent->currency),
+                invoiceId: $this->numericMetadata($intent, 'invoice_id'),
+            )];
+        }
+
+        $setupIntent = $this->stripe->setupIntents->retrieve((string) $query['setup_intent'], []);
+        $targets = $this->setupIntentTargets($setupIntent, $gatewayId);
+        if ($setupIntent->status !== 'succeeded') {
+            throw new PaymentException('The Stripe setup did not complete (:status).', [':status' => (string) ($setupIntent->status ?? 'unknown')]);
+        }
+
+        $subscription = $this->ensureStripeSubscription($targets['customerId'], $targets['priceId'], $setupIntent, $targets['invoiceId'], $gatewayId);
+
+        return [$this->subscriptionStartedEvent($subscription, $targets['invoiceId'])];
+    }
+
+    /**
+     * @throws PaymentException when the intent belongs to another gateway
+     */
+    private function assertIntentOwnership(object $intent, int $gatewayId, string $what): void
+    {
+        $owner = $intent->metadata->gateway_id ?? null;
+        if (!is_numeric($owner) || (int) $owner !== $gatewayId) {
+            throw new PaymentException('This Stripe :what does not belong to this payment gateway.', [':what' => $what]);
+        }
+    }
+
+    /**
+     * @return array{customerId: string, priceId: string, invoiceId: int}
+     *
+     * @throws PaymentException when the setup intent was not stamped by our checkout
+     */
+    private function setupIntentTargets(object $setupIntent, int $gatewayId): array
+    {
+        $this->assertIntentOwnership($setupIntent, $gatewayId, 'setup_intent');
+
+        $invoiceId = $this->numericMetadata($setupIntent, 'invoice_id');
+        $customerId = is_string($setupIntent->customer ?? null) && $setupIntent->customer !== '' ? $setupIntent->customer : null;
+        $priceId = is_string($setupIntent->metadata->price_id ?? null) && $setupIntent->metadata->price_id !== '' ? (string) $setupIntent->metadata->price_id : null;
+        if ($invoiceId === null || $customerId === null || $priceId === null) {
+            throw new PaymentException('This Stripe setup intent was not created for a FOSSBilling subscription checkout.');
+        }
+
+        return ['customerId' => $customerId, 'priceId' => $priceId, 'invoiceId' => $invoiceId];
+    }
+
+    private function numericMetadata(object $stripeObject, string $key): ?int
+    {
+        $value = $stripeObject->metadata->{$key} ?? null;
+
+        return is_numeric($value) && (int) $value > 0 ? (int) $value : null;
+    }
+
+    /**
+     * Create the Stripe subscription for a confirmed setup intent, or return
+     * the one a concurrent return/webhook already created: creation is keyed
+     * by invoice, so simultaneous callbacks converge on one subscription.
+     */
+    private function ensureStripeSubscription(string $customerId, string $priceId, object $setupIntent, int $invoiceId, int $gatewayId): \Stripe\Subscription
+    {
+        $idempotencyKey = sprintf(
+            'subscription_invoice_%d_gateway_%d_%s',
+            $invoiceId,
+            $gatewayId,
+            hash('sha256', json_encode([$customerId, $priceId, (string) ($setupIntent->id ?? '')], JSON_THROW_ON_ERROR))
+        );
+
+        try {
+            return $this->stripe->subscriptions->create([
+                'customer' => $customerId,
+                'items' => [['price' => $priceId]],
+                'default_payment_method' => $setupIntent->payment_method,
+                'description' => $this->buildSubscriptionDescription($invoiceId),
+                'metadata' => [
+                    'invoice_id' => (string) $invoiceId,
+                    'gateway_id' => (string) $gatewayId,
+                ],
+                'payment_behavior' => 'default_incomplete',
+                'payment_settings' => ['save_default_payment_method' => 'on_subscription'],
+                'expand' => ['latest_invoice.payment_intent'],
+                'off_session' => true,
+            ], ['idempotency_key' => $idempotencyKey]);
+        } catch (\Stripe\Exception\ApiErrorException $e) {
+            // The setup_intent.succeeded webhook raced this return flow with
+            // the same idempotency key: look the winner up instead of failing.
+            if ($e->getStripeCode() === 'idempotency_key_in_use') {
+                foreach ($this->stripe->subscriptions->search(['query' => "metadata['invoice_id']:'" . $invoiceId . "'"], [])->data ?? [] as $existing) {
+                    if ((string) ($existing->metadata->gateway_id ?? '') === (string) $gatewayId) {
+                        return $existing;
+                    }
+                }
+            }
+
+            throw $e;
+        }
+    }
+
+    private function buildSubscriptionDescription(int $invoiceId): string
+    {
+        return 'Subscription for invoice ' . $invoiceId;
+    }
+
+    /**
+     * Classify a verified webhook event into core-settleable events.
+     *
+     * @return list<PaymentEvent>
+     */
+    private function classifyEvent(\Stripe\Event $event): array
+    {
+        $gatewayId = (int) ($this->config['gateway_id'] ?? 0);
+
+        return match ($event->type) {
+            'payment_intent.succeeded' => $this->classifyPaymentIntentSucceeded($event->data->object, $gatewayId),
+            'payment_intent.payment_failed' => throw new PaymentException('Stripe payment failed: :reason', [':reason' => (string) ($event->data->object->last_payment_error->message ?? $event->data->object->status ?? 'unknown')]),
+            'setup_intent.succeeded' => $this->classifySetupIntentSucceeded($event->data->object, $gatewayId),
+            'setup_intent.setup_failed' => throw new PaymentException('Stripe setup failed, no subscription was created.'),
+            'invoice.payment_succeeded', 'invoice.paid', 'invoice_payment.paid' => $this->classifyInvoicePaid($event->data->object, $gatewayId),
+            'customer.subscription.created' => $this->classifySubscriptionCreated($event->data->object, $gatewayId),
+            'customer.subscription.deleted' => $this->classifySubscriptionDeleted($event->data->object, $gatewayId),
+            // Informational or provider-internal: acknowledged, nothing to settle.
+            // customer.subscription.updated only mirrors status core already tracks.
+            // charge.refunded duplicates refund.created, which core also leaves
+            // to the admin (recording a partial dashboard refund automatically
+            // would misattribute amounts) — like partials, full dashboard
+            // refunds are recorded manually for now.
+            default => [],
+        };
+    }
+
+    /**
+     * @return list<PaymentEvent>
+     */
+    private function classifyPaymentIntentSucceeded(object $paymentIntent, int $gatewayId): array
+    {
+        if (!$this->stripeObjectBelongsToGateway($paymentIntent, $gatewayId)) {
+            return [];
+        }
+
+        if (($paymentIntent->status ?? null) !== 'succeeded') {
+            return [];
+        }
+
+        return [new PaymentEvent(
+            kind: EventKind::Captured,
+            reference: (string) $paymentIntent->id,
+            amount: $this->getAmountFromMinorUnits((int) ($paymentIntent->amount ?? 0), (string) ($paymentIntent->currency ?? '')),
+            currency: strtoupper((string) ($paymentIntent->currency ?? '')),
+            invoiceId: $this->numericMetadata($paymentIntent, 'invoice_id'),
+        )];
+    }
+
+    /**
+     * @return list<PaymentEvent>
+     */
+    private function classifySetupIntentSucceeded(object $setupIntent, int $gatewayId): array
+    {
+        try {
+            $targets = $this->setupIntentTargets($setupIntent, $gatewayId);
+        } catch (PaymentException) {
+            return [];
+        }
+        if (($setupIntent->status ?? null) !== 'succeeded') {
+            return [];
+        }
+
+        $subscription = $this->ensureStripeSubscription($targets['customerId'], $targets['priceId'], $setupIntent, $targets['invoiceId'], $gatewayId);
+
+        return [$this->subscriptionStartedEvent($subscription, $targets['invoiceId'])];
+    }
+
+    private function subscriptionStartedEvent(object $subscription, ?int $invoiceId): PaymentEvent
+    {
+        $amount = 0.0;
+        $currency = '';
+        $item = $subscription->items->data[0] ?? null;
+        $price = $item->price ?? null;
+        if (is_object($price) && isset($price->unit_amount, $price->currency)) {
+            $currency = strtoupper((string) $price->currency);
+            $amount = $this->getAmountFromMinorUnits((int) $price->unit_amount, (string) $price->currency);
+        }
+
+        return new PaymentEvent(
+            kind: EventKind::SubscriptionStarted,
+            reference: (string) $subscription->id,
+            amount: $amount,
+            currency: $currency,
+            invoiceId: $invoiceId,
+            subscriptionReference: (string) $subscription->id,
+        );
+    }
+
+    /**
+     * @return list<PaymentEvent>
+     */
+    private function classifyInvoicePaid(object $paymentObject, int $gatewayId): array
+    {
+        $stripeInvoice = $this->resolveStripeInvoice($paymentObject);
+        $subscriptionId = $stripeInvoice !== null ? $this->extractSubscriptionId($stripeInvoice) : null;
+        if ($stripeInvoice === null || $subscriptionId === null) {
+            return [];
+        }
+
+        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        if (!$this->stripeObjectBelongsToGateway($subscription, $gatewayId)) {
+            return [];
+        }
+
+        $invoiceId = $this->numericMetadata($subscription, 'invoice_id');
+        $amount = $this->getAmountFromMinorUnits((int) ($stripeInvoice->amount_paid ?? 0), (string) ($stripeInvoice->currency ?? ''));
+        if ($amount <= 0.0) {
+            return [];
+        }
+
+        return [new PaymentEvent(
+            kind: EventKind::Captured,
+            reference: (string) $stripeInvoice->id,
+            amount: $amount,
+            currency: strtoupper((string) ($stripeInvoice->currency ?? '')),
+            invoiceId: $invoiceId,
+            subscriptionReference: (string) $subscription->id,
+        )];
+    }
+
+    /**
+     * @return list<PaymentEvent>
+     */
+    private function classifySubscriptionCreated(object $stripeSubscription, int $gatewayId): array
+    {
+        if (!$this->stripeObjectBelongsToGateway($stripeSubscription, $gatewayId)) {
+            return [];
+        }
+
+        $invoiceId = $this->numericMetadata($stripeSubscription, 'invoice_id');
+        $clientId = $this->numericMetadata($stripeSubscription, 'client_id');
+        if ($invoiceId === null || $clientId === null) {
+            return [];
+        }
+
+        return [$this->subscriptionStartedEvent($stripeSubscription, $invoiceId)];
+    }
+
+    /**
+     * @return list<PaymentEvent>
+     */
+    private function classifySubscriptionDeleted(object $stripeSubscription, int $gatewayId): array
+    {
+        if (!$this->stripeObjectBelongsToGateway($stripeSubscription, $gatewayId)) {
+            return [];
+        }
+
+        return [new PaymentEvent(
+            kind: EventKind::SubscriptionCancelled,
+            reference: (string) $stripeSubscription->id,
+            amount: 0.0,
+            currency: '',
+            subscriptionReference: (string) $stripeSubscription->id,
+        )];
+    }
+
+    /**
+     * Whether a Stripe object was created for this gateway installation.
+     * New objects always carry gateway_id metadata; objects predating it
+     * are resolved through the Stripe API (subscription/invoice metadata),
+     * never the database — this method is callable without a container.
+     */
+    private function stripeObjectBelongsToGateway(object $stripeObject, int $gatewayId): bool
+    {
+        $owner = $stripeObject->metadata->gateway_id ?? null;
+        if (is_numeric($owner)) {
+            return (int) $owner === $gatewayId;
+        }
+
+        // Objects predating gateway_id metadata: resolve ownership through
+        // the subscription they belong to, via the Stripe API. Anything that
+        // still cannot be attributed is ignored rather than risk settling
+        // another installation's payment. Stripe API errors bubble up so core
+        // answers with a retryable failure instead of acknowledging.
+        $subscriptionId = $stripeObject->subscription ?? $this->extractSubscriptionId($stripeObject);
+        if (is_string($subscriptionId) && $subscriptionId !== '') {
+            $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+            $owner = $subscription->metadata->gateway_id ?? null;
+
+            return is_numeric($owner) && (int) $owner === $gatewayId;
+        }
+
+        return false;
+    }
+
+
     public function cancelSubscription(string $subscriptionId): void
     {
         $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
-        if ($subscription->status === Stripe\Subscription::STATUS_CANCELED) {
+        if ($subscription->status === \Stripe\Subscription::STATUS_CANCELED) {
             return;
         }
 
@@ -262,7 +623,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     public function cancelSubscriptionAtPeriodEnd(string $subscriptionId): void
     {
         $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
-        if ($subscription->status === Stripe\Subscription::STATUS_CANCELED || ($subscription->cancel_at_period_end ?? false)) {
+        if ($subscription->status === \Stripe\Subscription::STATUS_CANCELED || ($subscription->cancel_at_period_end ?? false)) {
             return;
         }
 
@@ -288,13 +649,13 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     {
         $txnId = trim($txnId);
         if ($txnId === '') {
-            throw new \Payment_Exception('Cannot issue a Stripe refund without the original Stripe transaction ID.');
+            throw new PaymentException('Cannot issue a Stripe refund without the original Stripe transaction ID.');
         }
 
         $fractionDigits = $this->getCurrencyFractionDigits($currency);
         $minorUnits = (int) round($amount * (10 ** $fractionDigits));
         if ($minorUnits <= 0) {
-            throw new \Payment_Exception('Refund amount must be greater than zero.');
+            throw new PaymentException('Refund amount must be greater than zero.');
         }
 
         $params = [
@@ -309,14 +670,14 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
 
         try {
             $refund = $this->stripe->refunds->create($params, ['idempotency_key' => $idempotencyKey]);
-        } catch (Stripe\Exception\ApiErrorException $e) {
+        } catch (\Stripe\Exception\ApiErrorException $e) {
             $this->debugLog('Stripe refund failed for ' . $txnId . ': ' . $e->getMessage());
 
-            throw new \Payment_Exception('Stripe refund failed: :error', [':error' => $e->getMessage()]);
+            throw new PaymentException('Stripe refund failed: :error', [':error' => $e->getMessage()]);
         }
 
         if (empty($refund->id)) {
-            throw new \Payment_Exception('Stripe did not return a refund ID.');
+            throw new PaymentException('Stripe did not return a refund ID.');
         }
 
         return $refund->id;
@@ -340,8 +701,8 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         while (true) {
             try {
                 $refunds = $this->stripe->refunds->all($filter);
-            } catch (Stripe\Exception\ApiErrorException $e) {
-                throw new \Payment_Exception('Could not list Stripe refunds: :error', [':error' => $e->getMessage()]);
+            } catch (\Stripe\Exception\ApiErrorException $e) {
+                throw new PaymentException('Could not list Stripe refunds: :error', [':error' => $e->getMessage()]);
             }
 
             $page = $refunds->data ?? [];
@@ -366,7 +727,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             $last = end($page);
             $cursor = is_object($last) ? ($last->id ?? null) : null;
             if (!is_string($cursor) || $cursor === '' || isset($cursors[$cursor])) {
-                throw new \Payment_Exception('Could not list Stripe refunds: invalid pagination cursor.');
+                throw new PaymentException('Could not list Stripe refunds: invalid pagination cursor.');
             }
             $cursors[$cursor] = true;
             $filter['starting_after'] = $cursor;
@@ -393,7 +754,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             return $this->resolveRefundTargetForStripeInvoice($txnId);
         }
 
-        throw new \Payment_Exception('Stripe transaction :txn cannot be refunded automatically. Refund it in the Stripe dashboard instead.', [':txn' => $txnId]);
+        throw new PaymentException('Stripe transaction :txn cannot be refunded automatically. Refund it in the Stripe dashboard instead.', [':txn' => $txnId]);
     }
 
     /**
@@ -408,8 +769,8 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             // expand it; legacy payment_intent/charge fields are checked first
             // for accounts that still return them.
             $stripeInvoice = $this->stripe->invoices->retrieve($stripeInvoiceId, ['expand' => ['payments']]);
-        } catch (Stripe\Exception\ApiErrorException $e) {
-            throw new \Payment_Exception('Could not load the Stripe invoice :invoice: :error', [':invoice' => $stripeInvoiceId, ':error' => $e->getMessage()]);
+        } catch (\Stripe\Exception\ApiErrorException $e) {
+            throw new PaymentException('Could not load the Stripe invoice :invoice: :error', [':invoice' => $stripeInvoiceId, ':error' => $e->getMessage()]);
         }
 
         $candidates = [$stripeInvoice->payment_intent ?? null, $stripeInvoice->charge ?? null];
@@ -440,7 +801,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             }
         }
 
-        throw new \Payment_Exception('Stripe invoice :invoice has no refundable payment. Refund it in the Stripe dashboard instead.', [':invoice' => $stripeInvoiceId]);
+        throw new PaymentException('Stripe invoice :invoice has no refundable payment. Refund it in the Stripe dashboard instead.', [':invoice' => $stripeInvoiceId]);
     }
 
     /**
@@ -514,7 +875,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             ':title' => $invoiceItems[0]['title'] ?? '',
         ];
         $title = __trans('Payment for invoice :serie:id [:title]', $params);
-        if (FOSSBilling\Core\Utils\Arr::safeCount($invoiceItems) > 1) {
+        if (\FOSSBilling\Core\Utils\Arr::safeCount($invoiceItems) > 1) {
             $title = __trans('Payment for invoice :serie:id', $params);
         }
 
@@ -529,85 +890,6 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         );
     }
 
-    public function logError($e, Transaction $tx): void
-    {
-        $body = $e->getJsonBody();
-        $err = $body['error'];
-        $tx->setTxnStatus($err['type']);
-        $tx->setError($err['message']);
-        $tx->setStatus(Transaction::STATUS_ERROR);
-        $tx->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
-
-        $this->debugLog((string) json_encode($e->getJsonBody()));
-
-        throw new Exception($tx->getError());
-    }
-
-    public function processTransaction(FOSSBilling\Core\Api\Proxy $api_admin, int $id, array $data, int $gateway_id): void
-    {
-        $tx = $this->di['em']->getRepository(Transaction::class)->find($id);
-        if (!$tx instanceof Transaction) {
-            throw new FOSSBilling\Core\Exception\BaseException('Transaction not found');
-        }
-
-        if ($this->isStripeWebhook($data)) {
-            $this->processWebhookEvent($api_admin, $tx, $data, $gateway_id);
-
-            return;
-        }
-
-        $invoice = $this->resolveInvoice($tx, $data);
-
-        if (!isset($data['get']['payment_intent']) && !isset($data['get']['setup_intent'])) {
-            throw new \Payment_Exception('Stripe payment data is missing.', [], 7020);
-        }
-
-        try {
-            if (isset($data['get']['payment_intent'])) {
-                $this->processPaymentIntent($tx, $invoice, $data);
-            } elseif (isset($data['get']['setup_intent'])) {
-                $this->processSetupIntent($api_admin, $tx, $invoice, $data, $gateway_id);
-            }
-        } catch (Stripe\Exception\CardException|Stripe\Exception\InvalidRequestException|Stripe\Exception\AuthenticationException|Stripe\Exception\ApiConnectionException|Stripe\Exception\ApiErrorException $e) {
-            $this->logError($e, $tx);
-
-            throw new FOSSBilling\Core\Exception\BaseException('There was an error when processing the transaction');
-        }
-    }
-
-    private function resolveInvoice(Transaction $tx, array $data): ?Invoice
-    {
-        if ($tx->getInvoice()) {
-            return $tx->getInvoice();
-        }
-        if (isset($data['get']['invoice_id']) && $data['get']['invoice_id']) {
-            $invoice = $this->di['em']->getRepository(Invoice::class)->find((int) $data['get']['invoice_id']);
-            if (!$invoice instanceof Invoice) {
-                return null;
-            }
-
-            $tx->setInvoice($invoice);
-
-            return $invoice;
-        }
-
-        return null;
-    }
-
-    private function isStripeWebhook(array $data): bool
-    {
-        $rawBody = $data['http_raw_post_data'] ?? null;
-        if (empty($rawBody)) {
-            return false;
-        }
-
-        $payload = json_decode((string) $rawBody, true);
-
-        return is_array($payload) && isset($payload['type']);
-    }
-
-    /** Read-only recovery lookup. Never creates, confirms, or cancels a payment. */
     public function inspectPayment(string $reference, int $invoiceId): array
     {
         if (!str_starts_with($reference, 'pi_')) {
@@ -616,7 +898,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $intent = $this->stripe->paymentIntents->retrieve($reference, []);
         if ($intent->id !== $reference || (string) ($intent->metadata->invoice_id ?? '') !== (string) $invoiceId
             || (string) ($intent->metadata->gateway_id ?? '') !== (string) $this->gatewayId()) {
-            throw new \Payment_Exception('Payment does not belong to this invoice and gateway');
+            throw new PaymentException('Payment does not belong to this invoice and gateway');
         }
 
         return [
@@ -632,262 +914,12 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         ];
     }
 
-    private function processPaymentIntent(Transaction $tx, ?Invoice $invoice, array $data): void
-    {
-        $charge = $this->stripe->paymentIntents->retrieve($data['get']['payment_intent'], []);
-        $this->validateRedirectPaymentIntent($tx, $invoice, $charge);
-
-        $this->withStripeObjectLock(
-            $charge->id,
-            (int) $tx->getGateway()?->getId(),
-            fn () => $this->processPaymentIntentUnderLock($tx, $invoice, $charge)
-        );
-    }
-
-    private function validateRedirectPaymentIntent(Transaction $tx, ?Invoice $invoice, object $paymentIntent): void
-    {
-        $gatewayId = $paymentIntent->metadata->gateway_id ?? null;
-        if (!is_numeric($gatewayId) || (int) $gatewayId !== (int) $tx->getGateway()?->getId()) {
-            throw new FOSSBilling\Core\Exception\BaseException('PaymentIntent does not belong to this payment gateway');
-        }
-
-        if (!$invoice instanceof Invoice) {
-            return;
-        }
-
-        $invoiceId = $paymentIntent->metadata->invoice_id ?? null;
-        if (!is_numeric($invoiceId) || (int) $invoiceId !== (int) $invoice->getId()) {
-            throw new FOSSBilling\Core\Exception\BaseException('PaymentIntent does not belong to this invoice');
-        }
-
-        if (strcasecmp((string) ($paymentIntent->currency ?? ''), (string) $invoice->getCurrency()) !== 0) {
-            throw new FOSSBilling\Core\Exception\BaseException('PaymentIntent currency does not match invoice currency');
-        }
-    }
-
-    private function processPaymentIntentUnderLock(Transaction $tx, ?Invoice $invoice, object $charge): void
-    {
-        $tx->setTxnStatus($charge->status);
-        $tx->setTxnId($charge->id);
-        $tx->setAmount((string) $this->getAmountFromMinorUnits($charge->amount, $charge->currency));
-        $tx->setCurrency($charge->currency);
-        $tx->setType(Payment_Transaction::TXTYPE_PAYMENT);
-
-        // Stripe may deliver the webhook before redirecting the customer.
-        // Keep that transaction instead of recording the PaymentIntent twice.
-        $transactionRepository = $this->di['em']->getRepository(Transaction::class);
-        $existing = $transactionRepository->findActiveByTxnIdAndGatewayId($charge->id, (int) $tx->getGateway()?->getId(), (int) $tx->getId());
-        if ($existing instanceof Transaction) {
-            $this->di['em']->remove($tx);
-            $this->di['em']->flush();
-
-            return;
-        }
-
-        if ($charge->status === 'succeeded') {
-            $tx->setStatus(Transaction::STATUS_PROCESSING);
-            if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {
-                $this->di['em']->remove($tx);
-                $this->di['em']->flush();
-            }
-
-            return;
-        }
-
-        $paymentStatus = match ($charge->status) {
-            'succeeded' => Transaction::STATUS_PROCESSED,
-            'requires_action' => Transaction::STATUS_RECEIVED,
-            'requires_confirmation' => Transaction::STATUS_RECEIVED,
-            'requires_capture' => Transaction::STATUS_RECEIVED,
-            'processing' => Transaction::STATUS_RECEIVED,
-            'pending' => Transaction::STATUS_RECEIVED,
-            'requires_payment_method' => Transaction::STATUS_ERROR,
-            'canceled' => Transaction::STATUS_ERROR,
-            'failed' => Transaction::STATUS_ERROR,
-            default => Transaction::STATUS_ERROR,
-        };
-
-        $tx->setStatus($paymentStatus);
-        $tx->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
-    }
-
-    private function processSetupIntent($api_admin, Transaction $tx, ?Invoice $invoice, array $data, int $gateway_id): void
-    {
-        $setupIntent = $this->stripe->setupIntents->retrieve($data['get']['setup_intent'], []);
-
-        $tx->setTxnStatus($setupIntent->status);
-        $tx->setTxnId($setupIntent->id);
-
-        // $invoice and $setupIntent are resolved independently, from separate
-        // query parameters on the redirect URL (see resolveInvoice()) - unlike
-        // the webhook flow, which derives the invoice from the setup intent's
-        // own metadata and so can't have this mismatch. Without this check, a
-        // request naming a victim's invoice alongside the requester's own
-        // completed setup intent would subscribe/charge the requester but
-        // credit and mark paid whatever invoice_id was supplied.
-        if ($setupIntent->status === 'succeeded' && $invoice instanceof Invoice && $this->setupIntentBelongsToInvoice($setupIntent, $invoice, $gateway_id)) {
-            $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-            $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
-
-            try {
-                $subscription = $this->createStripeSubscription($customerId, $priceId, $setupIntent, $invoice, $tx);
-            } catch (Stripe\Exception\ApiErrorException $e) {
-                // Only handle the expected race where the setup_intent.succeeded
-                // webhook created the subscription concurrently with the same
-                // idempotency key. All other API errors (card declined, auth
-                // failures, network issues) must propagate so the caller sees them.
-                if ($e->getStripeCode() !== 'idempotency_key_in_use') {
-                    throw $e;
-                }
-
-                throw new FOSSBilling\Core\Exception\InformationException('Stripe subscription creation is still in progress. Retry processing this transaction after it completes.');
-            }
-
-            $tx->setSId($subscription->id);
-            $tx->setSPeriod($this->getSubscriptionPeriodForInvoice($invoice));
-            $tx->setCurrency($invoice->getCurrency());
-            $tx->setType(Payment_Transaction::TXTYPE_PAYMENT);
-            $tx->setStatus(Transaction::STATUS_PROCESSING);
-
-            // Create the FOSSBilling subscription record immediately so it
-            // shows up in the subscriptions list without depending on the
-            // customer.subscription.created webhook event.
-            $this->createOrUpdateSubscription($api_admin, $invoice, $subscription, $gateway_id);
-
-            // Process the initial subscription payment immediately so the user
-            // sees a paid invoice on redirect. Stripe charges the first invoice
-            // synchronously during subscription creation when using
-            // charge_automatically with a default_payment_method.
-            $firstCharge = $this->processInitialSubscriptionPayment($api_admin, $tx, $invoice, $subscription);
-            if ($firstCharge === null) {
-                $this->di['em']->remove($tx);
-                $this->di['em']->flush();
-
-                return;
-            }
-            $tx->setAmount((string) $firstCharge);
-            $tx->setStatus(Transaction::STATUS_PROCESSED);
-        } else {
-            $tx->setStatus(Transaction::STATUS_ERROR);
-        }
-
-        $tx->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
-    }
-
-    /**
-     * Verify a setup intent was actually created for this invoice on this
-     * gateway, per the metadata _generateSubscriptionForm() stamped onto it
-     * when creating it - see processSetupIntent()'s call site for why this
-     * check exists.
-     */
-    private function setupIntentBelongsToInvoice(Stripe\SetupIntent $setupIntent, Invoice $invoice, int $gatewayId): bool
-    {
-        $metadataInvoiceId = $setupIntent->metadata->invoice_id ?? null;
-        $metadataGatewayId = $setupIntent->metadata->gateway_id ?? null;
-
-        return $metadataInvoiceId !== null
-            && (int) $metadataInvoiceId === $invoice->getId()
-            && $metadataGatewayId !== null
-            && (int) $metadataGatewayId === $gatewayId;
-    }
-
-    /**
-     * Records the subscription's first charge, returning what Stripe actually
-     * collected. An unpaid first charge records nothing: the invoice counts
-     * processed transactions as payments, so a full-total placeholder here
-     * would show money that never moved.
-     */
-    private function processInitialSubscriptionPayment($api_admin, Transaction $tx, Invoice $invoice, Stripe\Subscription $subscription): ?float
-    {
-        $ownedCredit = $this->ownedSubscriptionCredit($tx);
-        if ($ownedCredit !== false) {
-            if ((int) $ownedCredit['client_id'] !== $invoice->getClientId()) {
-                throw new FOSSBilling\Core\Exception\InformationException('This Stripe receipt belongs to another client. Reconcile its wallet history before continuing.');
-            }
-            $this->di['em']->refresh($invoice);
-            if ($invoice->getStatus() !== Invoice::STATUS_PAID) {
-                $invoiceService = $this->di['mod_service']('Invoice');
-                if (!$invoiceService->isInvoiceTypeDeposit($invoice)) {
-                    if (!$invoice->isIssued()) {
-                        $invoiceService->issueInvoice($invoice, ['use_credits' => false]);
-                    }
-                    $invoiceService->payInvoiceWithCredits($invoice);
-                }
-            }
-
-            return (float) $ownedCredit['amount'];
-        }
-
-        $latestInvoiceId = $subscription->latest_invoice ?? null;
-        if (empty($latestInvoiceId)) {
-            return 0.0;
-        }
-
-        $latestInvoice = is_string($latestInvoiceId)
-            ? $this->stripe->invoices->retrieve($latestInvoiceId, [])
-            : $latestInvoiceId;
-
-        if (($latestInvoice->status ?? '') !== 'paid') {
-            return 0.0;
-        }
-
-        $firstCharge = $this->getAmountFromMinorUnits(
-            (int) ($latestInvoice->amount_paid ?? 0),
-            (string) ($latestInvoice->currency ?? '')
-        );
-        if ($firstCharge <= 0.0) {
-            return 0.0;
-        }
-        $client = $this->di['em']->getRepository(Client::class)->find($invoice->getClientId());
-        if (!$client instanceof Client) {
-            throw new FOSSBilling\Core\Exception\InformationException('Client not found');
-        }
-        $tx->setInvoice($invoice);
-        $tx->setAmount((string) $firstCharge);
-        $invoiceService = $this->di['mod_service']('Invoice');
-        if (!$invoice->isIssued()) {
-            $invoiceService->issueInvoice($invoice, ['use_credits' => false]);
-        }
-        if (!$invoiceService->recordGatewayPayment($tx, $client, (string) $latestInvoice->id, 'Stripe subscription initial payment ' . $latestInvoice->id, 'transaction', (string) $tx->getId())) {
-            return null;
-        }
-
-        return $firstCharge;
-    }
-
     public function authenticateJsonWebhook(array $data): void
     {
         $this->getVerifiedWebhookEvent($data);
     }
 
-    private function subscriptionCredit(Transaction $tx, string $reference): array|false
-    {
-        $credit = $this->di['em']->getConnection()->fetchAssociative(
-            'SELECT client_id, gateway_transaction_id AS rel_id, amount FROM client_balance WHERE gateway_receipt_key = ?',
-            [hash('sha256', $this->gatewayId() . ':' . $reference)]
-        );
-
-        return $credit ?: false;
-    }
-
-    private function ownsSubscriptionCredit(Transaction $tx): bool
-    {
-        return $this->ownedSubscriptionCredit($tx) !== false;
-    }
-
-    private function ownedSubscriptionCredit(Transaction $tx): array|false
-    {
-        $credit = $this->di['em']->getConnection()->fetchAssociative(
-            'SELECT client_id, gateway_transaction_id AS rel_id, amount FROM client_balance WHERE gateway_transaction_id = ? AND gateway_receipt_key IS NOT NULL AND amount > 0',
-            [$tx->getId()]
-        );
-
-        return $credit ?: false;
-    }
-
-    private function getVerifiedWebhookEvent(array $data, bool $authenticatedAtIntake = false): Stripe\Event
+    private function getVerifiedWebhookEvent(array $data, bool $authenticatedAtIntake = false): \Stripe\Event
     {
         $rawBody = $data['http_raw_post_data'] ?? '';
         $sigHeader = $data['server']['HTTP_STRIPE_SIGNATURE'] ?? '';
@@ -901,208 +933,21 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         // event from a forged one, so refuse to process the event at all
         // rather than trusting an unsigned payload.
         if (empty($webhookSecret)) {
-            throw new FOSSBilling\Core\Exception\BaseException('Stripe webhook signing secret is not configured');
+            throw new \FOSSBilling\Core\Exception\BaseException('Stripe webhook signing secret is not configured');
         }
         if (empty($sigHeader)) {
-            throw new FOSSBilling\Core\Exception\BaseException('Missing Stripe-Signature header');
+            throw new \FOSSBilling\Core\Exception\BaseException('Missing Stripe-Signature header');
         }
 
         try {
-            $event = Stripe\Webhook::constructEvent($rawBody, $sigHeader, $webhookSecret, $authenticatedAtIntake ? 0 : Stripe\Webhook::DEFAULT_TOLERANCE);
-        } catch (UnexpectedValueException) {
-            throw new FOSSBilling\Core\Exception\BaseException('Invalid Stripe webhook payload');
-        } catch (Stripe\Exception\SignatureVerificationException) {
-            throw new FOSSBilling\Core\Exception\BaseException('Invalid Stripe webhook signature');
+            $event = \Stripe\Webhook::constructEvent($rawBody, $sigHeader, $webhookSecret, $authenticatedAtIntake ? 0 : \Stripe\Webhook::DEFAULT_TOLERANCE);
+        } catch (\UnexpectedValueException) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Invalid Stripe webhook payload');
+        } catch (\Stripe\Exception\SignatureVerificationException) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Invalid Stripe webhook signature');
         }
 
         return $event;
-    }
-
-    private function processWebhookEvent($api_admin, Transaction $tx, array $data, int $gateway_id): void
-    {
-        // Only create() records this proof, after verifying freshness at intake.
-        // Recheck the signature on replay, but allow its original timestamp.
-        $stored = $tx->getIpn();
-        $authenticated = ($stored['authenticated_gateway_id'] ?? null) === $gateway_id
-            && ($stored['http_raw_post_data'] ?? null) === ($data['http_raw_post_data'] ?? null)
-            && ($stored['server']['HTTP_STRIPE_SIGNATURE'] ?? null) === ($data['server']['HTTP_STRIPE_SIGNATURE'] ?? null);
-        $event = $this->getVerifiedWebhookEvent($data, $authenticated);
-
-        $tx->setTxnId($event->id);
-        $tx->setTxnStatus($event->type);
-
-        // Delete transactions for events we don't handle to keep the
-        // transactions list clean. Stripe sends many webhook events per
-        // payment cycle (e.g. invoice.created, charge.succeeded) that are
-        // not relevant to FOSSBilling.
-        if (!in_array($event->type, self::HANDLED_EVENT_TYPES, true)) {
-            $this->di['em']->remove($tx);
-            $this->di['em']->flush();
-
-            return;
-        }
-
-        // Each handler returns true to keep the transaction (actual payment
-        // processed) or false to delete it (informational event, dedup, or
-        // subscription lifecycle change that doesn't represent a payment).
-        $keepTransaction = false;
-
-        try {
-            // Refund notifications self-route: dashboard refunds carry no
-            // gateway metadata, so ownership is resolved inside their handler.
-            $isRefundNotification = $event->type === 'charge.refunded' || $event->type === 'refund.created';
-            // A Stripe account can deliver the same event to multiple webhook
-            // endpoints. Only the FOSSBilling gateway which created the Stripe
-            // object may process it; otherwise two gateway records configured
-            // for one Stripe account can both credit the same payment.
-            if (!$isRefundNotification && !$this->eventBelongsToGateway($event, $gateway_id)) {
-                $this->di['em']->remove($tx);
-                $this->di['em']->flush();
-
-                return;
-            }
-
-            $keepTransaction = match ($event->type) {
-                'customer.subscription.created' => $this->handleSubscriptionCreated($api_admin, $tx, $event, $gateway_id),
-                'customer.subscription.updated' => $this->handleSubscriptionUpdated($api_admin, $tx, $event),
-                'customer.subscription.deleted' => $this->handleSubscriptionDeleted($api_admin, $tx, $event),
-                'invoice.payment_succeeded' => $this->handleInvoicePaymentSucceeded($api_admin, $tx, $event, $gateway_id),
-                'invoice.paid' => $this->handleInvoicePaymentSucceeded($api_admin, $tx, $event, $gateway_id),
-                'invoice_payment.paid' => $this->handleInvoicePaymentSucceeded($api_admin, $tx, $event, $gateway_id),
-                'payment_intent.succeeded' => $this->handlePaymentIntentSucceededWebhook($api_admin, $tx, $event, $gateway_id),
-                'payment_intent.payment_failed' => $this->handlePaymentIntentFailedWebhook($api_admin, $tx, $event),
-                'setup_intent.succeeded' => $this->handleSetupIntentSucceededWebhook($api_admin, $tx, $event, $gateway_id),
-                'setup_intent.setup_failed' => $this->handleSetupIntentFailedWebhook($api_admin, $tx, $event),
-                'charge.refunded' => $this->handleRefundWebhook($tx, $event),
-                'refund.created' => $this->handleRefundCreatedWebhook($tx, $event, $gateway_id),
-            };
-        } catch (Stripe\Exception\ApiErrorException $e) {
-            // These handlers only read from Stripe. Keep their transaction
-            // queued after a temporary provider failure, including failures
-            // while looking up the invoice or deciding which gateway owns it.
-            if (in_array($event->type, ['customer.subscription.updated', 'invoice.payment_succeeded', 'invoice.paid', 'invoice_payment.paid'], true)
-                && ($e instanceof Stripe\Exception\ApiConnectionException
-                    || $e instanceof Stripe\Exception\RateLimitException
-                    || $e->getHttpStatus() === 429
-                    || ($e->getHttpStatus() ?? 0) >= 500)) {
-                throw new RetryableCallbackException('Stripe is temporarily unavailable. Please retry the callback.');
-            }
-            $this->logError($e, $tx);
-
-            throw new FOSSBilling\Core\Exception\BaseException('There was an error when processing the Stripe webhook');
-        }
-
-        if ($keepTransaction) {
-            if ($tx->getStatus() !== Transaction::STATUS_ERROR) {
-                $tx->setStatus(Transaction::STATUS_PROCESSED);
-            }
-        } else {
-            $this->di['em']->remove($tx);
-            $this->di['em']->flush();
-
-            return;
-        }
-
-        $tx->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
-    }
-
-    private function eventBelongsToGateway(object $event, int $gatewayId): bool
-    {
-        $stripeObject = $event->data->object ?? null;
-        if (!is_object($stripeObject)) {
-            return false;
-        }
-
-        $eventGatewayId = $this->getGatewayIdFromStripeObject($stripeObject);
-
-        // Older Stripe objects predate gateway_id metadata. Resolve them via
-        // their local invoice/subscription association so upgrades do not
-        // break in-flight payments or existing recurring subscriptions.
-        $eventGatewayId ??= $this->getInvoiceGatewayId($stripeObject->metadata->invoice_id ?? null);
-
-        if ($eventGatewayId === null && str_starts_with((string) ($event->type ?? ''), 'customer.subscription.')) {
-            $eventGatewayId = $this->getLocalSubscriptionGatewayId($stripeObject->id ?? null);
-        }
-
-        if ($eventGatewayId === null && str_starts_with((string) ($event->type ?? ''), 'invoice')) {
-            $stripeInvoice = $this->resolveStripeInvoice($stripeObject);
-            $subscriptionId = $this->extractSubscriptionId($stripeInvoice);
-            if ($subscriptionId !== null) {
-                $eventGatewayId = $this->getLocalSubscriptionGatewayId($subscriptionId);
-                if ($eventGatewayId === null) {
-                    $stripeSubscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
-                    $eventGatewayId = $this->getGatewayIdFromStripeObject($stripeSubscription)
-                        ?? $this->getInvoiceGatewayId($stripeSubscription->metadata->invoice_id ?? null);
-                }
-            }
-        }
-
-        return $eventGatewayId === $gatewayId;
-    }
-
-    private function getGatewayIdFromStripeObject(object $stripeObject): ?int
-    {
-        $gatewayId = $stripeObject->metadata->gateway_id
-            ?? $stripeObject->parent->subscription_details->metadata->gateway_id
-            ?? $stripeObject->subscription_details->metadata->gateway_id
-            ?? $stripeObject->lines->data[0]->metadata->gateway_id
-            ?? null;
-
-        return is_numeric($gatewayId) && (int) $gatewayId > 0 ? (int) $gatewayId : null;
-    }
-
-    private function getInvoiceGatewayId(mixed $invoiceId): ?int
-    {
-        if (!is_numeric($invoiceId) || (int) $invoiceId <= 0) {
-            return null;
-        }
-
-        $gatewayId = $this->di['em']->getConnection()->fetchOne(
-            'SELECT gateway_id FROM invoice WHERE id = :id',
-            ['id' => (int) $invoiceId]
-        );
-
-        return is_numeric($gatewayId) && (int) $gatewayId > 0 ? (int) $gatewayId : null;
-    }
-
-    private function getLocalSubscriptionGatewayId(mixed $subscriptionId): ?int
-    {
-        if (!is_string($subscriptionId) || $subscriptionId === '') {
-            return null;
-        }
-
-        $gatewayId = $this->di['em']->getConnection()->fetchOne(
-            'SELECT pay_gateway_id FROM subscription WHERE sid = :sid',
-            ['sid' => $subscriptionId]
-        );
-
-        return is_numeric($gatewayId) && (int) $gatewayId > 0 ? (int) $gatewayId : null;
-    }
-
-    private function handleSubscriptionCreated($api_admin, Transaction $tx, object $event, int $gateway_id): bool
-    {
-        $stripeSubscription = $event->data->object;
-        $invoiceId = $stripeSubscription->metadata->invoice_id ?? null;
-        $clientId = $stripeSubscription->metadata->client_id ?? null;
-
-        if (!$invoiceId || !$clientId) {
-            return false;
-        }
-
-        $invoice = $this->di['em']->getRepository(Invoice::class)->find((int) $invoiceId);
-        if (!$invoice instanceof Invoice) {
-            return false;
-        }
-        $tx->setInvoice($invoice);
-
-        // Subscription record is now created inline by processSetupIntent and
-        // handleSetupIntentSucceededWebhook. This handler only serves as a
-        // fallback if those flows didn't run (e.g. subscription created outside
-        // FOSSBilling). Use the shared helper to avoid duplication.
-        $this->createOrUpdateSubscription($api_admin, $invoice, $stripeSubscription, $gateway_id);
-
-        return false;
     }
 
     public function getSubscriptionStatus(string $subscriptionId): string
@@ -1112,267 +957,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         return in_array($subscription->status, ['canceled', 'incomplete_expired'], true)
             ? 'canceled'
             : (($subscription->cancel_at_period_end ?? false)
-                ? Box\Mod\Invoice\ServiceSubscription::STATUS_PENDING_CANCELLATION : 'active');
-    }
-
-    private function handleSubscriptionUpdated($api_admin, Transaction $tx, object $event): bool
-    {
-        $sid = $event->data->object->id;
-        $gatewayId = (int) $this->config['gateway_id'];
-
-        return $this->withStripeObjectLock($sid, $gatewayId, function () use ($sid, $gatewayId): bool {
-            $subscriptions = $this->di['mod_service']('Invoice', 'Subscription');
-            $id = $subscriptions->findIdBySid($sid, $gatewayId);
-            if ($id === null) {
-                return false;
-            }
-
-            $status = $this->getSubscriptionStatus($sid);
-            $subscriptions->updateStatusForGatewayLink($id, $sid, $gatewayId, $status);
-
-            return false;
-        });
-    }
-
-    private function handleSubscriptionDeleted($api_admin, Transaction $tx, object $event): bool
-    {
-        $sid = $event->data->object->id;
-
-        $gatewayId = (int) $this->config['gateway_id'];
-
-        return $this->withStripeObjectLock($sid, $gatewayId, function () use ($sid, $gatewayId): bool {
-            $subscriptionService = $this->di['mod_service']('Invoice', 'Subscription');
-            $subscriptionId = $subscriptionService->findIdBySid($sid, $gatewayId);
-            if ($subscriptionId !== null) {
-                $subscriptionService->finalizeCancellationFromGateway($subscriptionId, $sid, $gatewayId);
-            }
-
-            return false;
-        });
-    }
-
-    private function handleInvoicePaymentSucceeded($api_admin, Transaction $tx, object $event, int $gateway_id): bool
-    {
-        $stripeInvoice = $this->resolveStripeInvoice($event->data->object);
-
-        $subscriptionId = $this->extractSubscriptionId($stripeInvoice);
-
-        if ($stripeInvoice === null || $subscriptionId === null) {
-            return false;
-        }
-
-        // Those events can arrive concurrently, so the dedup below has to be held under a lock.
-        return $this->withStripeObjectLock(
-            $stripeInvoice->id,
-            $gateway_id,
-            fn (): bool => $this->handleInvoicePaymentSucceededUnderLock($api_admin, $tx, $stripeInvoice, $subscriptionId)
-        );
-    }
-
-    private function handleInvoicePaymentSucceededUnderLock($api_admin, Transaction $tx, object $stripeInvoice, string $subscriptionId): bool
-    {
-        // Dedup: Stripe sends both invoice.payment_succeeded and invoice.paid for
-        // the same payment. Use the Stripe invoice ID as the shared natural key so
-        // whichever event arrives second sees the first is already processing/done.
-        $credit = $this->subscriptionCredit($tx, $stripeInvoice->id);
-        $ownsCredit = $credit !== false && (string) $credit['rel_id'] === (string) $tx->getId();
-        $receiptInvoice = $credit === false ? null : ($ownsCredit ? $tx : $this->di['em']->getRepository(Transaction::class)->find((int) $credit['rel_id']))?->getInvoice();
-        $tx->setTxnId($stripeInvoice->id);
-        $existing = $this->di['em']->getRepository(Transaction::class)
-            ->findProcessingOrProcessedByTxnId($stripeInvoice->id, $this->gatewayId(), (int) $tx->getId());
-        if ($existing instanceof Transaction && !$ownsCredit) {
-            return false;
-        }
-
-        $stripeSubscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
-        $invoiceId = $stripeSubscription->metadata->invoice_id ?? null;
-        $clientId = $stripeSubscription->metadata->client_id ?? null;
-
-        if (!$clientId) {
-            return false;
-        }
-
-        $amount = $this->getAmountFromMinorUnits((int) ($stripeInvoice->amount_paid ?? 0), (string) ($stripeInvoice->currency ?? ''));
-        if ($credit !== false && ((int) $credit['client_id'] !== (int) $clientId || round((float) $credit['amount'], 2) !== round($amount, 2)
-            || ($receiptInvoice instanceof Invoice && $receiptInvoice->getClientId() !== (int) $clientId))) {
-            throw new FOSSBilling\Core\Exception\InformationException('This Stripe receipt has different wallet history. Reconcile it before continuing.');
-        }
-        if ($receiptInvoice instanceof Invoice) {
-            $tx->setInvoice($receiptInvoice);
-        }
-        $storedTarget = $tx->getInvoice();
-        $sourceInvoice = $invoiceId ? $this->di['em']->getRepository(Invoice::class)->find((int) $invoiceId) : null;
-        $billingReason = (string) ($stripeInvoice->billing_reason ?? '');
-        $sourceStatus = $sourceInvoice?->getStatus();
-        $isInitialPayment = $billingReason === 'subscription_create' || $sourceStatus === Invoice::STATUS_UNPAID;
-        $ambiguousPaidInvoice = $billingReason === '' && $sourceStatus === Invoice::STATUS_PAID;
-
-        $amount = $this->getAmountFromMinorUnits((int) ($stripeInvoice->amount_paid ?? 0), (string) ($stripeInvoice->currency ?? ''));
-        if ($amount <= 0.0) {
-            return false;
-        }
-        $invoiceService = $this->di['mod_service']('Invoice');
-        $client = $this->di['em']->getRepository(Client::class)->find((int) $clientId);
-        if (!$client instanceof Client) {
-            throw new FOSSBilling\Core\Exception\InformationException('Client not found');
-        }
-        $description = $isInitialPayment ? 'Stripe subscription initial payment ' : 'Stripe subscription recurring payment ';
-        if ($invoiceService->gatewayReceiptExists((int) $tx->getGateway()?->getId(), (string) $stripeInvoice->id, $client, $amount, $description . $stripeInvoice->id, 'transaction')) {
-            $tx->setAmount((string) $amount);
-            $tx->setCurrency((string) $stripeInvoice->currency);
-
-            return $invoiceService->recordGatewayPayment($tx, $client, (string) $stripeInvoice->id, $description . $stripeInvoice->id, 'transaction', (string) $tx->getId());
-        }
-
-        if ($ambiguousPaidInvoice) {
-            throw new FOSSBilling\Core\Exception\InformationException('Stripe subscription payment needs staff review because its billing reason is missing.');
-        }
-        $differentTarget = $storedTarget instanceof Invoice && (int) $storedTarget->getId() !== (int) $invoiceId;
-        if ($differentTarget && ($tx->getOriginalInvoiceId() !== (int) $invoiceId || $isInitialPayment)) {
-            throw new FOSSBilling\Core\Exception\InformationException('Stripe subscription payment needs staff review because its stored invoice could not be verified.');
-        }
-        if ($isInitialPayment) {
-            $target = $sourceInvoice;
-        } elseif ($differentTarget) {
-            $target = $storedTarget;
-        } else {
-            $manager = $this->di['em'];
-            $target = $invoiceService->generateRenewalInvoiceForSubscriptionPayment($stripeSubscription->id, (int) $clientId, (int) $tx->getGateway()?->getId(), (int) $invoiceId, (int) $tx->getId());
-            if ($manager !== $this->di['em']) {
-                // Invoice generation recovered a closed manager. Reload the
-                // entities detached by the failed transaction before recording
-                // the successful provider payment.
-                $tx = $this->di['em']->getRepository(Transaction::class)->find((int) $tx->getId());
-                $client = $this->di['em']->getRepository(Client::class)->find((int) $clientId);
-                if (!$tx instanceof Transaction || !$client instanceof Client) {
-                    throw new FOSSBilling\Core\Exception\InformationException('Unable to reload the subscription payment.');
-                }
-                $tx->setTxnId((string) $stripeInvoice->id);
-            }
-        }
-        if ($target instanceof Invoice && (int) $target->getClientId() !== (int) $clientId) {
-            throw new FOSSBilling\Core\Exception\InformationException('Unable to select the subscription renewal invoice.');
-        }
-        if (!$target instanceof Invoice && $isInitialPayment) {
-            throw new FOSSBilling\Core\Exception\InformationException('Unable to select the subscription invoice.');
-        }
-        // A successful renewal charge still belongs to the customer when no
-        // renewal invoice can be created. Preserve it as unallocated credit.
-        if (!$isInitialPayment && $invoiceId) {
-            $tx->setOriginalInvoiceId((int) $invoiceId);
-        }
-        $tx->setInvoice($target);
-        $tx->setType(Payment_Transaction::TXTYPE_PAYMENT);
-        $tx->setAmount((string) $amount);
-        $tx->setCurrency(strtoupper((string) ($stripeInvoice->currency ?? '')));
-        $this->di['em']->flush();
-        if ($target instanceof Invoice && !$target->isIssued()) {
-            $invoiceService->issueInvoice($target, ['use_credits' => false]);
-        }
-        if (!$invoiceService->recordGatewayPayment($tx, $client, (string) $stripeInvoice->id, $description . $stripeInvoice->id, 'transaction', (string) $tx->getId())) {
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Handle payment_intent.succeeded webhook for one-time payments.
-     *
-     * Provides reliability when the customer doesn't return via the redirect
-     * flow (e.g. browser closed). Includes dedup so it's safe to receive this
-     * event even if the redirect already processed the payment.
-     */
-    private function handlePaymentIntentSucceededWebhook($api_admin, Transaction $tx, object $event, int $gateway_id): bool
-    {
-        $paymentIntent = $event->data->object;
-
-        $db = $this->di['em']->getConnection();
-        if ($db->isTransactionActive()) {
-            throw new LogicException('Payment success processing must begin outside a database transaction.');
-        }
-        $invoiceId = (int) ($paymentIntent->metadata->invoice_id ?? 0);
-        $lock = $invoiceId > 0 ? 'fb:card-charge:' . $invoiceId : null;
-        if ($lock !== null && !NamedLock::acquire($db, $lock, 0)) {
-            throw new FOSSBilling\Core\Exception\BaseException('The payment worker is still active. Retry this webhook later.');
-        }
-
-        try {
-            return $this->withStripeObjectLock(
-                $paymentIntent->id,
-                $gateway_id,
-                fn (): bool => $this->handlePaymentIntentSucceededWebhookUnderLock($tx, $paymentIntent, $gateway_id)
-            );
-        } finally {
-            if ($lock !== null) {
-                NamedLock::release($db, $lock);
-            }
-        }
-    }
-
-    private function handlePaymentIntentSucceededWebhookUnderLock(Transaction $tx, object $paymentIntent, int $gateway_id): bool
-    {
-        // Set transaction metadata from the PaymentIntent
-        $tx->setTxnId($paymentIntent->id);
-        $tx->setTxnStatus($paymentIntent->status);
-        $tx->setAmount((string) $this->getAmountFromMinorUnits($paymentIntent->amount, $paymentIntent->currency));
-        $tx->setCurrency($paymentIntent->currency);
-        $tx->setType(Payment_Transaction::TXTYPE_PAYMENT);
-
-        // Dedup: skip if already processed or currently being processed via
-        // the redirect flow. The redirect transaction stores txn_id = PaymentIntent ID.
-        // We check both PROCESSING and PROCESSED to catch the race where the
-        // redirect flow is mid-processing when the webhook arrives.
-        $existing = $this->di['em']->getRepository(Transaction::class)
-            ->findProcessingOrProcessedByTxnId($paymentIntent->id, $gateway_id, (int) $tx->getId());
-        if ($existing instanceof Transaction) {
-            $tx->setInvoice($existing->getInvoice());
-
-            return false;
-        }
-
-        // Link transaction to the invoice from PaymentIntent metadata.
-        // PaymentIntents created internally by Stripe Subscriptions don't
-        // carry FOSSBilling metadata — those are handled via invoice events.
-        $invoiceId = $paymentIntent->metadata->invoice_id ?? null;
-        $clientId = $paymentIntent->metadata->client_id ?? null;
-
-        if (!$invoiceId && !$clientId) {
-            // This is a subscription-internal PaymentIntent, not a one-time
-            // payment from FOSSBilling. Skip it — the invoice_payment.paid
-            // or invoice.payment_succeeded webhook handles subscription payments.
-            return false;
-        }
-
-        if ($invoiceId) {
-            $tx->setInvoice($this->di['em']->getRepository(Invoice::class)->find((int) $invoiceId));
-        }
-
-        // Persist the PaymentIntent ID while the lock is held so a redirect
-        // waiting on the same key observes this transaction after release.
-        $this->di['em']->flush();
-
-        if ($paymentIntent->status !== 'succeeded') {
-            return false;
-        }
-
-        $invoice = $tx->getInvoice();
-
-        $clearing = $this->di['em']->getRepository(Transaction::class)->findClearingByTxnId(
-            (string) $paymentIntent->id,
-            $gateway_id,
-            (int) $tx->getId()
-        );
-        if ($clearing instanceof Transaction) {
-            if (!$invoice instanceof Invoice) {
-                throw new FOSSBilling\Core\Exception\InformationException('Invoice not found for cleared payment.');
-            }
-            $this->di['mod_service']('Invoice')->settleClearingPayment($invoice, $clearing, $tx);
-        } else {
-            $this->applyOneTimePayment($tx, $invoice, $paymentIntent);
-        }
-
-        return true;
+                ? \Box\Mod\Invoice\ServiceSubscription::STATUS_PENDING_CANCELLATION : 'active');
     }
 
     private function withStripeObjectLock(string $objectId, int $gatewayId, callable $callback): mixed
@@ -1397,482 +982,12 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         }
     }
 
-    private function handlePaymentIntentFailedWebhook($api_admin, Transaction $tx, object $event): bool
-    {
-        $paymentIntent = $event->data->object;
-        $db = $this->di['em']->getConnection();
-        if ($db->isTransactionActive()) {
-            throw new LogicException('Payment failure processing must begin outside a database transaction.');
-        }
-        $invoiceId = (int) ($paymentIntent->metadata->invoice_id ?? 0);
-        // Match the saved-charge/recovery lock order: invoice, then Stripe object.
-        $lock = $invoiceId > 0 ? 'fb:card-charge:' . $invoiceId : null;
-        if ($lock !== null && !NamedLock::acquire($db, $lock, 0)) {
-            throw new FOSSBilling\Core\Exception\BaseException('The payment worker is still active. Retry this webhook later.');
-        }
-
-        try {
-            return $this->withStripeObjectLock((string) $paymentIntent->id, (int) $tx->getGateway()?->getId(),
-                fn (): bool => $this->handlePaymentIntentFailedUnderLock($tx, $paymentIntent));
-        } finally {
-            if ($lock !== null) {
-                NamedLock::release($db, $lock);
-            }
-        }
-    }
-
-    private function handlePaymentIntentFailedUnderLock(Transaction $tx, object $paymentIntent): bool
-    {
-        if (!in_array($paymentIntent->status, ['requires_payment_method', 'canceled'], true)) {
-            return false;
-        }
-        $em = $this->di['em'];
-        $db = $em->getConnection();
-        $gatewayId = (int) $tx->getGateway()?->getId();
-        if ($em->getRepository(Transaction::class)->findProcessingOrProcessedByTxnId((string) $paymentIntent->id, $gatewayId, (int) $tx->getId()) instanceof Transaction) {
-            return false;
-        }
-        $invoiceId = (int) ($paymentIntent->metadata->invoice_id ?? 0);
-        $attempt = $invoiceId > 0 ? $db->fetchAssociative("SELECT id, owner_token FROM invoice_gateway_charge_attempt WHERE invoice_id = ? AND gateway_id = ? AND payment_id = ? AND state = 'pending'", [$invoiceId, $gatewayId, (string) $paymentIntent->id]) : false;
-        // MySQL/PostgreSQL session locks are reentrant. Never revoke the charge
-        // scope of a worker using this same connection and call stack.
-        foreach (FOSSBilling\Core\Payment\ProcessingFence::claims() as $claim) {
-            if ($attempt && $claim['table'] === 'invoice_gateway_charge_attempt' && $claim['id'] === $attempt['id']) {
-                throw new FOSSBilling\Core\Exception\BaseException('The payment worker is still active. Retry this webhook later.');
-            }
-        }
-        if ($attempt) {
-            // Failure events may arrive after this PaymentIntent was retried.
-            // Only the provider's current terminal answer may release the barrier.
-            $current = $this->stripe->paymentIntents->retrieve((string) $paymentIntent->id, []);
-            if ($current->id !== $paymentIntent->id || !in_array($current->status, ['requires_payment_method', 'canceled'], true)) {
-                return false;
-            }
-        }
-        $tx->setTxnId($paymentIntent->id);
-        $tx->setTxnStatus($paymentIntent->status);
-        $tx->setStatus(Transaction::STATUS_ERROR);
-        $tx->setError($this->failureReason($paymentIntent));
-        if ($invoiceId > 0) {
-            $tx->setInvoice($em->getRepository(Invoice::class)->find($invoiceId));
-        }
-
-        try {
-            $wasClearing = $db->transactional(function () use ($db, $paymentIntent, $tx, $attempt): bool {
-                $cleared = $this->settleClearing($paymentIntent, $tx);
-                if ($attempt) {
-                    $owner = $attempt['owner_token'] === null ? 'owner_token IS NULL' : 'owner_token = ?';
-                    $parameters = [date('Y-m-d H:i:s'), $attempt['id']];
-                    if ($attempt['owner_token'] !== null) {
-                        $parameters[] = $attempt['owner_token'];
-                    }
-                    if ($db->executeStatement("UPDATE invoice_gateway_charge_attempt SET state = 'failed', resolved_at = ? WHERE id = ? AND state = 'pending' AND {$owner}", $parameters) !== 1) {
-                        throw new FOSSBilling\Core\Payment\OwnershipLost('The charge attempt changed while processing its failure.');
-                    }
-                }
-
-                return $cleared;
-            });
-        } catch (Throwable $e) {
-            $em->close();
-
-            throw $e;
-        }
-        // Notify only after the clearing marker and journal commit together.
-        if ($wasClearing && $invoiceId > 0 && ($paymentIntent->metadata->auto_pay ?? '') === '1') {
-            $invoice = $tx->getInvoice();
-            $method = $paymentIntent->last_payment_error->payment_method ?? null;
-            if ($invoice instanceof Invoice) {
-                $this->di['mod_service']('Invoice', 'SavedCards')->emailDebitFailure($invoice, is_object($method) ? $this->cardLabel($method) : '', (string) $tx->getError());
-            }
-        }
-
-        return true;
-    }
-
-    /** As the gateway log, a failed attempt keeps Stripe's answer. */
-    private function failureReason(object $paymentIntent): string
-    {
-        return 'Stripe payment failed: ' . ($paymentIntent->last_payment_error->message ?? $paymentIntent->status ?? 'unknown');
-    }
-
-    /** Stripe answered for a payment still clearing: ends the wait, true when there was one. */
-    private function settleClearing(object $paymentIntent, Transaction $tx): bool
-    {
-        $clearing = $this->di['em']->getRepository(Transaction::class)->findClearingByTxnId(
-            (string) $paymentIntent->id,
-            (int) $tx->getGateway()?->getId(),
-            (int) $tx->getId()
-        );
-        if (!$clearing instanceof Transaction) {
-            return false;
-        }
-        $clearing->setTxnStatus((string) $paymentIntent->status);
-        $clearing->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
-
-        return true;
-    }
-
     /**
      * Handle setup_intent.succeeded webhook for subscription creation.
      *
      * Provides reliability when the customer doesn't return via the redirect
      * flow. Uses the subscription creation idempotency key to prevent
      * duplicates if the redirect also fires.
-     */
-    private function handleSetupIntentSucceededWebhook($api_admin, Transaction $tx, object $event, int $gateway_id): bool
-    {
-        $setupIntent = $event->data->object;
-
-        $tx->setTxnId($setupIntent->id);
-        $tx->setTxnStatus($setupIntent->status);
-
-        if ($setupIntent->status !== 'succeeded') {
-            $tx->setStatus(Transaction::STATUS_ERROR);
-            $tx->setUpdatedAt(new DateTimeImmutable());
-            $this->di['em']->flush();
-
-            return false;
-        }
-
-        // Dedup: skip if already processed or being processed via the redirect flow.
-        $existing = $this->di['em']->getRepository(Transaction::class)
-            ->findProcessingOrProcessedByTxnId($setupIntent->id, $gateway_id, (int) $tx->getId());
-        if ($existing instanceof Transaction && !$this->ownsSubscriptionCredit($tx)) {
-            $tx->setInvoice($existing->getInvoice());
-
-            return false;
-        }
-
-        $invoiceId = $setupIntent->metadata->invoice_id ?? null;
-        if (!$invoiceId) {
-            return false;
-        }
-
-        $invoice = $this->di['em']->getRepository(Invoice::class)->find((int) $invoiceId);
-        if (!$invoice instanceof Invoice) {
-            return false;
-        }
-        $tx->setInvoice($invoice);
-        $this->di['em']->flush();
-
-        $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-        $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
-
-        // createStripeSubscription uses an idempotency key based on the
-        // invoice ID, so this is safe even if the redirect flow races.
-        // If both fire simultaneously, Stripe returns the same subscription
-        // to the first and a "concurrent request" error to the second.
-        try {
-            $subscription = $this->createStripeSubscription($customerId, $priceId, $setupIntent, $invoice, $tx);
-        } catch (Stripe\Exception\ApiErrorException $e) {
-            // Only treat idempotency conflicts as the expected race with the
-            // redirect flow; rethrow all other API errors (card declined, auth
-            // failures, etc.) so they surface to the caller.
-            if ($e->getStripeCode() !== 'idempotency_key_in_use') {
-                throw $e;
-            }
-
-            $this->debugLog('Stripe setup_intent webhook: subscription creation deferred to redirect flow: ' . $e->getMessage());
-
-            return false;
-        }
-
-        $tx->setSId($subscription->id);
-        $tx->setSPeriod($this->getSubscriptionPeriodForInvoice($invoice));
-        $tx->setCurrency($invoice->getCurrency());
-        $tx->setType(Payment_Transaction::TXTYPE_PAYMENT);
-        $tx->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
-
-        // Create the FOSSBilling subscription record immediately.
-        $this->createOrUpdateSubscription($api_admin, $invoice, $subscription, $gateway_id);
-
-        // Process the initial payment immediately so the invoice is paid
-        // even if the redirect flow hasn't completed yet.
-        $firstCharge = $this->processInitialSubscriptionPayment($api_admin, $tx, $invoice, $subscription);
-        if ($firstCharge === null) {
-            return false;
-        }
-        $tx->setAmount((string) $firstCharge);
-
-        return true;
-    }
-
-    private function handleSetupIntentFailedWebhook($api_admin, Transaction $tx, object $event): bool
-    {
-        $setupIntent = $event->data->object;
-        $tx->setTxnId($setupIntent->id);
-        $tx->setTxnStatus($setupIntent->status);
-        $tx->setStatus(Transaction::STATUS_ERROR);
-        $tx->setError('Setup Intent failed via webhook');
-
-        return true;
-    }
-
-    /**
-     * Acknowledge Stripe refund notifications without moving money: outbound
-     * refunds already recorded their credit note synchronously, and inbound
-     * ones are recorded by the admin via the Refund action. Returning false
-     * deletes the placeholder transaction to keep the list clean.
-     */
-    private function handleRefundWebhook(Transaction $tx, object $event): bool
-    {
-        $refund = $event->data->object;
-        $refundId = is_string($refund->id ?? null) ? $refund->id : $event->id;
-        $tx->setTxnId($refundId);
-        $tx->setTxnStatus($event->type);
-        $this->debugLog('Stripe refund webhook acknowledged: ' . $refundId);
-
-        return false;
-    }
-
-    /**
-     * Record a refund made in the Stripe dashboard as a credit note.
-     * Refunds stamped with our gateway metadata originated here and already
-     * have theirs, so only metadata-less refunds are recorded. Partial
-     * dashboard refunds are left for the admin: mapping an amount back onto
-     * invoice lines is a judgment call, not something to guess.
-     */
-    private function handleRefundCreatedWebhook(Transaction $tx, object $event, int $gateway_id): bool
-    {
-        $refund = $event->data->object;
-        $refundId = is_string($refund->id ?? null) ? $refund->id : $event->id;
-
-        if (is_numeric($refund->metadata->gateway_id ?? null)) {
-            return false;
-        }
-
-        return $this->withStripeObjectLock(
-            $refundId,
-            $gateway_id,
-            fn (): bool => $this->recordDashboardRefund($tx, $event, $refund, $refundId, $gateway_id)
-        );
-    }
-
-    private function recordDashboardRefund(Transaction $tx, object $event, object $refund, string $refundId, int $gateway_id): bool
-    {
-        $tx->setTxnId($refundId);
-        $tx->setTxnStatus($event->type);
-
-        $invoice = $this->findInvoiceForDashboardRefund($refund, $gateway_id);
-        if (!$invoice instanceof Invoice) {
-            $this->debugLog('Stripe dashboard refund ' . $refundId . ' matches no local invoice; ignoring');
-
-            return false;
-        }
-        if ((int) $invoice->getGateway()?->getId() !== $gateway_id) {
-            return false;
-        }
-
-        $fresh = $this->di['em']->getRepository(Invoice::class)->find($invoice->getId());
-        if ($fresh instanceof Invoice) {
-            $invoice = $fresh;
-        }
-        if ($invoice->getStatus() !== Invoice::STATUS_PAID) {
-            return false;
-        }
-
-        $invoiceService = $this->di['mod_service']('Invoice');
-        $remaining = round($invoiceService->getTotalWithTax($invoice) - (float) ($invoice->getRefund() ?? 0), 2);
-        if ($remaining <= 0.005) {
-            return false;
-        }
-
-        $refundedAmount = $this->getAmountFromMinorUnits((int) ($refund->amount ?? 0), (string) ($refund->currency ?? $invoice->getCurrency()));
-        if (abs($refundedAmount - $remaining) > 0.005) {
-            $this->di['logger']->info('Partial Stripe dashboard refund {refund} for invoice #{id} needs manual recording', ['refund' => $refundId, 'id' => $invoice->getId()]);
-
-            return false;
-        }
-
-        try {
-            $invoiceService->refundInvoice($invoice, 'Recorded from Stripe dashboard refund ' . $refundId, null, [
-                'gateway_refund' => false,
-                'gateway_returned' => true,
-            ]);
-        } catch (Throwable $e) {
-            // A concurrent admin refund may have settled the invoice first:
-            // the credit note exists, so there is nothing left to record.
-            $settled = $this->di['em']->getRepository(Invoice::class)->find($invoice->getId());
-            if ($settled instanceof Invoice && $settled->getStatus() !== Invoice::STATUS_PAID) {
-                $this->debugLog('Stripe dashboard refund ' . $refundId . ' already recorded by a concurrent refund; ignoring');
-
-                return false;
-            }
-            $tx->setStatus(Transaction::STATUS_ERROR);
-            $tx->setError($e->getMessage());
-            $this->debugLog('Could not record Stripe dashboard refund ' . $refundId . ': ' . $e->getMessage());
-
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
-     * Find the local invoice a dashboard refund belongs to: first by the
-     * refund's charge or payment intent matching a processed transaction,
-     * then via the charge's Stripe invoice or the invoice-payment list for
-     * subscription payments, whose local transactions are stored under the
-     * Stripe invoice ID.
-     */
-    private function findInvoiceForDashboardRefund(object $refund, int $gateway_id): ?Invoice
-    {
-        $transactionRepository = $this->di['em']->getRepository(Transaction::class);
-
-        $paymentIntentId = null;
-        $chargeId = null;
-        foreach (['payment_intent', 'charge'] as $field) {
-            $candidate = $refund->{$field} ?? null;
-            if (!is_string($candidate) || $candidate === '') {
-                continue;
-            }
-            if ($field === 'payment_intent') {
-                $paymentIntentId = $candidate;
-            } else {
-                $chargeId = $candidate;
-            }
-            $paymentTx = $transactionRepository->findOneByTxnIdAndGatewayId($candidate, $gateway_id);
-            if ($paymentTx instanceof Transaction && $paymentTx->getInvoice() instanceof Invoice) {
-                return $paymentTx->getInvoice();
-            }
-        }
-
-        $charge = null;
-        if ($chargeId !== null) {
-            try {
-                $charge = $this->stripe->charges->retrieve($chargeId, []);
-            } catch (Stripe\Exception\ApiErrorException) {
-                $charge = null;
-            }
-        }
-
-        if ($charge !== null) {
-            if ($paymentIntentId === null) {
-                $paymentIntent = $charge->payment_intent ?? null;
-                if (is_object($paymentIntent)) {
-                    $paymentIntent = $paymentIntent->id ?? null;
-                }
-                if (is_string($paymentIntent) && $paymentIntent !== '') {
-                    $paymentIntentId = $paymentIntent;
-                }
-            }
-
-            // Legacy accounts still return the invoice on the charge; newer API
-            // versions removed it, so fall through to the invoice-payment lookup.
-            $stripeInvoiceId = is_string($charge->invoice ?? null) && $charge->invoice !== '' ? $charge->invoice : null;
-            if ($stripeInvoiceId !== null) {
-                $paymentTx = $transactionRepository->findOneByTxnIdAndGatewayId($stripeInvoiceId, $gateway_id);
-                if ($paymentTx instanceof Transaction && $paymentTx->getInvoice() instanceof Invoice) {
-                    return $paymentTx->getInvoice();
-                }
-            }
-        }
-
-        if ($paymentIntentId === null) {
-            return null;
-        }
-
-        try {
-            $invoicePayments = $this->stripe->invoicePayments->all([
-                'payment' => ['type' => 'payment_intent', 'payment_intent' => $paymentIntentId],
-                'limit' => 1,
-            ]);
-        } catch (Stripe\Exception\ApiErrorException) {
-            return null;
-        }
-
-        foreach ($invoicePayments->data ?? [] as $invoicePayment) {
-            $linked = $invoicePayment->invoice ?? null;
-            $linkedId = is_object($linked) ? ($linked->id ?? null) : $linked;
-            if (!is_string($linkedId) || $linkedId === '') {
-                continue;
-            }
-            $paymentTx = $transactionRepository->findOneByTxnIdAndGatewayId($linkedId, $gateway_id);
-            if ($paymentTx instanceof Transaction && $paymentTx->getInvoice() instanceof Invoice) {
-                return $paymentTx->getInvoice();
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Create a FOSSBilling subscription record from a Stripe subscription.
-     * Called from the redirect flow and webhook handler so the subscription
-     * appears immediately, without depending on the customer.subscription.created
-     * webhook event.
-     */
-    private function createOrUpdateSubscription($api_admin, Invoice $invoice, object $subscription, int $gateway_id): void
-    {
-        $existing = $this->di['em']->getRepository(Subscription::class)->findOneBy(['sid' => $subscription->id]);
-        if ($existing instanceof Subscription) {
-            return;
-        }
-
-        $sd = [
-            'client_id' => $invoice->getClientId(),
-            'gateway_id' => $gateway_id,
-            'currency' => strtoupper((string) $invoice->getCurrency()),
-            'sid' => $subscription->id,
-            'status' => 'active',
-            'period' => $this->getSubscriptionPeriodForInvoice($invoice),
-            'amount' => $this->getAmountFromMinorUnits($this->getAmountInCents($invoice), $invoice->getCurrency()),
-            'rel_type' => 'invoice',
-            'rel_id' => $invoice->getId(),
-        ];
-
-        try {
-            $api_admin->invoice_subscription_create($sd);
-        } catch (Exception $e) {
-            $this->debugLog('Failed to create FOSSBilling subscription for ' . $subscription->id . ': ' . $e->getMessage());
-        }
-    }
-
-    /**
-     * Shared logic for applying a one-time payment to a client balance and
-     * invoice. Used by both the redirect flow (processPaymentIntent) and the
-     * payment_intent.succeeded webhook handler.
-     */
-    private function applyOneTimePayment(Transaction $tx, ?Invoice $invoice, object $charge): bool
-    {
-        // A payment the client chose to save the card with keeps it (default
-        // when none, or when the client chose it). Runs before anything is
-        // recorded; a replay never undoes a default chosen since.
-        $this->rememberPaidCard($charge, (int) ($invoice?->getClientId() ?? ($charge->metadata->client_id ?? 0)), $tx->getId());
-
-        $invoiceService = $this->di['mod_service']('Invoice');
-        $client = $invoice instanceof Invoice
-            ? $this->di['em']->getRepository(Client::class)->find($invoice->getClientId())
-            : $this->getClientFromTransaction($tx, $charge);
-        if (!$client instanceof Client) {
-            throw new FOSSBilling\Core\Exception\InformationException('Client not found');
-        }
-        if ($invoice instanceof Invoice && $invoice->getStatus() !== Invoice::STATUS_PAID) {
-            if (!$invoice->isIssued()) {
-                $invoiceService->issueInvoice($invoice, ['use_credits' => false]);
-            }
-        }
-        $tx->setInvoice($invoice);
-        $created = $invoiceService->recordGatewayPayment($tx, $client, (string) $charge->id, 'Stripe transaction ' . $charge->id, 'transaction', (string) $tx->getId());
-        if ($created && !$invoice instanceof Invoice) {
-            $invoiceService->doBatchPayWithCredits(['client_id' => (int) $client->getId()]);
-        }
-
-        return $created;
-    }
-
-    /**
-     * Resolve the event payload to a Stripe invoice object.
-     *
-     * Handles both legacy invoice events (where data.object is already an
-     * invoice) and the newer invoice_payment events introduced in API version
-     * 2026-06-24, where data.object is an invoice_payment that references the
-     * invoice by ID and does not embed subscription/billing_reason fields.
-     *
-     * @return object|null The full Stripe invoice object, or null on failure
      */
     private function resolveStripeInvoice(object $paymentObject): ?object
     {
@@ -2033,7 +1148,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             // behavior on a failed commit) - reads still work fine on a
             // closed EntityManager, only further writes would need
             // newIsolatedEntityManager() to hand out a fresh one.
-            /** @var Box\Mod\Invoice\Repository\PayGatewayCustomerRepository $repository */
+            /** @var \Box\Mod\Invoice\Repository\PayGatewayCustomerRepository $repository */
             $repository = $em->getRepository(PayGatewayCustomer::class);
             $winner = $repository->findOneByGatewayAndClient($gatewayId, $clientId, $testMode);
 
@@ -2082,7 +1197,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $card = $this->savedCard((int) $invoice->getClientId());
         $customerId = $this->ownedCustomer((int) $invoice->getClientId());
         if ($card === null || $customerId === null) {
-            throw new FOSSBilling\Core\Exception\InformationException('The client has no saved card.');
+            throw new \FOSSBilling\Core\Exception\InformationException('The client has no saved card.');
         }
         $params = [
             'amount' => $this->getAmountInMinorUnits($invoice),
@@ -2106,13 +1221,13 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
 
         try {
             $intent = $this->stripe->paymentIntents->create($params, ['idempotency_key' => sprintf('saved_card_invoice_%d_%s_%s', $invoice->getId(), $attempt, hash('sha256', json_encode($params, JSON_THROW_ON_ERROR)))]);
-        } catch (Stripe\Exception\CardException $e) {
-            throw new FOSSBilling\Core\Exception\InformationException('The card was declined: :reason', [':reason' => $e->getMessage()]);
+        } catch (\Stripe\Exception\CardException $e) {
+            throw new \FOSSBilling\Core\Exception\InformationException('The card was declined: :reason', [':reason' => $e->getMessage()]);
         }
         // A bank debit stays processing until it clears; the gateway's answer then marks the invoice paid.
         if (!in_array($intent->status, ['succeeded', 'processing'], true)) {
             // Off session there is nobody to complete a bank check (3-D Secure): the client pays by hand.
-            throw new FOSSBilling\Core\Exception\InformationException('The card needs the client to confirm the payment.');
+            throw new \FOSSBilling\Core\Exception\InformationException('The card needs the client to confirm the payment.');
         }
 
         return $intent->id;
@@ -2173,7 +1288,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
 
         try {
             $intent = $this->stripe->setupIntents->create($params);
-        } catch (Stripe\Exception\InvalidRequestException $e) {
+        } catch (\Stripe\Exception\InvalidRequestException $e) {
             if ($params['payment_method_types'] === ['card']) {
                 throw $e;
             }
@@ -2191,7 +1306,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $intent = $this->stripe->setupIntents->retrieve($setupIntentId, []);
         $customerId = $this->ownedCustomer($clientId);
         if (!in_array($intent->status, ['succeeded', 'processing'], true) || $customerId === null || $intent->customer !== $customerId || empty($intent->payment_method)) {
-            throw new FOSSBilling\Core\Exception\InformationException('The payment method was not saved. Please try again.');
+            throw new \FOSSBilling\Core\Exception\InformationException('The payment method was not saved. Please try again.');
         }
         $this->rememberCard($clientId, (string) $intent->payment_method, false);
     }
@@ -2259,7 +1374,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         if (($intent->metadata['invoice_id'] ?? null) !== (string) $invoiceId || ($intent->metadata['gateway_id'] ?? null) !== (string) $this->gatewayId()
             || $customerId === null || $intent->customer !== $customerId
             || !in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true)) {
-            throw new FOSSBilling\Core\Exception\InformationException('This payment cannot be changed. Reload the page and try again.');
+            throw new \FOSSBilling\Core\Exception\InformationException('This payment cannot be changed. Reload the page and try again.');
         }
         // The metadata only the server sets tells rememberPaidCard() to make the paid card the automatic one.
         $this->stripe->paymentIntents->update($paymentIntentId, ['payment_method_options' => ['card' => ['setup_future_usage' => $save ? 'off_session' : '']], 'metadata' => ['make_default' => $makeDefault ? '1' : '']]);
@@ -2279,13 +1394,13 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         // A payment already recorded is a replay (webhook retry, old return link): it must not undo a default chosen since.
         $makeDefault = ($paymentIntent->metadata->make_default ?? '') === '1'
             && !$this->di['em']->getRepository(Transaction::class)->findProcessingOrProcessedByTxnId($paymentIntent->id, $this->gatewayId(), $currentTransactionId)
-            && !$this->di['em']->getRepository(Box\Mod\Client\Entity\ClientBalance::class)->findOneBy([
+            && !$this->di['em']->getRepository(\Box\Mod\Client\Entity\ClientBalance::class)->findOneBy([
                 'gatewayReceiptKey' => hash('sha256', $this->gatewayId() . ':' . $paymentIntent->id),
             ]);
 
         try {
             $this->rememberCard($clientId, $method, $makeDefault);
-        } catch (Throwable $e) {
+        } catch (\Throwable $e) {
             // Keeping the card must never stop the payment being recorded; the client can add it again.
             $this->di['logger']->warning('Stripe: the card saved with payment {payment} was not kept: {message}', ['payment' => $paymentIntent->id ?? '', 'message' => $e->getMessage()]);
         }
@@ -2309,7 +1424,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $row->setDefaultPaymentMethod($method->id);
         $row->setDefaultCard($this->cardLabel($method));
         // The card a client saved or chose last pays.
-        $row->setAutoPayAt(new DateTimeImmutable());
+        $row->setAutoPayAt(new \DateTimeImmutable());
         $this->di['em']->flush();
     }
 
@@ -2319,7 +1434,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $customerId = $this->ownedCustomer($clientId);
         $method = $customerId === null ? null : $this->stripe->paymentMethods->retrieve($paymentMethodId, []);
         if ($method === null || $method->customer !== $customerId) {
-            throw new FOSSBilling\Core\Exception\InformationException('Payment method not found.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Payment method not found.');
         }
     }
 
@@ -2351,7 +1466,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         }
         $client = $this->di['em']->getRepository(Client::class)->find($clientId);
         if (!$client instanceof Client) {
-            throw new FOSSBilling\Core\Exception\InformationException('Client not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Client not found');
         }
         $customerId = $this->stripe->customers->create([
             'email' => $client->getEmail(),
@@ -2392,97 +1507,6 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         }
     }
 
-    private function createStripeSubscription(string $customerId, string $priceId, Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): Stripe\Subscription
-    {
-        if ($transaction?->getSId()) {
-            $subscription = $this->stripe->subscriptions->retrieve($transaction->getSId(), []);
-            if ((int) ($subscription->metadata->invoice_id ?? 0) !== $invoice->getId()
-                || (int) ($subscription->metadata->gateway_id ?? 0) !== $this->gatewayId()) {
-                throw new FOSSBilling\Core\Exception\InformationException('The recorded Stripe subscription does not match this invoice and gateway.');
-            }
-
-            return $subscription;
-        }
-        if ($transaction !== null && $this->ownsSubscriptionCredit($transaction)) {
-            throw new FOSSBilling\Core\Exception\InformationException('This transaction already credited a Stripe payment. Record its verified subscription ID before retrying.');
-        }
-
-        $subscriptionParams = [
-            'customer' => $customerId,
-            'items' => [[
-                'price' => $priceId,
-            ]],
-            'default_payment_method' => $setupIntent->payment_method,
-            'description' => $this->getInvoiceTitle($invoice),
-            'metadata' => [
-                'invoice_id' => (string) $invoice->getId(),
-                'client_id' => (string) $invoice->getClientId(),
-                'gateway_id' => (string) $this->config['gateway_id'],
-            ],
-        ];
-        // Hashing the resolved params into the key, like _generateForm() and
-        // generateSubscriptionFormUnderLock() do, covers the same invoice
-        // producing setup intents with different customers/prices over time
-        // (e.g. a stale setup intent's late webhook arriving after a reload
-        // already completed checkout with a different one) - reusing a plain
-        // invoice-id key across that would hit an idempotency_error instead
-        // of the expected/handled idempotency_key_in_use race.
-        $idempotencyKey = sprintf(
-            'sub_invoice_%d_gateway_%d_%s',
-            $invoice->getId(),
-            $this->config['gateway_id'],
-            hash('sha256', json_encode($subscriptionParams, JSON_THROW_ON_ERROR))
-        );
-
-        return $this->stripe->subscriptions->create($subscriptionParams, ['idempotency_key' => $idempotencyKey]);
-    }
-
-    /**
-     * Resolve the Stripe customer to subscribe, preferring the customer
-     * already attached to the setup intent (set once in
-     * _generateSubscriptionForm()) over asking getOrCreateCustomer() again.
-     *
-     * Both the redirect flow (processSetupIntent) and the webhook flow
-     * (handleSetupIntentSucceededWebhook) can run for the same invoice, and
-     * createStripeSubscription() relies on both submitting identical
-     * parameters under the same idempotency key. getOrCreateCustomer() is
-     * safe to call from both now (see its docblock), but reading the ID
-     * already sitting on the setup intent both flows already fetched skips
-     * a redundant cache lookup for no behavioral difference.
-     */
-    private function resolveSubscriptionCustomerId(Stripe\SetupIntent $setupIntent, Invoice $invoice): string
-    {
-        if (!empty($setupIntent->customer)) {
-            return is_string($setupIntent->customer) ? $setupIntent->customer : $setupIntent->customer->id;
-        }
-
-        return $this->getOrCreateCustomer($invoice);
-    }
-
-    /**
-     * Resolve the Stripe price to subscribe to, preferring the price ID
-     * already stored in the setup intent's metadata (set once in
-     * _generateSubscriptionForm()) over asking getOrCreatePriceId() again -
-     * see resolveSubscriptionCustomerId() for why that's just avoiding a
-     * redundant lookup rather than a correctness requirement.
-     */
-    private function resolveSubscriptionPriceId(Stripe\SetupIntent $setupIntent, Invoice $invoice): string
-    {
-        $period = $this->requireSubscriptionPeriod($invoice);
-        $priceId = $setupIntent->metadata->price_id ?? null;
-        if (!empty($priceId)) {
-            return $priceId;
-        }
-
-        return $this->getOrCreatePriceId($invoice, $period);
-    }
-
-    /**
-     * Resolve the Stripe price ID for an invoice's product, preferring a
-     * locally cached ID (see {@see PayGatewayProduct}) over asking Stripe -
-     * for the same reason, and via the same pattern, as
-     * {@see getOrCreateCustomer()}.
-     */
     private function getOrCreatePriceId(Invoice $invoice, ?string $period = null): string
     {
         $period ??= $this->requireSubscriptionPeriod($invoice);
@@ -2504,12 +1528,47 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         return $this->cacheGatewayProduct($gatewayId, $cacheKey, $productName, $externalProductId, $externalPriceId);
     }
 
+    private function getStripeRecurringParams(string $periodCode): array
+    {
+        $period = new Period($periodCode);
+        $interval = $this->convertPeriodToStripe($period);
+        $intervalCount = $period->getQty();
+
+        $maxIntervalCount = match ($interval) {
+            'day' => 1095,
+            'week' => 156,
+            'month' => 36,
+            'year' => 3,
+            default => 1,
+        };
+
+        if ($intervalCount > $maxIntervalCount) {
+            throw new PaymentException('The billing period ":period" is not supported by the Stripe payment gateway. The maximum supported interval is :max :interval(s)', [':period' => $periodCode, ':max' => $maxIntervalCount, ':interval' => $interval]);
+        }
+
+        return [
+            'interval' => $interval,
+            'interval_count' => $intervalCount,
+        ];
+    }
+
+    private function convertPeriodToStripe(Period $period): string
+    {
+        return match ($period->getUnit()) {
+            Period::UNIT_DAY => 'day',
+            Period::UNIT_WEEK => 'week',
+            Period::UNIT_MONTH => 'month',
+            Period::UNIT_YEAR => 'year',
+            default => 'month',
+        };
+    }
+
     private function getInvoiceProductName(Invoice $invoice): string
     {
         $invoiceItems = $this->getInvoiceItemTitles($invoice);
 
         if (empty($invoiceItems)) {
-            throw new RuntimeException('No invoice items found for invoice ID: ' . $invoice->getId());
+            throw new \RuntimeException('No invoice items found for invoice ID: ' . $invoice->getId());
         }
 
         return $invoiceItems[0]['title'];
@@ -2602,7 +1661,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
 
             return $externalPriceId;
         } catch (UniqueConstraintViolationException) {
-            /** @var Box\Mod\Invoice\Repository\PayGatewayProductRepository $repository */
+            /** @var \Box\Mod\Invoice\Repository\PayGatewayProductRepository $repository */
             $repository = $em->getRepository(PayGatewayProduct::class);
             $winner = $repository->findOneByGatewayAndCacheKey($gatewayId, $cacheKey);
 
@@ -2613,79 +1672,10 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     private function requireSubscriptionPeriod(Invoice $invoice): string
     {
         return $this->di['mod_service']('Invoice', 'Subscription')->getSubscriptionPeriod($invoice)
-            ?? throw new FOSSBilling\Core\Exception\InformationException('This invoice is no longer eligible for a subscription. Please use a one-time payment.');
+            ?? throw new \FOSSBilling\Core\Exception\InformationException('This invoice is no longer eligible for a subscription. Please use a one-time payment.');
     }
 
-    private function getSubscriptionPeriodForInvoice(Invoice $invoice): string
-    {
-        $subscriptionService = $this->di['mod_service']('Invoice', 'Subscription');
-        $period = $subscriptionService->getSubscriptionPeriod($invoice);
-
-        return $period ?? '1M';
-    }
-
-    /**
-     * Converts a billing period code (e.g. "1M", "3Y", "45D") into Stripe's recurring price
-     * parameters. Stripe caps how large interval_count can be per unit, so periods that
-     * exceed those caps (billing periods allow up to 5 years) are rejected outright
-     * rather than silently mis-billed.
-     *
-     * @see https://docs.stripe.com/api/prices/create#create_price-recurring-interval_count
-     *
-     * @return array{interval: string, interval_count: int}
-     */
-    private function getStripeRecurringParams(string $periodCode): array
-    {
-        $period = new Period($periodCode);
-        $interval = $this->convertPeriodToStripe($period);
-        $intervalCount = $period->getQty();
-
-        $maxIntervalCount = match ($interval) {
-            'day' => 1095,
-            'week' => 156,
-            'month' => 36,
-            'year' => 3,
-            default => 1,
-        };
-
-        if ($intervalCount > $maxIntervalCount) {
-            throw new \Payment_Exception('The billing period ":period" is not supported by the Stripe payment gateway. The maximum supported interval is :max :interval(s)', [':period' => $periodCode, ':max' => $maxIntervalCount, ':interval' => $interval]);
-        }
-
-        return [
-            'interval' => $interval,
-            'interval_count' => $intervalCount,
-        ];
-    }
-
-    private function convertPeriodToStripe(Period $period): string
-    {
-        return match ($period->getUnit()) {
-            Period::UNIT_DAY => 'day',
-            Period::UNIT_WEEK => 'week',
-            Period::UNIT_MONTH => 'month',
-            Period::UNIT_YEAR => 'year',
-            default => 'month',
-        };
-    }
-
-    private function getClientFromTransaction(Transaction $tx, Stripe\PaymentIntent $charge): Client
-    {
-        $clientId = (int) ($charge->metadata->client_id ?? 0);
-
-        if ($clientId > 0) {
-            try {
-                return $this->di['em']->getRepository(Client::class)->find($clientId)
-                    ?? throw new FOSSBilling\Core\Exception\InformationException('Client not found');
-            } catch (FOSSBilling\Core\Exception\BaseException $e) {
-                throw new \Payment_Exception('Unable to load client for transaction: :msg', [':msg' => $e->getMessage()]);
-            }
-        }
-
-        throw new \Payment_Exception('Unable to determine client for transaction. No invoice or client metadata available.');
-    }
-
-    protected function _generateForm(Invoice $invoice): string
+    protected function _generateForm(Invoice $invoice, CheckoutUrls $urls): string
     {
         $intentParams = [
             'amount' => $this->getAmountInMinorUnits($invoice),
@@ -2697,6 +1687,8 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
                 'client_id' => (string) $invoice->getClientId(),
                 'invoice_id' => (string) $invoice->getId(),
                 'gateway_id' => (string) $this->config['gateway_id'],
+                // Lets handleWebhook() verify the charge currency without a database lookup.
+                'currency' => strtolower((string) $invoice->getCurrency()),
             ],
         ];
         // A signed-in client paying their own invoice may save the card (and use a saved
@@ -2723,7 +1715,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
                 $intentParams['customer'] = $customerId;
                 $saveCard = true;
                 $intentParams['payment_method_options'] = ['card' => ['setup_future_usage' => 'off_session']];
-            } catch (Throwable $e) {
+            } catch (\Throwable $e) {
                 // Saving a card is extra: the client can always pay without it.
                 $this->di['logger']->warning('Stripe: no saved cards on invoice #{id}: {message}', ['id' => $invoice->getId(), 'message' => $e->getMessage()]);
             }
@@ -2852,7 +1844,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             ),
             ':buyer_email' => self::encodeJsString((string) $invoice->getBuyerEmail()),
             ':buyer_name' => self::encodeJsString(trim($invoice->getBuyerFirstName() . ' ' . $invoice->getBuyerLastName())),
-            ':callbackUrl' => $this->config['notify_url'],
+            ':callbackUrl' => $urls->callback . '&redirect=true&invoice_hash=' . urlencode((string) $invoice->getHash()),
             ':invoice_hash' => $invoice->getHash(),
             ':customer_session' => $customerSession === null ? '' : ' customerSessionClientSecret: ' . self::encodeJsString((string) $customerSession->client_secret) . ',',
         ];
@@ -2860,7 +1852,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         return strtr($form, $bindings);
     }
 
-    protected function _generateSubscriptionForm(Invoice $invoice): string
+    protected function _generateSubscriptionForm(Invoice $invoice, CheckoutUrls $urls): string
     {
         // This is the sole point where the Stripe customer/product/price are
         // resolved for a subscription checkout, but the checkout page can be
@@ -2875,11 +1867,11 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         return $this->withStripeObjectLock(
             'gen_subscription_form_invoice_' . $invoice->getId(),
             (int) $this->config['gateway_id'],
-            fn (): string => $this->generateSubscriptionFormUnderLock($invoice)
+            fn (): string => $this->generateSubscriptionFormUnderLock($invoice, $urls)
         );
     }
 
-    private function generateSubscriptionFormUnderLock(Invoice $invoice): string
+    private function generateSubscriptionFormUnderLock(Invoice $invoice, CheckoutUrls $urls): string
     {
         $customerId = $this->getOrCreateCustomer($invoice);
         $priceId = $this->getOrCreatePriceId($invoice);
@@ -2892,6 +1884,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
                 'invoice_id' => (string) $invoice->getId(),
                 'price_id' => $priceId,
                 'gateway_id' => (string) $this->config['gateway_id'],
+                'currency' => strtolower((string) $invoice->getCurrency()),
             ],
         ];
         // Hashing the resolved params into the key, like _generateForm() does for
@@ -2967,7 +1960,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             ':setup_intent_secret' => $setupIntent->client_secret,
             ':buyer_email' => self::encodeJsString($invoice->getBuyerEmail() ?? ''),
             ':buyer_name' => self::encodeJsString(trim($invoice->getBuyerFirstName() . ' ' . $invoice->getBuyerLastName())),
-            ':callbackUrl' => $this->config['notify_url'],
+            ':callbackUrl' => $urls->callback . '&redirect=true&invoice_hash=' . urlencode((string) $invoice->getHash()),
             ':invoice_hash' => $invoice->getHash(),
         ];
 

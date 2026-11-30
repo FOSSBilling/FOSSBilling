@@ -12,7 +12,7 @@ declare(strict_types=1);
 namespace FOSSBilling\Extension;
 
 use Composer\Console\Application;
-use FOSSBilling\InformationException;
+use FOSSBilling\Core\Exception\InformationException;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Filesystem\Filesystem;

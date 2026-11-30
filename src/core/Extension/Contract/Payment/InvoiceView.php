@@ -39,6 +39,12 @@ final readonly class InvoiceView
         public float $subtotal = 0.0,
         public float $tax = 0.0,
         public array $lines = [],
+        /**
+         * What the client still owes right now: received payments and applied
+         * credit are already accounted for. One-time checkouts charge this,
+         * not the headline total.
+         */
+        public float $balanceDue = 0.0,
     ) {
     }
 }

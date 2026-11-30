@@ -64,7 +64,7 @@ $work = function () use ($db, $em, $tx, $invoice, $client, $prepared, $clients, 
     fwrite(STDOUT, "ready\n");
     paymentWorkerWait();
     if (in_array($action, ['stripe_initial', 'stripe_initial_unpaid', 'stripe_invoice'], true)) {
-        $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'gateway_id' => 1]);
+        $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'gateway_id' => 1]);
         $di = new Pimple\Container();
         $di['em'] = $em;
         $di['logger'] = new Psr\Log\NullLogger();

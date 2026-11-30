@@ -190,7 +190,7 @@ test('surfaces an error instead of silently succeeding when the gateway cannot c
     $service->getDi()['mod_service'] = $service->getDi()->protect(fn () => $payGatewayService);
 
     expect(fn () => $service->update($subscriptionModel, ['status' => 'canceled']))
-        ->toThrow(FOSSBilling\InformationException::class)
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class)
         ->and($subscriptionModel->status)->toBe('active');
 });
 
@@ -885,7 +885,7 @@ test('locally canceled Stripe subscriptions require current gateway confirmation
     $subscription = createEntity(Subscription::class, ['id' => 7, 'payGateway' => $gateway, 'sid' => 'sub_123', 'status' => 'canceled']);
     $repo = Mockery::mock(SubscriptionRepository::class);
     $repo->shouldReceive('find')->with(7)->andReturn($subscription);
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $expectation = $adapter->shouldReceive('getSubscriptionStatus')->once()->with('sub_123');
     if ($providerState === null) {
         $expectation->andThrow(new RuntimeException('Gateway unavailable'));
@@ -984,7 +984,14 @@ test('a local PayPal cancellation still blocks free renewals until the gateway c
     $em->persist($subscription);
     $em->flush();
     $gatewayService = Mockery::mock(ServicePayGateway::class);
-    $gatewayService->shouldReceive('getPaymentAdapter')->once()->with($gateway)->andReturn(new stdClass());
+    // The renewal-blocking logic is what this test exercises; the gateway
+    // call itself is incidental, so stub a cancelable adapter even though
+    // the row is PayPalEmail (which cannot cancel remotely in production).
+    $gatewayService->shouldReceive('getPaymentAdapter')->once()->with($gateway)->andReturn(new class implements FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptions {
+        public function cancelSubscription(string $subscriptionId): void
+        {
+        }
+    });
     $di = container();
     $di['em'] = $em;
     $di['mod_service'] = $di->protect(fn () => $gatewayService);
@@ -1035,7 +1042,7 @@ test('period-end cancellation checks every link and recovers a confirmed Stripe 
     $provider->shouldNotReceive('update');
     $sdk = Mockery::mock(Stripe\StripeClient::class);
     $sdk->subscriptions = $provider;
-    $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy']);
+    $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy']);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $gateways = Mockery::mock(ServicePayGateway::class);
     $gateways->shouldReceive('getPaymentAdapter')->with($stripeGateway)->andReturn($adapter);

@@ -45,7 +45,7 @@ if ($argv[4] === 'wait') {
 }
 $c = compact('connection', 'em', 'di', 'client');
 $api = deferredPayPalApi($c);
-$adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+$adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(['email' => 'merchant@example.com']);
 $adapter->setDi($di);
 $adapter->processTransaction($api, $receipt->getId(), [
     'get' => ['invoice_id' => $invoice->getId()],
