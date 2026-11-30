@@ -33,21 +33,21 @@ use Symfony\Component\Messenger\Middleware\HandleMessageMiddleware;
 use Symfony\Component\Messenger\Retry\MultiplierRetryStrategy;
 use Symfony\Component\Messenger\Worker;
 
-final class JobQueue
+final readonly class JobQueue
 {
     public const string TABLE = 'job_message';
 
     private const string READY = 'jobs';
     private const string FAILED = 'failed';
 
-    private readonly JobSerializer $serializer;
-    private readonly DoctrineTransport $transport;
+    private JobSerializer $serializer;
+    private DoctrineTransport $transport;
 
     /** @param array<class-string, callable> $handlers */
     public function __construct(
-        private readonly EntityManagerInterface $entityManager,
-        private readonly array $handlers,
-        private readonly LoggerInterface $logger,
+        private EntityManagerInterface $entityManager,
+        private array $handlers,
+        private LoggerInterface $logger,
     ) {
         $this->serializer = new JobSerializer();
         $this->transport = $this->createTransport(self::READY);

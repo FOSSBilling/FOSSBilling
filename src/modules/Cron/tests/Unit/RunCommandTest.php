@@ -117,7 +117,7 @@ test('CLI cron runs both phases even if either leaves a failed database transact
         if ($connection->isTransactionActive()) {
             $connection->rollBack();
         }
-        expect(array_map('intval', $connection->fetchFirstColumn('SELECT id FROM cron_probe ORDER BY id')))->toBe([1, 2, 3]);
+        expect(array_map(intval(...), $connection->fetchFirstColumn('SELECT id FROM cron_probe ORDER BY id')))->toBe([1, 2, 3]);
     } finally {
         $connection->close();
         $filesystem->remove($path);

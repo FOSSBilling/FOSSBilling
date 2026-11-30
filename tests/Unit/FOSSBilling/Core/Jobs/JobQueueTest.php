@@ -139,7 +139,7 @@ test('enqueued work shares the producer transaction and the CLI handles committe
             ->and((int) $observer->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(1);
         expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::SUCCESS)
             ->and((int) $observer->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0)
-            ->and(array_map('intval', $observer->fetchFirstColumn('SELECT id FROM job_probe ORDER BY id')))->toBe([1, 2, 3]);
+            ->and(array_map(intval(...), $observer->fetchFirstColumn('SELECT id FROM job_probe ORDER BY id')))->toBe([1, 2, 3]);
     } finally {
         $observer->close();
     }
@@ -223,7 +223,7 @@ test('unreadable messages are retained in the failed queue and the batch continu
     $this->connection->update('job_message', ['headers' => json_encode($headers, JSON_THROW_ON_ERROR)], ['id' => 1]);
 
     expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::FAILURE)
-        ->and(array_map('intval', $this->connection->fetchFirstColumn('SELECT id FROM job_probe')))->toBe([2]);
+        ->and(array_map(intval(...), $this->connection->fetchFirstColumn('SELECT id FROM job_probe')))->toBe([2]);
 
     $retained = $this->connection->fetchAssociative('SELECT body, headers, queue_name FROM job_message');
     $payload = json_decode($retained['body'], true, flags: JSON_THROW_ON_ERROR);
