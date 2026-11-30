@@ -10,6 +10,7 @@
 {% set filter_panel_open = request_has_filters %}
 
 {% block top_content %}
+<a class="btn mb-3" href="{{ 'invoice/payment-recovery'|url }}">{{ 'Payment recovery'|trans }}</a>
 {% if not filter_panel_open %}
 
 {% set statuses = admin.invoice_transaction_get_statuses %}
@@ -201,7 +202,7 @@
                 <td>{{ mf.status_name(tx.type|default('-')) }}</td>
                 <td>
                     {% if tx.error %}
-                        <a href="#" onclick="FOSSBilling.message('{{ tx.error }}', '{{ tx.error_code }}'); return false;">{{ tx.error_code }}</a>
+                        <a href="#" data-transaction-error="{{ tx.error|e('html_attr') }}" data-transaction-error-code="{{ tx.error_code|e('html_attr') }}">{{ tx.error_code }}</a>
                     {% else %}
                         {{ mf.status_badge(tx.status, 'transaction') }}
                     {% endif %}

@@ -28,8 +28,9 @@ use Symfony\Component\Filesystem\Path;
 function productSearchEntityManager(?AbstractLogger $logger = null): EntityManager
 {
     $config = ORMSetup::createAttributeMetadataConfig([Path::join(__DIR__, '..', '..', '..', 'Entity')], true);
+    $config->setUseSchemaEditorApi(true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
 
     $connectionConfig = new DBALConfiguration();
     if ($logger !== null) {
@@ -67,6 +68,22 @@ test('getSearchQueryBuilder sorts by allowlisted columns', function (array $data
     'invalid sort falls back to default' => [['sort' => 'p.id; DROP TABLE product'], 'ORDER BY p.priority ASC', false],
     'invalid direction falls back to ascending' => [['sort' => 'title', 'direction' => 'sideways'], 'ORDER BY p.title ASC, p.id ASC', true],
 ]);
+
+test('getPairs applies status and hidden filters only when requested', function (): void {
+    $entityManager = productSearchEntityManager();
+    (new SchemaTool($entityManager))->createSchema([$entityManager->getClassMetadata(Product::class)]);
+
+    $entityManager->persist((new Product())->setTitle('Visible')->setPriority(1));
+    $entityManager->persist((new Product())->setTitle('Disabled')->setPriority(2)->setStatus('disabled'));
+    $entityManager->persist((new Product())->setTitle('Hidden')->setPriority(3)->setHidden(true));
+    $entityManager->persist((new Product())->setTitle('Inactive')->setPriority(4)->setActive(false));
+    $entityManager->flush();
+
+    $repository = $entityManager->getRepository(Product::class);
+
+    expect(array_values($repository->getPairs([])))->toBe(['Visible', 'Disabled', 'Hidden']);
+    expect(array_values($repository->getPairs(['status' => 'enabled', 'show_hidden' => false])))->toBe(['Visible']);
+});
 
 test('paginated product pricing fetches payments and periods without per-product queries', function (): void {
     $logger = new class extends AbstractLogger {
@@ -117,9 +134,12 @@ test('paginated product pricing fetches payments and periods without per-product
         Window::fromPageNumberAndSize(2, 2),
     );
     $products = $page->getItems();
+    $totalCount = $page->getTotalCount();
+    // ORM 3.8 defers the COUNT query until getTotalCount() is called, so capture the
+    // baseline after it - what follows must add no per-product queries of its own.
     $queriesAfterPagination = count($logger->queries);
 
-    expect($page->getTotalCount())->toBe(6)
+    expect($totalCount)->toBe(6)
         ->and($products)->toHaveCount(2)
         ->and(array_map(static fn (Product $product): ?string => $product->getTitle(), $products))
         ->toBe(['Product 3', 'Product 4']);

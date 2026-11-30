@@ -2,19 +2,18 @@
 
 declare(strict_types=1);
 /**
- * Copyright 2022-2025 FOSSBilling
+ * Copyright 2022-2026 FOSSBilling
  * SPDX-License-Identifier: Apache-2.0.
  *
  * @copyright FOSSBilling (https://www.fossbilling.org)
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
 
-use FOSSBilling\Config;
-use FOSSBilling\Environment;
-use FOSSBilling\Http\ExceptionResponseFactory;
-use FOSSBilling\Http\RequestFactory;
-use FOSSBilling\SentryHelper;
-use FOSSBilling\Tools;
+use FOSSBilling\Core\Http\ExceptionResponseFactory;
+use FOSSBilling\Core\Http\RequestFactory;
+use FOSSBilling\Core\SentryHelper;
+use FOSSBilling\Core\System\Config;
+use FOSSBilling\Core\System\Environment;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -29,7 +28,12 @@ function emitResponse(Response $response): never
 
 function sendResponse(Response $response): void
 {
-    global $request;
+    global $request, $di;
+
+    // Queued cookies (session rotation, locale detection) must ride every emission path, including error responses.
+    if (isset($di) && $di instanceof Pimple\Container) {
+        $di['cookie_queue']->applyToResponse($response);
+    }
 
     $currentRequest = $request instanceof Request ? $request : Request::createFromGlobals();
     $response->prepare($currentRequest)->send();
@@ -106,12 +110,12 @@ function buildDatabaseProbeDsn(string $driver, array $dbConfig): ?array
 
     return match ($driver) {
         'pdo_mysql' => [
-            sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $host, Tools::normalizePort($dbConfig['port'] ?? null, 3306), $database),
+            sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $host, FOSSBilling\Core\Utils\Normalizer::normalizePort($dbConfig['port'] ?? null, 3306), $database),
             $dbConfig['user'] ?? '',
             $dbConfig['password'] ?? '',
         ],
         'pdo_pgsql' => [
-            sprintf('pgsql:host=%s;port=%s;dbname=%s', $host, Tools::normalizePort($dbConfig['port'] ?? null, 5432), $database),
+            sprintf('pgsql:host=%s;port=%s;dbname=%s', $host, FOSSBilling\Core\Utils\Normalizer::normalizePort($dbConfig['port'] ?? null, 5432), $database),
             $dbConfig['user'] ?? '',
             $dbConfig['password'] ?? '',
         ],
@@ -208,7 +212,7 @@ function exceptionHandler(Exception|Error $e): void
 }
 
 /*
- * Refuse to serve this request while FOSSBilling\Update::performUpdate() is
+ * Refuse to serve this request while FOSSBilling\Core\Update\Updater::performUpdate() is
  * actively writing files to PATH_ROOT.
  *
  * This intentionally runs before the Composer autoloader is loaded, and
@@ -221,31 +225,47 @@ function exceptionHandler(Exception|Error $e): void
  * The lock filename below is duplicated as a literal (see
  * Update::LOCK_FILENAME) because this check has to run before that class -
  * or anything else - can be autoloaded. Keep both copies in sync if it
- * changes. The 600-second staleness window only exists here; performUpdate()
- * always removes the lock itself via a `finally` block, so this is purely a
- * failsafe for the rare case that PHP is killed outright (host timeout, OOM)
- * before that block can run.
+ * changes. A live writer holds an advisory lock regardless of duration.
+ * Unlocked markers left by older updaters or killed processes expire after
+ * 600 seconds. performUpdate() removes its marker in a finally block.
  */
 function isCoreUpdateLockActive(?int $now = null): bool
 {
-    $mtime = @filemtime(PATH_ROOT . DIRECTORY_SEPARATOR . '.update-lock');
+    // Unlike the transient writer marker, this never expires: extracted files
+    // may be mixed until a complete verified release has been restored.
+    if (file_exists(PATH_ROOT . '/.update-extraction-pending')) {
+        return true;
+    }
+
+    $path = PATH_ROOT . DIRECTORY_SEPARATOR . '.update-lock';
+    $mtime = @filemtime($path);
+    $handle = @fopen($path, 'r');
+    if ($handle !== false) {
+        try {
+            if (!flock($handle, LOCK_SH | LOCK_NB)) {
+                return true;
+            }
+            flock($handle, LOCK_UN);
+        } finally {
+            fclose($handle);
+        }
+    }
     $now ??= time();
 
-    // No lock file, or it's old enough that the process which created it must
-    // have died without cleaning up (e.g. a host-side request timeout killed
-    // it before the update's `finally` block could run). Treat an old lock as
-    // abandoned rather than blocking the site forever.
+    // A marker with no live owner retains the legacy recovery window.
     return $mtime !== false && ($now - $mtime) <= 600;
 }
 
-function blockWhileCoreUpdateIsRunning(): void
+function blockWhileCoreUpdateIsRunning(bool $runtimeBusy = false): void
 {
-    if (!isCoreUpdateLockActive()) {
+    if (!$runtimeBusy && !isCoreUpdateLockActive()) {
         return;
     }
 
+    $recovery = file_exists(PATH_ROOT . '/.update-extraction-pending')
+        ? ' Update extraction has not completed. If the updater has stopped, restore a complete verified release before clearing .update-extraction-pending.' : '';
     if (PHP_SAPI === 'cli') {
-        fwrite(STDERR, "FOSSBilling is currently applying a core update. Please try again in a few moments.\n");
+        fwrite(STDERR, 'FOSSBilling is currently applying a core update. Please try again in a few moments.' . $recovery . "\n");
         exit(1);
     }
 
@@ -256,6 +276,7 @@ function blockWhileCoreUpdateIsRunning(): void
         . '<body style="font-family:sans-serif;text-align:center;padding:4rem 1rem;">'
         . '<h1>FOSSBilling is updating</h1>'
         . '<p>This installation is being updated and will be back in a moment. This page will retry automatically.</p>'
+        . ($recovery !== '' ? '<p>' . $recovery . '</p>' : '')
         . '<script>setTimeout(function () { location.reload(); }, 5000);</script>'
         . '</body></html>';
     exit;
@@ -270,6 +291,29 @@ function preInit(): void
     define('PATH_ROOT', __DIR__);
 
     blockWhileCoreUpdateIsRunning();
+    // Lock before loading even the helper: an update may replace its API too.
+    // Keep this bootstrap-safe literal in sync with RuntimeLock::FILENAME.
+    $bootstrapLock = null;
+    if (getenv('APP_ENV') !== 'test') {
+        $bootstrapLock = @fopen(PATH_ROOT . '/data/uploads/.update-runtime.lock', 'c');
+        if ($bootstrapLock === false) {
+            throw new RuntimeException('Unable to acquire the application update lock.');
+        }
+        if (!flock($bootstrapLock, LOCK_SH | LOCK_NB, $wouldBlock)) {
+            if ($wouldBlock) {
+                // Retry from a fresh bootstrap after extraction, rather than
+                // resuming functions compiled from the previous release.
+                blockWhileCoreUpdateIsRunning(true);
+            }
+
+            throw new RuntimeException('Unable to acquire the application update lock.');
+        }
+        blockWhileCoreUpdateIsRunning();
+    }
+    require_once PATH_ROOT . '/core/Update/RuntimeLock.php';
+    if (is_resource($bootstrapLock)) {
+        FOSSBilling\Core\Update\RuntimeLock::acquire(PATH_ROOT, $bootstrapLock);
+    }
 
     // Check vendor folder exists and load Composer autoloader.
     define('PATH_VENDOR', PATH_ROOT . DIRECTORY_SEPARATOR . 'vendor');
@@ -281,6 +325,7 @@ function preInit(): void
     // Define global paths.
     define('PATH_LIBRARY', Path::join(PATH_ROOT, 'library'));
     require Path::join(PATH_LIBRARY, 'TranslationFunctions.php');
+    define('PATH_CORE', Path::join(PATH_ROOT, 'core'));
     define('PATH_THEMES', Path::join(PATH_ROOT, 'themes'));
     define('PATH_MODS', Path::join(PATH_ROOT, 'modules'));
     define('PATH_EXTENSIONS', Path::join(PATH_ROOT, 'extensions'));
@@ -294,18 +339,17 @@ function preInit(): void
     define('PATH_CONFIG', Path::join(PATH_ROOT, 'config.php'));
 
     // Load required FOSSBilling libraries.
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'ErrorPage.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'SentryHelper.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Environment.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'ApiResponseFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'ExceptionResponseFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RequestFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'ResponseFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RouteDefinition.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RouteMatch.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RouteMatcher.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Config.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Tools.php');
+    require Path::join(PATH_CORE, 'Http', 'ErrorPage.php');
+    require Path::join(PATH_CORE, 'SentryHelper.php');
+    require Path::join(PATH_CORE, 'System', 'Environment.php');
+    require Path::join(PATH_CORE, 'Http', 'ApiResponseFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'ExceptionResponseFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'RequestFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'ResponseFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'RouteDefinition.php');
+    require Path::join(PATH_CORE, 'Http', 'RouteMatch.php');
+    require Path::join(PATH_CORE, 'Http', 'RouteMatcher.php');
+    require Path::join(PATH_CORE, 'System', 'Config.php');
 
     // Register the autoloader for extensions installed under PATH_EXTENSIONS.
     // Composer cannot see these, as they may be installed after composer ran.
@@ -372,7 +416,7 @@ function init(): void
     define('SYSTEM_URL', $scheme . $url);
 
     // Set the default interface.
-    define('BIND_TO', Tools::getDefaultInterface());
+    define('BIND_TO', FOSSBilling\Core\Utils\Network::getDefaultInterface());
 
     // Load the DI container.
     global $di;
@@ -380,6 +424,7 @@ function init(): void
 
     if (!Environment::isCLI() && !Environment::isTesting()) {
         $di['update_finalization']->finalizePendingUpdate();
+        $di['update_finalization']->acquireRuntimeLock();
     }
 
     // Now that the config file is loaded, we can enable Sentry.

@@ -16,9 +16,6 @@ parameters:
 		- src/extensions/managers/Whm/Whm.php
 		- src/data/cache (?)
 		- '*/tests/*'
-	universalObjectCratesClasses:
-		- RedBeanPHP\SimpleModel
-		- RedBeanPHP\OODBBean
 	ignoreErrors:
 		- '#^Function __trans not found\.$#'
 		- '#^Function __pluralTrans not found\.$#'

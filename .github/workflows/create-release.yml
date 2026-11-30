@@ -50,7 +50,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
           TARGET_REF: ${{ inputs.target_ref }}
         run: |
-          if [[ ! "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "${RELEASE_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "Release version must be valid SemVer without a leading v."
             exit 1
           fi
@@ -61,7 +61,7 @@ jobs:
           fi
 
       - name: 'Checkout Repository'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ inputs.target_ref }}
@@ -119,9 +119,9 @@ jobs:
 
       - name: 'Set up Node.js for Copilot CLI'
         if: ${{ inputs.release_notes == 'copilot' }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        uses: actions/setup-node@v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: 'npm'
       - name: 'Install Copilot CLI'
         if: ${{ inputs.release_notes == 'copilot' }}
@@ -180,11 +180,11 @@ jobs:
         run: echo "CACHE_IMAGE=ghcr.io/${GITHUB_REPOSITORY@L}-build-cache" >> "${GITHUB_ENV}"
 
       - name: 'Set up Docker Buildx'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        uses: docker/setup-buildx-action@v4.4.1
 
       - name: 'Build Release Artifact'
         id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        uses: docker/build-push-action@v7.4.0
         with:
           build-args: |
             FOSSBILLING_VERSION=${{ inputs.version }}
@@ -195,13 +195,26 @@ jobs:
           outputs: type=local,dest=./release-tree
           provenance: false
 
+      - name: 'Verify Manifest Versions'
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        working-directory: ./release-tree
+        run: |
+          total=$(find src/modules -mindepth 2 -maxdepth 2 -name manifest.json | wc -l)
+          stamped=$(grep -rl "\"version\": \"${RELEASE_VERSION}\"" src/modules --include=manifest.json | wc -l)
+          if [ "${stamped}" -ne "${total}" ]; then
+            echo "Manifest version stamping failed: ${stamped}/${total} manifests carry ${RELEASE_VERSION}."
+            exit 1
+          fi
+          echo "Verified ${total} module manifests carry the release version."
+
       - name: 'Create Release Archive'
         id: archive
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           mkdir -p ../dist
-          zip -qr "../dist/FOSSBilling-${RELEASE_VERSION}.zip" .
+          zip -qr "../dist/FOSSBilling-${RELEASE_VERSION}.zip" . -x '.update-lock' '.update-extraction-pending' 'data/uploads/.update-runtime.lock' 'data/update-finalization.*' 'config.php' 'config.old.php'
 
           echo "FOSSBILLING_RELEASE_DIGEST=sha256:$(sha256sum "../dist/FOSSBilling-${RELEASE_VERSION}.zip" | awk '{print $1}')" >> "$GITHUB_ENV"
         working-directory: ./release-tree
@@ -228,17 +241,22 @@ jobs:
         # what api.fossbilling.net's `download_url` should point update clients to.
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
-          AWS_S3_ENDPOINT: ${{ vars.CF_R2_ENDPOINT_URL }}
-          AWS_S3_BUCKET: ${{ vars.CF_R2_DOWNLOAD_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          AWS_S3_BUCKET: ${{ vars.CLOUDFLARE_R2_DOWNLOAD_BUCKET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           AWS_REGION: 'auto'
         run: |
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "::error::CLOUDFLARE_ACCOUNT_ID repository variable is not set. Set it under repository Settings > Variables > Actions."
+            exit 1
+          fi
+
           asset="./dist/FOSSBilling-${RELEASE_VERSION}.zip"
           key="releases/${RELEASE_VERSION}/FOSSBilling-${RELEASE_VERSION}.zip"
 
           aws s3 cp "${asset}" "s3://${AWS_S3_BUCKET}/${key}" \
-            --endpoint-url "${AWS_S3_ENDPOINT}" \
+            --endpoint-url "https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com" \
             --metadata="digest=${FOSSBILLING_RELEASE_DIGEST},version=${RELEASE_VERSION}" \
             --no-progress
 

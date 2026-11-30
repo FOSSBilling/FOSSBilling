@@ -13,8 +13,8 @@ namespace Box\Mod\Invoice\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Invoice\Repository\InvoiceRepository::class)]
 #[ORM\Table(name: 'invoice')]
@@ -67,6 +67,9 @@ class Invoice implements TimestampInterface
 
     #[ORM\Column(name: 'base_refund', type: Types::DECIMAL, precision: 18, scale: 2, nullable: true)]
     private ?string $baseRefund = null;
+
+    #[ORM\Column(name: 'base_refund_tax', type: Types::DECIMAL, precision: 18, scale: 2, nullable: true)]
+    private ?string $baseRefundTax = null;
 
     #[ORM\Column(type: Types::DECIMAL, precision: 18, scale: 2, nullable: true)]
     private ?string $refund = null;
@@ -156,23 +159,56 @@ class Invoice implements TimestampInterface
     #[ORM\Column(type: Types::BOOLEAN, options: ['default' => false])]
     private bool $issued = false;
 
+    #[ORM\Column(name: 'subscription_payment_draft', type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $subscriptionPaymentDraft = false;
+
+    public function isSubscriptionPaymentDraft(): bool
+    {
+        return $this->subscriptionPaymentDraft;
+    }
+
+    public function setSubscriptionPaymentDraft(): void
+    {
+        $this->subscriptionPaymentDraft = true;
+    }
+
+    /** @var array<int, string|null>|null Expiry quoted for each order in a cron draft. */
+    #[ORM\Column(name: 'cron_renewal_expiries', type: Types::JSON, nullable: true)]
+    private ?array $cronRenewalExpiries = null;
+
+    /** @return array<int, string|null>|null */
+    public function getCronRenewalExpiries(): ?array
+    {
+        return $this->cronRenewalExpiries;
+    }
+
+    /** @param array<int, string|null> $expiries */
+    public function setCronRenewalExpiries(array $expiries): void
+    {
+        $this->cronRenewalExpiries = $expiries;
+    }
+
+    // 0: no pending event; 1: retry credit first; 2: event only; bit 4: email queued.
+    #[ORM\Column(name: 'issue_notification_state', type: Types::SMALLINT, options: ['default' => 0])]
+    private int $issueNotificationState = 0;
+
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $taxname = null;
 
     #[ORM\Column(type: Types::STRING, length: 35, nullable: true)]
     private ?string $taxrate = null;
 
-    #[ORM\Column(name: 'due_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $dueAt = null;
+    #[ORM\Column(name: 'due_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $dueAt = null;
 
-    #[ORM\Column(name: 'reminded_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $remindedAt = null;
+    #[ORM\Column(name: 'reminded_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $remindedAt = null;
 
-    #[ORM\Column(name: 'paid_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $paidAt = null;
+    #[ORM\Column(name: 'paid_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $paidAt = null;
 
-    #[ORM\Column(name: 'hash_expires_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $hashExpiresAt = null;
+    #[ORM\Column(name: 'hash_expires_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $hashExpiresAt = null;
 
     public function getId(): ?int
     {
@@ -283,6 +319,18 @@ class Invoice implements TimestampInterface
     public function setBaseRefund(string|int|float|null $baseRefund): self
     {
         $this->baseRefund = $baseRefund === null ? null : (string) $baseRefund;
+
+        return $this;
+    }
+
+    public function getBaseRefundTax(): ?string
+    {
+        return $this->baseRefundTax;
+    }
+
+    public function setBaseRefundTax(string|int|float|null $baseRefundTax): self
+    {
+        $this->baseRefundTax = $baseRefundTax === null ? null : (string) $baseRefundTax;
 
         return $this;
     }
@@ -635,6 +683,18 @@ class Invoice implements TimestampInterface
         return $this;
     }
 
+    public function getIssueNotificationState(): int
+    {
+        return $this->issueNotificationState;
+    }
+
+    public function setIssueNotificationState(int $state): self
+    {
+        $this->issueNotificationState = $state;
+
+        return $this;
+    }
+
     public function getTaxname(): ?string
     {
         return $this->taxname;
@@ -659,48 +719,48 @@ class Invoice implements TimestampInterface
         return $this;
     }
 
-    public function getDueAt(): ?\DateTime
+    public function getDueAt(): ?\DateTimeImmutable
     {
         return $this->dueAt;
     }
 
-    public function setDueAt(?\DateTime $dueAt): self
+    public function setDueAt(?\DateTimeImmutable $dueAt): self
     {
         $this->dueAt = $dueAt;
 
         return $this;
     }
 
-    public function getRemindedAt(): ?\DateTime
+    public function getRemindedAt(): ?\DateTimeImmutable
     {
         return $this->remindedAt;
     }
 
-    public function setRemindedAt(?\DateTime $remindedAt): self
+    public function setRemindedAt(?\DateTimeImmutable $remindedAt): self
     {
         $this->remindedAt = $remindedAt;
 
         return $this;
     }
 
-    public function getPaidAt(): ?\DateTime
+    public function getPaidAt(): ?\DateTimeImmutable
     {
         return $this->paidAt;
     }
 
-    public function setPaidAt(?\DateTime $paidAt): self
+    public function setPaidAt(?\DateTimeImmutable $paidAt): self
     {
         $this->paidAt = $paidAt;
 
         return $this;
     }
 
-    public function getHashExpiresAt(): ?\DateTime
+    public function getHashExpiresAt(): ?\DateTimeImmutable
     {
         return $this->hashExpiresAt;
     }
 
-    public function setHashExpiresAt(?\DateTime $hashExpiresAt): self
+    public function setHashExpiresAt(?\DateTimeImmutable $hashExpiresAt): self
     {
         $this->hashExpiresAt = $hashExpiresAt;
 

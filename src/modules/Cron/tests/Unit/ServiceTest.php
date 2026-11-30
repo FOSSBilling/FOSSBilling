@@ -14,8 +14,8 @@ use Box\Mod\Cron\Service;
 use Box\Mod\System\Entity\Setting;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\Tools\SchemaTool;
-use FOSSBilling\Doctrine\EntityManagerFactory;
-use FOSSBilling\Events\Event;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Events\Event;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 
@@ -47,18 +47,17 @@ test('getDi returns dependency injection container', function (): void {
     expect($getDi)->toEqual($di);
 });
 
-test('getCronInfo returns cron information array', function (): void {
+test('getCronInfo formats the last execution timestamp', function (): void {
     $systemServiceMock = Mockery::mock(Box\Mod\System\Service::class);
     $systemServiceMock->shouldReceive('getParamValue')
-        ->atLeast()->once();
+        ->once()->with('last_cron_exec')->andReturn('2026-07-19 10:00:00.123456');
 
     $di = container();
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $systemServiceMock);
     $service = new Service();
     $service->setDi($di);
 
-    $result = $service->getCronInfo();
-    expect($result)->toBeArray();
+    expect($service->getCronInfo())->toHaveKey('last_cron_exec', '2026-07-19 10:00:00');
 });
 
 test('getLastExecutionTime returns string timestamp', function (): void {
@@ -118,7 +117,6 @@ test('runCrons clears cached setting misses between tasks', function (): void {
 
         $di = container();
         $di['em'] = $entityManager;
-        $di['dbal'] = $connection;
         $systemService = new Box\Mod\System\Service();
         $systemService->setDi($di);
 
@@ -149,6 +147,7 @@ test('runCrons clears cached setting misses between tasks', function (): void {
         };
 
         $updateFinalization = Mockery::mock();
+        $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
         $updateFinalization->shouldReceive('isRequired')->once()->andReturnFalse();
         $updateFinalization->shouldReceive('healSchemaDrift')->once()->andReturnNull();
         $di['api_system'] = $api;
@@ -174,6 +173,7 @@ test('runCrons clears cached setting misses between tasks', function (): void {
 
 test('runCrons isolates failures in core batch tasks', function (string $failedTask): void {
     $updateFinalization = Mockery::mock();
+    $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
     $updateFinalization->shouldReceive('isRequired')->once()->andReturnFalse();
     $updateFinalization->shouldReceive('healSchemaDrift')->once()->andReturnNull();
 
@@ -220,6 +220,7 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
         ->and($positions['invoice_batch_send_reminders'])
         ->toBeLessThan($positions['invoice_batch_invoke_due_event'])
         ->and($api->methods)->toContain('email_batch_sendmail')
+        ->and(end($api->methods))->toBe('support_batch_ticket_retry_close_events')
         ->and(array_map(static fn (Event $event): string => $event::class, $eventDispatcher->events))
         ->toBe([
             Box\Mod\Cron\Event\BeforeAdminCronRunEvent::class,
@@ -229,11 +230,14 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
     'invoice generation' => 'invoice_batch_generate',
     'invoice reminders' => 'invoice_batch_send_reminders',
     'invoice due events' => 'invoice_batch_invoke_due_event',
+    'saved card charges' => 'invoice_batch_charge_saved_cards',
     'order suspension warning' => 'order_batch_send_suspension_warnings',
     'order suspension' => 'order_batch_suspend_expired',
     'order cancellation' => 'order_batch_cancel_suspended',
     'order cancellation (unpaid)' => 'order_batch_cancel_unpaid',
+    'order cancellation requests' => 'order_batch_process_cancel_requests',
     'support ticket auto-close' => 'support_batch_ticket_auto_close',
+    'support close delivery' => 'support_batch_ticket_retry_close_events',
     'password reminder expiry' => 'client_batch_expire_password_reminders',
     'cart expiry' => 'cart_batch_expire',
     'email queue' => 'email_batch_sendmail',
@@ -241,6 +245,7 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
 
 test('runCrons restores the previous cron context when update finalization interrupts execution', function (): void {
     $updateFinalization = Mockery::mock()->shouldIgnoreMissing();
+    $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
     $updateFinalization->shouldReceive('isRequired')->once()->andReturn(true);
 
     $di = container();
@@ -251,7 +256,7 @@ test('runCrons restores the previous cron context when update finalization inter
 
     try {
         $service->runCrons();
-    } catch (FOSSBilling\InformationException) {
+    } catch (FOSSBilling\Core\Exception\InformationException) {
         // Expected: update finalization is pending, cron tasks are skipped.
     }
 
@@ -263,6 +268,7 @@ test('runCrons still executes tasks when schema drift healing fails', function (
     // running against the live schema, exactly as before the healing existed.
     // @see https://github.com/FOSSBilling/FOSSBilling/issues/4392
     $updateFinalization = Mockery::mock();
+    $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
     $updateFinalization->shouldReceive('isRequired')->once()->andReturnFalse();
     $updateFinalization->shouldReceive('healSchemaDrift')->once()->andThrow(new RuntimeException('lock unavailable'));
 

@@ -16,9 +16,10 @@ use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 /**
  * A support ticket. Cross-module fields (Client, Helpdesk FK) are stored as
@@ -31,7 +32,7 @@ use FOSSBilling\Interfaces\TimestampInterface;
 #[ORM\Index(name: 'idx_ticket_client', columns: ['client_id'])]
 #[ORM\Index(name: 'access_hash_idx', columns: ['access_hash'])]
 #[ORM\HasLifecycleCallbacks]
-class SupportTicket implements ApiArrayInterface, TimestampInterface
+class SupportTicket implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -112,7 +113,7 @@ class SupportTicket implements ApiArrayInterface, TimestampInterface
         $this->notes = new ArrayCollection();
     }
 
-    public function toApiArray(\Box\Mod\Client\Entity\Client|\Box\Mod\Staff\Entity\Admin|\FOSSBilling\Identity\Guest|null $identity = null): array
+    public function toApiArray(\Box\Mod\Client\Entity\Client|\Box\Mod\Staff\Entity\Admin|\FOSSBilling\Core\Identity\Guest|null $identity = null): array
     {
         $data = [
             'id' => $this->id,
@@ -129,8 +130,8 @@ class SupportTicket implements ApiArrayInterface, TimestampInterface
             'rel_task' => $this->relTask,
             'rel_new_value' => $this->relNewValue,
             'rel_status' => $this->relStatus,
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
 
         if (!empty($data['access_hash'])) {
@@ -180,7 +181,7 @@ class SupportTicket implements ApiArrayInterface, TimestampInterface
 
         $helpdesk = $this->helpdesk;
         if (!$helpdesk instanceof Helpdesk) {
-            throw new \FOSSBilling\Exception('Helpdesk invalid');
+            throw new \FOSSBilling\Core\Exception\BaseException('Helpdesk invalid');
         }
 
         return $helpdesk->canReopen();

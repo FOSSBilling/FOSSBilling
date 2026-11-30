@@ -15,7 +15,7 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\ProductCategory;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\SortOptions;
 
 class ProductRepository extends EntityRepository
 {
@@ -69,6 +69,16 @@ class ProductRepository extends EntityRepository
         if (!empty($data['type'])) {
             $qb->andWhere('p.type = :type')
                 ->setParameter('type', $data['type']);
+        }
+
+        if (!empty($data['status'])) {
+            $qb->andWhere('p.status = :status')
+                ->setParameter('status', $data['status']);
+        }
+
+        if (!($data['show_hidden'] ?? true)) {
+            $qb->andWhere('p.hidden = :hidden')
+                ->setParameter('hidden', false);
         }
 
         $rows = $qb->orderBy('p.id', \SortDirection::Ascending)

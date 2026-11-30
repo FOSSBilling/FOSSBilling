@@ -20,7 +20,7 @@ use function Tests\Helpers\setEntityId;
 test('maps tax table without changing columns', function (): void {
     $config = ORMSetup::createAttributeMetadataConfig([dirname(__DIR__, 3) . '/Entity'], true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
     $entityManager = new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]), $config);
 
     $meta = $entityManager->getClassMetadata(Tax::class);
@@ -63,8 +63,8 @@ test('tax toApiArray matches the legacy RedBeanPHP toArray keys', function (): v
     $entity->setCountry('US');
     $entity->setState('CA');
     $entity->setTaxrate('8.25');
-    $entity->setCreatedAt(new DateTime('2026-01-02 03:04:05'));
-    $entity->setUpdatedAt(new DateTime('2026-01-02 03:04:05'));
+    $entity->setCreatedAt(new DateTimeImmutable('2026-01-02 03:04:05'));
+    $entity->setUpdatedAt(new DateTimeImmutable('2026-01-02 03:04:05'));
 
     expect($entity->toApiArray())->toBe([
         'id' => 5,

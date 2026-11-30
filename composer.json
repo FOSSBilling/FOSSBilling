@@ -18,7 +18,11 @@
     "homepage": "https://fossbilling.org",
     "scripts": {
         "post-install-cmd": [
-            "php src/vendor/symfony/intl/Resources/bin/compress || true"
+            "php src/vendor/symfony/intl/Resources/bin/compress || true",
+            "php tools/composer/sync-rector-phpdoc-parser.php || true"
+        ],
+        "post-update-cmd": [
+            "php tools/composer/sync-rector-phpdoc-parser.php || true"
         ],
         "extensions:install": "php src/install-extension-dependencies.php",
         "test": "pest --test-directory ../tests",
@@ -48,10 +52,11 @@
         "ext-zip": "*",
         "ext-zlib": "*",
         "composer/composer": "^2.8.12",
-        "dicebear/core": "^10.0",
-        "dicebear/styles": "^10.0",
+        "composer/semver": "^3.5",
+        "dicebear/core": "^11.0",
+        "dicebear/styles": "^11.0",
         "doctrine/dbal": "^4.5",
-        "doctrine/orm": "^3.7",
+        "doctrine/orm": "^3.8",
         "dompdf/dompdf": "^3.1.4",
         "egulias/email-validator": "^4.0.4",
         "filp/whoops": "^2.18.4",
@@ -61,10 +66,9 @@
         "mattketmo/email-checker": "^3.0",
         "maxmind-db/reader": "^1.13.1",
         "monolog/monolog": "^3.9",
-        "nelexa/zip": "^4.0.2",
         "php-debugbar/php-debugbar": "^3.0.0",
         "php-debugbar/twig-bridge": "^2.0.0",
-        "phpmyadmin/motranslator": "^6.0.0",
+        "phpmyadmin/motranslator": "6.0.x-dev#1ba5f5579f0f1ba5befd9c975610b304d5494a87",
         "pimple/pimple": "^3.6",
         "prinsfrank/standards": "^3.15",
         "sentry/sentry": "^4.19.1",
@@ -93,6 +97,7 @@
         "mockery/mockery": "^1.6",
         "pestphp/pest": "^4.0",
         "phpstan/extension-installer": "^1.4.3",
+        "phpstan/phpdoc-parser": "^2.4",
         "phpstan/phpstan": "^2.1.33",
         "phpstan/phpstan-deprecation-rules": "^2.0.3",
         "rector/rector": "^2.3"
@@ -100,6 +105,7 @@
     "autoload": {
         "psr-4": {
             "FOSSBilling\\": "src/library/FOSSBilling/",
+            "FOSSBilling\\Core\\": "src/core/",
             "Box\\Mod\\": "src/modules/"
         },
         "classmap": [

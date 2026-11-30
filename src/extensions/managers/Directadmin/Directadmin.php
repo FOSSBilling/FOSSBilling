@@ -146,7 +146,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      */
     public function getPort(): int
     {
-        return \FOSSBilling\Tools::normalizePort($this->_config['port'] ?? null, 2222);
+        return \FOSSBilling\Core\Utils\Normalizer::normalizePort($this->_config['port'] ?? null, 2222);
     }
 
     /**
@@ -423,8 +423,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
     }
 
     /**
-     * Synchronizes the server account with the DirectAdmin server.
-     * This method currently does nothing and simply returns the account as is.
+     * Account synchronization is not supported by this manager.
      *
      * @param \FOSSBilling\Extension\Contract\Server\Account $account the server account
      *
@@ -539,16 +538,13 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      */
     private function request(string $command, array $fields = [], bool $post = true, string $asUser = ''): array
     {
-        $verifyTls = \FOSSBilling\Tools::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
+        $verifyTls = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
 
         // Get the host from the configuration
         $host = $this->_config['host'];
 
         // Determine the protocol based on the 'secure' configuration option
         $protocol = $this->_config['secure'] ? 'https://' : 'http://';
-
-        // Build the field string for the request
-        $field_string = http_build_query($fields);
 
         // Support login-as for non-admin functions
         $username = $this->_config['username'];
@@ -565,7 +561,10 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
         ]);
 
         // Construct the URL for the request
-        $url = $protocol . $host . ':' . $this->getPort() . '/CMD_' . $command . '?' . $field_string;
+        $url = $protocol . $host . ':' . $this->getPort() . '/CMD_' . $command;
+        if (!$post && $fields !== []) {
+            $url .= '?' . http_build_query($fields);
+        }
 
         // Log the URL for debugging purposes
         $this->getLog()->debug($url);
@@ -751,7 +750,7 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
             return $default;
         }
 
-        return \FOSSBilling\Tools::normalizeBoolean($value) ? 'ON' : 'OFF';
+        return \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($value) ? 'ON' : 'OFF';
     }
 
     /**
@@ -765,13 +764,14 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      */
     private function getAccountInfo(\FOSSBilling\Extension\Contract\Server\Account $account): array
     {
+        // CMD_API_SHOW_USER_CONFIG only accepts the `user` parameter.
         $fields = [
-            'action' => 'create',
-            'add' => 'Submit',
             'user' => $account->getUsername(),
         ];
 
-        return $this->request('API_SHOW_USER_CONFIG', $fields);
+        // CMD_API_SHOW_USER_CONFIG is documented as GET-only by DirectAdmin,
+        // so the user parameter must travel in the query string.
+        return $this->request('API_SHOW_USER_CONFIG', $fields, false);
     }
 
     /**
@@ -783,7 +783,8 @@ class Directadmin extends \FOSSBilling\Extension\Contract\Server\Manager
      */
     private function getUserPackages(): array
     {
-        $results = $this->request('API_PACKAGES_USER');
+        // CMD_API_PACKAGES_USER is documented as GET-only by DirectAdmin.
+        $results = $this->request('API_PACKAGES_USER', [], false);
 
         if (isset($results['error']) && $results['error'] == 1) {
             throw new \FOSSBilling\Extension\Contract\Server\Exception('Failed to retrieve user packages: ' . $results['text'] . ': ' . $results['details']);

@@ -83,7 +83,7 @@ test('throws exception when getting pricing for tld not found', function (): voi
     $serviceMock->shouldReceive('tldToApiArray')
         ->never();
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
 
     $di = container();
     $di['validator'] = $validatorMock;
@@ -95,7 +95,30 @@ test('throws exception when getting pricing for tld not found', function (): voi
     ];
 
     expect(fn () => $guestApi->pricing($data))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
+});
+
+test('throws exception when getting pricing for inactive tld', function (): void {
+    $guestApi = apiEndpoint(new Guest());
+    $tld = new Tld();
+    $tld->setActive(false);
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('tldFindOneByTld')
+        ->once()
+        ->andReturn($tld);
+    $serviceMock->shouldReceive('tldToApiArray')
+        ->never();
+
+    $di = container();
+    $guestApi->setDi($di);
+    $guestApi->setService($serviceMock);
+
+    $data = [
+        'tld' => '.com',
+    ];
+
+    expect(fn () => $guestApi->pricing($data))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'TLD is not active.');
 });
 
 test('checks domain availability', function (): void {
@@ -113,7 +136,7 @@ test('checks domain availability', function (): void {
 
     $guestApi->setService($serviceMock);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(true);
@@ -134,7 +157,7 @@ test('checks domain availability', function (): void {
 test('throws exception when checking sld not valid', function (): void {
     $guestApi = apiEndpoint(new Guest());
     $api = apiEndpoint(new Guest());
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(false);
@@ -149,12 +172,12 @@ test('throws exception when checking sld not valid', function (): void {
     ];
 
     expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('invalid sld error carries the raw domain value', function (): void {
     $guestApi = apiEndpoint(new Guest());
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(false);
@@ -164,7 +187,7 @@ test('invalid sld error carries the raw domain value', function (): void {
     $guestApi->setDi($di);
 
     expect(fn (): bool => $guestApi->check(['tld' => '.com', 'sld' => 'ex&ample']))
-        ->toThrow(FOSSBilling\InformationException::class, 'Domain ex&ample is invalid');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Domain ex&ample is invalid');
 });
 
 test('throws exception when checking tld not found', function (): void {
@@ -179,7 +202,7 @@ test('throws exception when checking tld not found', function (): void {
 
     $guestApi->setService($serviceMock);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(true);
@@ -194,10 +217,10 @@ test('throws exception when checking tld not found', function (): void {
     ];
 
     expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('throws exception when checking domain not available', function (): void {
+test('returns false when the domain is not available', function (): void {
     $guestApi = apiEndpoint(new Guest());
     $api = apiEndpoint(new Guest());
     $tld = new Tld();
@@ -212,7 +235,7 @@ test('throws exception when checking domain not available', function (): void {
 
     $guestApi->setService($serviceMock);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(true);
@@ -226,9 +249,40 @@ test('throws exception when checking domain not available', function (): void {
         'sld' => 'example',
     ];
 
-    expect(fn (): bool => $guestApi->check($data))
-        ->toThrow(FOSSBilling\Exception::class);
+    expect($guestApi->check($data))->toBeFalse();
 });
+
+test('propagates service failures when checking domain availability', function (Throwable $failure, int $expectedCode): void {
+    $guestApi = apiEndpoint(new Guest());
+    $tld = new Tld();
+    $tld->setActive(true);
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('tldFindOneByTld')
+        ->once()
+        ->andReturn($tld);
+    $serviceMock->shouldReceive('isDomainAvailable')
+        ->once()
+        ->andThrow($failure);
+
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
+    $validatorMock->shouldReceive('isSldValid')
+        ->once()
+        ->andReturn(true);
+
+    $di = container();
+    $di['validator'] = $validatorMock;
+    $guestApi->setDi($di);
+    $guestApi->setService($serviceMock);
+
+    expect(fn (): bool => $guestApi->check(['tld' => '.com', 'sld' => 'example']))
+        ->toThrow(function (FOSSBilling\Core\Exception\BaseException $e) use ($failure, $expectedCode): void {
+            expect($e)->toBe($failure);
+            expect($e->getCode())->toBe($expectedCode);
+        });
+})->with([
+    'TLD does not allow registration' => [new FOSSBilling\Core\Exception\InformationException('Domain cannot be registered', null, 403), 403],
+    'registrar cannot determine availability' => [new Registrar_Exception('Unable to determine the availability of :domain via RDAP', [':domain' => 'example']), 0],
+]);
 
 test('throws exception when checking an inactive tld', function (): void {
     $guestApi = apiEndpoint(new Guest());
@@ -242,7 +296,7 @@ test('throws exception when checking an inactive tld', function (): void {
     $serviceMock->shouldReceive('isDomainAvailable')
         ->never();
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->once()
         ->andReturn(true);
@@ -253,7 +307,7 @@ test('throws exception when checking an inactive tld', function (): void {
     $guestApi->setService($serviceMock);
 
     expect(fn (): bool => $guestApi->check(['tld' => '.com', 'sld' => 'example']))
-        ->toThrow(FOSSBilling\InformationException::class, 'TLD is not active');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'TLD is not active');
 });
 
 test('checks if domain can be transferred', function (): void {
@@ -269,7 +323,7 @@ test('checks if domain can be transferred', function (): void {
         ->atLeast()->once()
         ->andReturn(true);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
 
     $di = container();
     $di['validator'] = $validatorMock;
@@ -296,7 +350,7 @@ test('throws exception when checking transfer for tld not found', function (): v
     $serviceMock->shouldReceive('canBeTransferred')
         ->never();
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
 
     $di = container();
     $di['validator'] = $validatorMock;
@@ -309,10 +363,10 @@ test('throws exception when checking transfer for tld not found', function (): v
     ];
 
     expect(fn (): bool => $guestApi->can_be_transferred($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('throws exception when checking domain cannot be transferred', function (): void {
+test('returns false when the registrar refuses the transfer', function (): void {
     $guestApi = apiEndpoint(new Guest());
     $api = apiEndpoint(new Guest());
     $tld = new Tld();
@@ -325,7 +379,7 @@ test('throws exception when checking domain cannot be transferred', function ():
         ->atLeast()->once()
         ->andReturn(false);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
 
     $di = container();
     $di['validator'] = $validatorMock;
@@ -337,6 +391,47 @@ test('throws exception when checking domain cannot be transferred', function ():
         'sld' => 'example',
     ];
 
-    expect(fn (): bool => $guestApi->can_be_transferred($data))
-        ->toThrow(FOSSBilling\Exception::class);
+    expect($guestApi->can_be_transferred($data))->toBeFalse();
+});
+
+test('propagates service failures when checking a transfer', function (Throwable $failure, int $expectedCode): void {
+    $guestApi = apiEndpoint(new Guest());
+    $tld = new Tld();
+    $tld->setActive(true);
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('tldFindOneByTld')
+        ->once()
+        ->andReturn($tld);
+    $serviceMock->shouldReceive('canBeTransferred')
+        ->once()
+        ->andThrow($failure);
+
+    $di = container();
+    $guestApi->setDi($di);
+    $guestApi->setService($serviceMock);
+
+    expect(fn (): bool => $guestApi->can_be_transferred(['tld' => '.com', 'sld' => 'example']))
+        ->toThrow(function (FOSSBilling\Core\Exception\BaseException $e) use ($failure, $expectedCode): void {
+            expect($e)->toBe($failure);
+            expect($e->getCode())->toBe($expectedCode);
+        });
+})->with([
+    'TLD does not allow transfers' => [new FOSSBilling\Core\Exception\InformationException('Domain cannot be transferred', null, 403), 403],
+    'registrar cannot determine transferability' => [new Registrar_Exception('Failed to :action: with the :type: registrar, check the error logs for further details', [':action:' => 'domains/validate-transfer', ':type:' => 'ResellerClub']), 0],
+]);
+
+test('omits timestamps from the guest TLD pricing response', function (): void {
+    $tld = new Tld();
+    $tld->setTld('.com');
+    $tld->setCreatedAt(new DateTimeImmutable('2026-07-19 10:00:00'));
+    $tld->setUpdatedAt(new DateTimeImmutable('2026-07-19 10:01:00'));
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn($tld);
+    $api = apiEndpoint(new Guest());
+    $api->setService($service);
+
+    expect($api->pricing(['tld' => '.com']))->toHaveKey('tld', '.com')
+        ->not->toHaveKey('created_at')
+        ->not->toHaveKey('updated_at');
 });

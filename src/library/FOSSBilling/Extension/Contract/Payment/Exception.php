@@ -8,13 +8,12 @@ declare(strict_types=1);
  * @copyright FOSSBilling (https://www.fossbilling.org)
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
-
 namespace FOSSBilling\Extension\Contract\Payment;
 
-class Exception extends \FOSSBilling\Exception
+class Exception extends \FOSSBilling\Core\Exception\BaseException
 {
     /**
-     * Creates a new translated exception, using the \FOSSBilling\Exception class.
+     * Creates a new translated exception, using the FOSSBilling\Core\Exception\BaseException class.
      *
      * @param string         $message   error message
      * @param array|int|null $variables translation variables, or the exception code
@@ -23,13 +22,13 @@ class Exception extends \FOSSBilling\Exception
      *                                  rather than failing and hiding the error)
      * @param int            $code      the exception code
      */
-    public function __construct(string $message, array|int|null $variables = null, int $code = 0)
+    public function __construct(string $message, array|int|null $variables = null, int $code = 0, ?string $from = null)
     {
         if (is_int($variables)) {
             $code = $variables;
             $variables = null;
         }
 
-        parent::__construct($message, $variables, $code, true);
+        parent::__construct($message, $variables, $code, true, $from);
     }
 }

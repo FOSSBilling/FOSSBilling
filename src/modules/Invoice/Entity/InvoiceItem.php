@@ -13,9 +13,10 @@ namespace Box\Mod\Invoice\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Invoice\Repository\InvoiceItemRepository::class)]
 #[ORM\Table(name: 'invoice_item')]
@@ -29,13 +30,22 @@ use FOSSBilling\Interfaces\TimestampInterface;
 // supportsColumnLengthIndexes() is false there), so the index they create is the full,
 // unprefixed 5-column index - strictly more capable than MySQL's, not narrower. The one cost:
 // that option can't round-trip through SQLite/PostgreSQL schema introspection, so
-// FOSSBilling\Doctrine\SchemaSynchronizer::sync() permanently reports this one index as an
+// FOSSBilling\Core\Doctrine\SchemaSynchronizer::sync() permanently reports this one index as an
 // "existing structural difference" on every sync against an otherwise fully-current PG/SQLite
 // database - harmless (skipped items are never applied, see SchemaSynchronizer's docblock), but
 // worth knowing before treating a nonzero skip count as evidence of drift on those platforms.
 #[ORM\Index(name: 'invoice_item_pending_renewal_idx', columns: ['rel_id', 'type', 'task', 'status', 'invoice_id'], options: ['lengths' => [20, null, null, null, null]])]
+// Typed order linkage, replacing rel_id for every database predicate that joins
+// invoice items to orders (see https://github.com/FOSSBilling/FOSSBilling/issues/4688):
+// rel_id is TEXT holding order ids as strings (plus invoice ids and hook_call JSON),
+// so comparing it to client_order.id converts the column per row and can never use
+// the index above - and the fix can't be a charset cast either, since legacy installs
+// are utf8mb3 while fresh ones are utf8mb4. An integer-to-integer predicate on this
+// BIGINT column can use an index on every platform with no charset involvement. rel_id
+// stays populated (dual-write) as the generic legacy reference and API field.
+#[ORM\Index(name: 'invoice_item_order_lookup_idx', columns: ['order_id', 'type', 'task', 'status', 'invoice_id'])]
 #[ORM\HasLifecycleCallbacks]
-class InvoiceItem implements ApiArrayInterface, TimestampInterface
+class InvoiceItem implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -67,6 +77,9 @@ class InvoiceItem implements ApiArrayInterface, TimestampInterface
 
     #[ORM\Column(name: 'rel_id', type: Types::TEXT, nullable: true)]
     private ?string $relId = null;
+
+    #[ORM\Column(name: 'order_id', type: Types::BIGINT, nullable: true)]
+    private ?int $orderId = null;
 
     #[ORM\Column(name: 'refunded_item_id', type: Types::BIGINT, nullable: true)]
     private ?int $refundedItemId = null;
@@ -138,6 +151,18 @@ class InvoiceItem implements ApiArrayInterface, TimestampInterface
     public function setRelId(?string $relId): self
     {
         $this->relId = $relId;
+
+        return $this;
+    }
+
+    public function getOrderId(): ?int
+    {
+        return $this->orderId;
+    }
+
+    public function setOrderId(?int $orderId): self
+    {
+        $this->orderId = $orderId;
 
         return $this;
     }
@@ -291,8 +316,8 @@ class InvoiceItem implements ApiArrayInterface, TimestampInterface
             'charged' => (int) $this->charged,
             'taxed' => (int) $this->taxed,
             'attempts' => $this->attempts,
-            'created_at' => $this->createdAt?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->updatedAt?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->createdAt),
+            'updated_at' => DateTimeFormat::format($this->updatedAt),
         ];
     }
 }

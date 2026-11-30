@@ -108,7 +108,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
             $params[$contactType . '_FirstName'] = $c->getFirstName();
             $params[$contactType . '_LastName'] = $c->getLastName();
             $params[$contactType . '_Email'] = $c->getEmail();
-            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . $c->getTel();
+            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
             $params[$contactType . '_Street'] = $c->getAddress1();
             $params[$contactType . '_Street2'] = $c->getAddress2();
             $params[$contactType . '_Street3'] = $c->getAddress3();
@@ -137,7 +137,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
             $params[$contactType . '_FirstName'] = $c->getFirstName();
             $params[$contactType . '_LastName'] = $c->getLastName();
             $params[$contactType . '_Email'] = $c->getEmail();
-            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . $c->getTel();
+            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
             $params[$contactType . '_Street'] = $c->getAddress1();
             $params[$contactType . '_Street2'] = $c->getAddress2();
             $params[$contactType . '_Street3'] = $c->getAddress3();
@@ -202,7 +202,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
             $params[$contactType . '_FirstName'] = $c->getFirstName();
             $params[$contactType . '_LastName'] = $c->getLastName();
             $params[$contactType . '_Email'] = $c->getEmail();
-            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . $c->getTel();
+            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
             $params[$contactType . '_Street'] = $c->getAddress1();
             $params[$contactType . '_Street2'] = $c->getAddress2();
             $params[$contactType . '_Street3'] = $c->getAddress3();
@@ -404,7 +404,7 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
     private function _createDomainObj($result, \FOSSBilling\Extension\Contract\Registrar\Domain $domain)
     {
         $type = 'contacts_registrant_';
-        $tel = explode('.', (string) $result[$type . 'phonenumber']);
+        $tel = explode('.', (string) ($result[$type . 'phonenumber'] ?? ''), 2);
         $name = '';
 
         // domain specific
@@ -418,8 +418,8 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
         if (!array_key_exists($type . 'organization', $result)) {
             $result[$type . 'organization'] = '';
         }
-        if ($domain->getTld() == 'fr') {
-            $name = $result[$type . 'dotfrcontactentityname'];
+        if ($domain->getTld(false) == 'fr') {
+            $name = $result[$type . 'dotfrcontactentityname'] ?? $name;
         }
         if ($domain->getTld() == 'it') {
             $result['transferauthinfo'] = '';
@@ -427,16 +427,16 @@ class Internetbs extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstra
 
         $c = new \FOSSBilling\Extension\Contract\Registrar\Domain\Contact();
         $c->setName($name)
-          ->setEmail($result[$type . 'email'])
+          ->setEmail($result[$type . 'email'] ?? '')
           ->setCompany($result[$type . 'organization'])
-          ->setTel($tel[1])
+          ->setTel($tel[1] ?? '')
           ->setTelCc($tel[0])
-          ->setAddress1($result[$type . 'street'])
-          ->setAddress2($result[$type . 'street2'])
-          ->setAddress3($result[$type . 'street3'])
-          ->setCity($result[$type . 'city'])
-          ->setCountry($result[$type . 'country'])
-          ->setZip($result[$type . 'postalcode']);
+          ->setAddress1($result[$type . 'street'] ?? '')
+          ->setAddress2($result[$type . 'street2'] ?? '')
+          ->setAddress3($result[$type . 'street3'] ?? '')
+          ->setCity($result[$type . 'city'] ?? '')
+          ->setCountry($result[$type . 'country'] ?? '')
+          ->setZip($result[$type . 'postalcode'] ?? '');
 
         if (isset($result['nameserver_0'])) {
             $domain->setNs1($result['nameserver_0']);

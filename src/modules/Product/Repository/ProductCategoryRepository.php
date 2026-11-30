@@ -15,9 +15,18 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\ProductCategory;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\SortOptions;
 
 class ProductCategoryRepository extends EntityRepository
 {
+    public function getMaxPriority(): int
+    {
+        return (int) $this->createQueryBuilder('c')
+            ->select('MAX(c.priority)')
+            ->getQuery()
+            ->getSingleScalarResult();
+    }
+
     /**
      * @return array<int, string|null>
      */
@@ -25,7 +34,30 @@ class ProductCategoryRepository extends EntityRepository
     {
         $rows = $this->createQueryBuilder('c')
             ->select('c.id, c.title')
-            ->orderBy('c.id', \SortDirection::Ascending)
+            ->orderBy('c.priority', \SortDirection::Ascending)
+            ->addOrderBy('c.id', \SortDirection::Ascending)
+            ->getQuery()
+            ->getArrayResult();
+
+        $pairs = [];
+        foreach ($rows as $row) {
+            $pairs[(int) $row['id']] = $row['title'];
+        }
+
+        return $pairs;
+    }
+
+    /**
+     * Categories that contain at least one enabled, visible, non-addon product.
+     *
+     * @return array<int, string|null>
+     */
+    public function getEnabledVisiblePairs(): array
+    {
+        $rows = $this->createEnabledVisibleQueryBuilder()
+            ->select('c.id, c.title')
+            ->orderBy('c.priority', \SortDirection::Ascending)
+            ->addOrderBy('c.id', \SortDirection::Ascending)
             ->getQuery()
             ->getArrayResult();
 
@@ -39,6 +71,22 @@ class ProductCategoryRepository extends EntityRepository
 
     public function getEnabledVisibleSearchQueryBuilder(): QueryBuilder
     {
+        $maximumPriority = $this->applyEnabledVisibleProductFilters(
+            $this->getEntityManager()->createQueryBuilder()
+                ->select('MAX(priorityProduct.priority)')
+                ->from(Product::class, 'priorityProduct'),
+            'priorityProduct',
+        );
+
+        return $this->createEnabledVisibleQueryBuilder()
+            ->addSelect(sprintf('(%s) AS HIDDEN maxPriority', $maximumPriority->getDQL()))
+            ->orderBy('c.priority', \SortDirection::Ascending)
+            ->addOrderBy('maxPriority', \SortDirection::Ascending)
+            ->addOrderBy('c.id', \SortDirection::Ascending);
+    }
+
+    private function createEnabledVisibleQueryBuilder(): QueryBuilder
+    {
         // Arbitrary joins are treated as additional roots by Doctrine's paginator, which adds
         // their identifiers to the SELECT and breaks this aggregate under ONLY_FULL_GROUP_BY.
         $productFilter = $this->applyEnabledVisibleProductFilters(
@@ -48,22 +96,42 @@ class ProductCategoryRepository extends EntityRepository
             'p',
         );
 
-        $maximumPriority = $this->applyEnabledVisibleProductFilters(
-            $this->getEntityManager()->createQueryBuilder()
-                ->select('MAX(priorityProduct.priority)')
-                ->from(Product::class, 'priorityProduct'),
-            'priorityProduct',
-        );
-
         $queryBuilder = $this->createQueryBuilder('c');
 
         return $queryBuilder
             ->andWhere($queryBuilder->expr()->exists($productFilter->getDQL()))
             ->setParameter('status', 'enabled')
             ->setParameter('hidden', false)
-            ->setParameter('isAddon', false)
-            ->addSelect(sprintf('(%s) AS HIDDEN maxPriority', $maximumPriority->getDQL()))
-            ->orderBy('maxPriority', \SortDirection::Ascending);
+            ->setParameter('isAddon', false);
+    }
+
+    public function getAdminSearchQueryBuilder(array $data = []): QueryBuilder
+    {
+        $qb = $this->createQueryBuilder('c');
+
+        if (!empty($data['search'])) {
+            $qb->andWhere('c.title LIKE :search')
+                ->setParameter('search', '%' . $data['search'] . '%');
+        }
+
+        $sort = SortOptions::fromArray($data, [
+            'id' => 'c.id',
+            'title' => 'c.title',
+            'priority' => 'c.priority',
+            'created_at' => 'c.createdAt',
+            'updated_at' => 'c.updatedAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 'c.id') {
+                $qb->addOrderBy('c.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('c.priority', \SortDirection::Ascending)
+                ->addOrderBy('c.id', \SortDirection::Ascending);
+        }
+
+        return $qb;
     }
 
     private function applyEnabledVisibleProductFilters(QueryBuilder $queryBuilder, string $alias): QueryBuilder

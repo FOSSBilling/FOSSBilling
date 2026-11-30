@@ -72,7 +72,7 @@ class Email extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbstract
         }
 
         if ($this->getRdap()->isDomainAvailable($domain->getName()) ?? false) {
-            throw new \FOSSBilling\Extension\Contract\Registrar\Exception('Domain :domain is not registered, so it cannot be transferred. You may be able to register it instead.', [':domain' => $domain->getName()]);
+            return false;
         }
 
         return true;

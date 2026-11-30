@@ -13,8 +13,8 @@ namespace Box\Mod\Servicelicense\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Servicelicense\Repository\ServiceLicenseRepository::class)]
 #[ORM\Table(name: 'service_license')]
@@ -48,17 +48,17 @@ class ServiceLicense implements TimestampInterface
     #[ORM\Column(name: 'validate_version', type: Types::BOOLEAN)]
     private bool $validateVersion = false;
 
-    #[ORM\Column(type: Types::TEXT, nullable: true)]
-    private ?string $ips = null;
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $ips = null;
 
-    #[ORM\Column(type: Types::TEXT, nullable: true)]
-    private ?string $hosts = null;
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $hosts = null;
 
-    #[ORM\Column(type: Types::TEXT, nullable: true)]
-    private ?string $paths = null;
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $paths = null;
 
-    #[ORM\Column(type: Types::TEXT, nullable: true)]
-    private ?string $versions = null;
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $versions = null;
 
     #[ORM\Column(type: Types::TEXT, nullable: true)]
     private ?string $config = null;
@@ -66,11 +66,11 @@ class ServiceLicense implements TimestampInterface
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $plugin = null;
 
-    #[ORM\Column(name: 'checked_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $checkedAt = null;
+    #[ORM\Column(name: 'checked_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $checkedAt = null;
 
-    #[ORM\Column(name: 'pinged_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $pingedAt = null;
+    #[ORM\Column(name: 'pinged_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $pingedAt = null;
 
     public function getId(): ?int
     {
@@ -149,48 +149,48 @@ class ServiceLicense implements TimestampInterface
         return $this;
     }
 
-    public function getIps(): ?string
+    public function getIps(): ?array
     {
         return $this->ips;
     }
 
-    public function setIps(?string $ips): self
+    public function setIps(?array $ips): self
     {
         $this->ips = $ips;
 
         return $this;
     }
 
-    public function getHosts(): ?string
+    public function getHosts(): ?array
     {
         return $this->hosts;
     }
 
-    public function setHosts(?string $hosts): self
+    public function setHosts(?array $hosts): self
     {
         $this->hosts = $hosts;
 
         return $this;
     }
 
-    public function getPaths(): ?string
+    public function getPaths(): ?array
     {
         return $this->paths;
     }
 
-    public function setPaths(?string $paths): self
+    public function setPaths(?array $paths): self
     {
         $this->paths = $paths;
 
         return $this;
     }
 
-    public function getVersions(): ?string
+    public function getVersions(): ?array
     {
         return $this->versions;
     }
 
-    public function setVersions(?string $versions): self
+    public function setVersions(?array $versions): self
     {
         $this->versions = $versions;
 
@@ -221,24 +221,24 @@ class ServiceLicense implements TimestampInterface
         return $this;
     }
 
-    public function getCheckedAt(): ?\DateTime
+    public function getCheckedAt(): ?\DateTimeImmutable
     {
         return $this->checkedAt;
     }
 
-    public function setCheckedAt(?\DateTime $checkedAt): self
+    public function setCheckedAt(?\DateTimeImmutable $checkedAt): self
     {
         $this->checkedAt = $checkedAt;
 
         return $this;
     }
 
-    public function getPingedAt(): ?\DateTime
+    public function getPingedAt(): ?\DateTimeImmutable
     {
         return $this->pingedAt;
     }
 
-    public function setPingedAt(?\DateTime $pingedAt): self
+    public function setPingedAt(?\DateTimeImmutable $pingedAt): self
     {
         $this->pingedAt = $pingedAt;
 
@@ -250,7 +250,7 @@ class ServiceLicense implements TimestampInterface
      */
     public function getAllowedIps(): array
     {
-        return $this->decodeList($this->ips);
+        return $this->getIps() ?? [];
     }
 
     /**
@@ -258,7 +258,7 @@ class ServiceLicense implements TimestampInterface
      */
     public function getAllowedVersions(): array
     {
-        return $this->decodeList($this->versions);
+        return $this->getVersions() ?? [];
     }
 
     /**
@@ -266,7 +266,7 @@ class ServiceLicense implements TimestampInterface
      */
     public function getAllowedHosts(): array
     {
-        return $this->decodeList($this->hosts);
+        return $this->getHosts() ?? [];
     }
 
     /**
@@ -274,14 +274,6 @@ class ServiceLicense implements TimestampInterface
      */
     public function getAllowedPaths(): array
     {
-        return $this->decodeList($this->paths);
-    }
-
-    /**
-     * @return array<int, string>
-     */
-    private function decodeList(?string $json): array
-    {
-        return json_decode($json ?? '', true) ?? [];
+        return $this->getPaths() ?? [];
     }
 }

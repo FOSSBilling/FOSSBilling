@@ -12,9 +12,10 @@ declare(strict_types=1);
 namespace Box\Mod\Product\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Product\Repository\PromoRedemptionRepository::class)]
 #[ORM\Table(name: 'promo_redemption')]
@@ -26,7 +27,7 @@ use FOSSBilling\Interfaces\TimestampInterface;
 #[ORM\Index(name: 'promo_redemption_phase_idx', columns: ['phase'])]
 #[ORM\Index(name: 'promo_redemption_status_idx', columns: ['status'])]
 #[ORM\HasLifecycleCallbacks]
-class PromoRedemption implements ApiArrayInterface, TimestampInterface
+class PromoRedemption implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -67,11 +68,11 @@ class PromoRedemption implements ApiArrayInterface, TimestampInterface
     #[ORM\Column(type: \Doctrine\DBAL\Types\Types::STRING, length: 20, nullable: true)]
     private ?string $currency = null;
 
-    #[ORM\Column(name: 'committed_at', type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $committedAt = null;
+    #[ORM\Column(name: 'committed_at', type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $committedAt = null;
 
-    #[ORM\Column(name: 'released_at', type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $releasedAt = null;
+    #[ORM\Column(name: 'released_at', type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $releasedAt = null;
 
     #[ORM\Column(name: 'release_reason', type: \Doctrine\DBAL\Types\Types::STRING, length: 100, nullable: true)]
     private ?string $releaseReason = null;
@@ -88,11 +89,11 @@ class PromoRedemption implements ApiArrayInterface, TimestampInterface
             'status' => $this->status,
             'discount_amount' => $this->discountAmount !== null ? (float) $this->discountAmount : null,
             'currency' => $this->currency,
-            'committed_at' => $this->committedAt?->format('Y-m-d H:i:s'),
-            'released_at' => $this->releasedAt?->format('Y-m-d H:i:s'),
+            'committed_at' => DateTimeFormat::format($this->committedAt),
+            'released_at' => DateTimeFormat::format($this->releasedAt),
             'release_reason' => $this->releaseReason,
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 
@@ -197,24 +198,24 @@ class PromoRedemption implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function getCommittedAt(): ?\DateTime
+    public function getCommittedAt(): ?\DateTimeImmutable
     {
         return $this->committedAt;
     }
 
-    public function setCommittedAt(?\DateTime $committedAt): self
+    public function setCommittedAt(?\DateTimeImmutable $committedAt): self
     {
         $this->committedAt = $committedAt;
 
         return $this;
     }
 
-    public function getReleasedAt(): ?\DateTime
+    public function getReleasedAt(): ?\DateTimeImmutable
     {
         return $this->releasedAt;
     }
 
-    public function setReleasedAt(?\DateTime $releasedAt): self
+    public function setReleasedAt(?\DateTimeImmutable $releasedAt): self
     {
         $this->releasedAt = $releasedAt;
 

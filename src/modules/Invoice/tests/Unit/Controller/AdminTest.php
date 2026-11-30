@@ -23,9 +23,9 @@ function journalDownloadEntries(): array
     ];
 }
 
-function journalDownloadApp(array $query = []): Box_App
+function journalDownloadApp(array $query = []): FOSSBilling\Core\Http\App
 {
-    $app = Mockery::mock(Box_App::class);
+    $app = Mockery::mock(FOSSBilling\Core\Http\App::class);
     $app->shouldReceive('getRequest')
         ->once()
         ->andReturn(Request::create('/', 'GET', $query));
@@ -63,7 +63,7 @@ test('journal download returns the full journal as an attachment', function (): 
 
     expect($response->getStatusCode())->toBe(200)
         ->and($response->headers->get('Content-Type'))->toBe('application/json')
-        ->and($response->headers->get('Content-Disposition'))->toBe('attachment; filename="invoice-7-journal.json"')
+        ->and($response->headers->get('Content-Disposition'))->toBe('attachment; filename=invoice-7-journal.json')
         ->and(json_decode($response->getContent(), true))->toBe($journal);
 });
 

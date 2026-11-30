@@ -19,7 +19,7 @@ function promoEntityManager(): EntityManager
 {
     $config = ORMSetup::createAttributeMetadataConfig([Path::join(__DIR__, '..', '..', '..', 'Entity')], true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
     $entityManager = new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]), $config);
 
     (new Doctrine\ORM\Tools\SchemaTool($entityManager))->createSchema([$entityManager->getClassMetadata(Promo::class)]);
@@ -38,7 +38,7 @@ test('decrementUsage floors at zero rather than going negative on SQLite', funct
     $entityManager->flush();
 
     $repository = $entityManager->getRepository(Promo::class);
-    $repository->decrementUsage($promo->getId(), 5, new DateTime());
+    $repository->decrementUsage($promo->getId(), 5, new DateTimeImmutable());
 
     $entityManager->clear();
     $reloaded = $entityManager->getRepository(Promo::class)->find($promo->getId());
@@ -54,7 +54,7 @@ test('decrementUsage subtracts normally when it would not go negative', function
     $entityManager->flush();
 
     $repository = $entityManager->getRepository(Promo::class);
-    $repository->decrementUsage($promo->getId(), 3, new DateTime());
+    $repository->decrementUsage($promo->getId(), 3, new DateTimeImmutable());
 
     $entityManager->clear();
     $reloaded = $entityManager->getRepository(Promo::class)->find($promo->getId());

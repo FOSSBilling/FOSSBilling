@@ -20,12 +20,15 @@ use Box\Mod\Servicehosting\Entity\ServiceHostingServer;
 use Box\Mod\Servicehosting\Repository\ServiceHostingHpRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingServerRepository;
-use FOSSBilling\Exception;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Exception\BaseException;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\SortOptions;
 use FOSSBilling\Extension\ExtensionType;
-use FOSSBilling\InformationException;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\SortOptions;
-use FOSSBilling\Tools;
+use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Filesystem\Path;
+use Symfony\Component\Finder\Finder;
 
 class Service implements InjectionAwareInterface
 {
@@ -81,7 +84,7 @@ class Service implements InjectionAwareInterface
     public function getCartProductTitle(Product $product, array $data): ?string
     {
         try {
-            $data = array_merge(json_decode($product->getConfig() ?? '', true) ?? [], $data);
+            $data = array_merge($product->getConfig() ?? [], $data);
             [$sld, $tld] = $this->_getDomainTuple($data);
 
             return __trans(':hosting for :domain', [':hosting' => $product->getTitle(), ':domain' => $sld . $tld]);
@@ -132,7 +135,7 @@ class Service implements InjectionAwareInterface
      */
     private function assertAdminControlledValuesMatch(array $data, Product $product): void
     {
-        $productConfig = json_decode((string) $product->getConfig(), true) ?? [];
+        $productConfig = $product->getConfig() ?? [];
 
         foreach (['server_id', 'hosting_plan_id'] as $key) {
             if ((int) ($data[$key] ?? 0) !== (int) ($productConfig[$key] ?? 0)) {
@@ -140,7 +143,7 @@ class Service implements InjectionAwareInterface
             }
         }
 
-        if (Tools::normalizeBoolean($data['reseller'] ?? false) !== Tools::normalizeBoolean($productConfig['reseller'] ?? false)) {
+        if (\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['reseller'] ?? false) !== \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($productConfig['reseller'] ?? false)) {
             throw new InformationException('The requested configuration does not match the selected product.', null, 705);
         }
     }
@@ -166,6 +169,90 @@ class Service implements InjectionAwareInterface
         }
     }
 
+    public function previewProductConfiguration(Order $order): array
+    {
+        $orderService = $this->di['mod_service']('order');
+        $model = $orderService->getOrderService($order);
+        $config = $orderService->getConfig($order);
+        $product = $this->di['em']->find(Product::class, $order->getProductId());
+        $defaults = $product instanceof Product ? ($product->getConfig() ?? []) : [];
+        $describe = function (array $values): array {
+            $serverId = (int) ($values['server_id'] ?? 0);
+            $planId = (int) ($values['hosting_plan_id'] ?? 0);
+            $server = $this->getServiceHostingServerRepository()->find($serverId);
+            $plan = $this->getServiceHostingHpRepository()->find($planId);
+
+            return [
+                'server_id' => $serverId,
+                'server_name' => $server?->getName(),
+                'hosting_plan_id' => $planId,
+                'hosting_plan_name' => $plan?->getName(),
+                'reseller' => \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($values['reseller'] ?? false),
+                'valid' => $server instanceof ServiceHostingServer && $plan instanceof ServiceHostingHp,
+            ];
+        };
+        // A failed activation may have saved service settings that differ from the order config.
+        if ($model instanceof ServiceHosting) {
+            $config = [
+                'server_id' => $model->getServiceHostingServer()?->getId(),
+                'hosting_plan_id' => $model->getServiceHostingHp()?->getId(),
+                'reseller' => $model->isReseller(),
+            ];
+        }
+        $current = $describe($config);
+        $proposed = $describe($defaults);
+        $hasUsername = $model instanceof ServiceHosting && !empty($model->getUsername());
+
+        return [
+            'current' => $current,
+            'proposed' => $proposed,
+            'has_saved_username' => $hasUsername,
+            'can_refresh' => $order->getServiceType() === 'hosting'
+                && in_array($order->getStatus(), [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP], true)
+                && !$hasUsername && $product instanceof Product && $proposed['valid'],
+        ];
+    }
+
+    public function refreshProductConfiguration(Order $order): bool
+    {
+        if ($order->getServiceType() !== 'hosting'
+            || !in_array($order->getStatus(), [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP], true)) {
+            throw new InformationException('Only pending or failed hosting orders can refresh product configuration.');
+        }
+
+        $orderService = $this->di['mod_service']('order');
+        $model = $orderService->getOrderService($order);
+        if ($model instanceof ServiceHosting && !empty($model->getUsername())) {
+            throw new InformationException('Refresh is blocked because this account has a saved username. Provisioning may have succeeded or failed; check the hosting server before changing its settings.');
+        }
+
+        $product = $this->di['em']->find(Product::class, $order->getProductId());
+        if (!$product instanceof Product) {
+            throw new InformationException('Product not found.');
+        }
+        $defaults = $product->getConfig() ?? [];
+        $server = $this->getExistingServer((int) ($defaults['server_id'] ?? 0), 'Server from product configuration was not found');
+        $plan = $this->getExistingHp((int) ($defaults['hosting_plan_id'] ?? 0), 'Hosting plan from product configuration was not found');
+        $config = $orderService->getConfig($order);
+        $config['server_id'] = $server->getId();
+        $config['hosting_plan_id'] = $plan->getId();
+        $config['reseller'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($defaults['reseller'] ?? false);
+
+        // A failed activation may already have created the local service record.
+        if ($model instanceof ServiceHosting) {
+            $model->setServiceHostingServer($server);
+            $model->setServiceHostingHp($plan);
+            $model->setIp($server->getIp());
+            $model->setReseller($config['reseller']);
+        }
+        $order->setConfig($config);
+        $order->setUpdatedAt(new \DateTimeImmutable());
+        $this->di['em']->flush();
+        $this->di['logger']->info('Refreshed hosting provisioning configuration for order #{order_id}', ['order_id' => $order->getId()]);
+
+        return true;
+    }
+
     /**
      * @throws InformationException
      *
@@ -187,7 +274,7 @@ class Service implements InjectionAwareInterface
         $model->setSld($c['sld']);
         $model->setTld($c['tld']);
         $model->setIp($server->getIp());
-        $model->setReseller(Tools::normalizeBoolean($c['reseller'] ?? false));
+        $model->setReseller(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($c['reseller'] ?? false));
 
         $this->di['em']->persist($model);
         $this->di['em']->flush();
@@ -196,12 +283,13 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     public function action_activate(Order $order): array
     {
         // Retrieve the service associated with the order
         $model = $this->_getOrderService($order);
+        $model->setPass(self::PASSWORD_PLACEHOLDER);
 
         // Retrieve the order's configuration
         $orderService = $this->di['mod_service']('order');
@@ -210,56 +298,57 @@ class Service implements InjectionAwareInterface
         // Retrieve the server manager for the order
         $serverManager = $this->_getServerManagerForOrder($model);
 
-        // A username is only ever persisted below once the account has
-        // actually been created on the server. If one is already present,
-        // a previous activation attempt already provisioned this account -
-        // most likely the order's status update afterwards failed to save,
-        // and this call is a retry. Re-running createAccount() in that case
-        // would only fail with a "domain/account already exists" server
-        // error, so treat the account as already provisioned instead.
-        $alreadyProvisioned = !empty($model->getUsername());
+        $step = $model->getProvisioningStep();
+        $username = $model->getUsername();
 
-        // Generate a password for the service
-        $pass = $this->di['tools']->generatePassword($serverManager->getPasswordLength(), true);
-
-        // If a password is already specified in the order's configuration, use that instead
-        if (isset($config['password']) && !empty($config['password'])) {
-            $pass = $config['password'];
-        }
-
-        // Generate a username for the service
-        if ($alreadyProvisioned) {
-            $username = $model->getUsername();
-        } elseif (isset($config['username']) && !empty($config['username'])) {
-            $username = $config['username'];
-        } else {
-            $username = $serverManager->generateUsername($model->getSld() . $model->getTld());
-        }
-
-        // Update the service's username and password
-        $model->setUsername($username);
-        $model->setPass($pass);
-
-        // If the order's configuration does not specify that the service should be imported, create an account for the service on the server
-        if (!$alreadyProvisioned && (!isset($config['import']) || !$config['import'])) {
+        $adapter = null;
+        $account = null;
+        if ($step !== null) {
+            if (empty($username)) {
+                throw new BaseException('Cannot resume provisioning without an account username.');
+            }
             [$adapter, $account] = $this->_getAM($model);
-            $adapter->createAccount($account);
+            if ($step === 'create') {
+                $account->setPassword(!empty($config['password']) ? $config['password'] : \FOSSBilling\Core\Security\Credential::generatePassword($serverManager->getPasswordLength(), true));
+            }
+            $this->provisionAccount($model, $adapter, $account);
+        } elseif (empty($username)) {
+            $username = !empty($config['username']) ? $config['username'] : $serverManager->generateUsername($model->getSld() . $model->getTld());
+
+            if (empty($config['import'])) {
+                $pass = !empty($config['password']) ? $config['password'] : \FOSSBilling\Core\Security\Credential::generatePassword($serverManager->getPasswordLength(), true);
+                [$adapter, $account] = $this->_getAM($model);
+                $account->setUsername($username)->setPassword($pass);
+                $this->provisionAccount($model, $adapter, $account);
+            } else {
+                $model->setUsername($username);
+            }
         }
 
-        // Update the service's password to a placeholder value for security reasons
-        $model->setPass(self::PASSWORD_PLACEHOLDER);
+        // Sync failures must not undo provisioning or prevent importing an existing account.
+        try {
+            if ($adapter === null) {
+                [$adapter, $account] = $this->_getAM($model);
+            }
+
+            $this->applySync($model, $adapter, $account);
+        } catch (\Server_UnsupportedOperationException) {
+            // Synchronization is optional for server managers.
+        } catch (\Exception $e) {
+            $this->di['logger']->warning('Skipped post-activation sync of hosting account {model_id}: {error}', ['model_id' => $model->getId(), 'error' => $e->getMessage()]);
+        }
 
         // Save the service
         $this->di['em']->flush();
 
         // Return the username for post-activation flows without exposing the password.
         return [
-            'username' => $username,
+            'username' => $model->getUsername(),
         ];
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      *
      * @todo
      */
@@ -272,7 +361,7 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     public function action_suspend(Order $order, ?string $reason = null): bool
     {
@@ -287,7 +376,7 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     public function action_unsuspend(Order $order): bool
     {
@@ -301,7 +390,7 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     public function action_cancel(Order $order): bool
     {
@@ -315,10 +404,17 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     public function action_uncancel(Order $order): bool
     {
+        $model = $this->_getOrderService($order);
+        if ($model->getProvisioningStep() !== null) {
+            $this->action_activate($order);
+
+            return true;
+        }
+
         $this->action_create($order);
         $model = $this->_getOrderService($order);
 
@@ -326,20 +422,45 @@ class Service implements InjectionAwareInterface
         $serverManager = $this->_getServerManagerForOrder($model);
 
         // As we replace the password internally with asterisks, generate a new password
-        $pass = $this->di['tools']->generatePassword($serverManager->getPasswordLength(), true);
-        $model->setPass($pass);
-
-        // Retrieve the adapter and account, then create the account on the server
-        [$adapter, $account] = $this->_getAM($model);
-        $adapter->createAccount($account);
-
-        // Update the service's password to a placeholder value for security reasons
+        $pass = \FOSSBilling\Core\Security\Credential::generatePassword($serverManager->getPasswordLength(), true);
         $model->setPass(self::PASSWORD_PLACEHOLDER);
+
+        [$adapter, $account] = $this->_getAM($model);
+        $account->setPassword($pass);
+        $this->provisionAccount($model, $adapter, $account);
 
         // Save the service
         $this->di['em']->flush();
 
         return true;
+    }
+
+    private function provisionAccount(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    {
+        $step = $model->getProvisioningStep();
+        if ($step === null && $adapter->prepareAccountCreation($account)) {
+            $model->setUsername($account->getUsername());
+            $model->setProvisioningStep('create');
+            $this->di['em']->flush();
+        }
+
+        try {
+            if ($step !== null) {
+                $adapter->resumeAccountProvisioning($account, $step);
+            } elseif ($adapter->createAccount($account) === false) {
+                throw new BaseException('The server manager did not create the hosting account.');
+            }
+        } catch (\Server_PartialProvisioningException $e) {
+            $model->setUsername($account->getUsername());
+            $model->setProvisioningStep($e->nextStep);
+            // Uncancel has no order-level failure flush, so save this checkpoint here.
+            $this->di['em']->flush();
+
+            throw $e;
+        }
+
+        $model->setUsername($account->getUsername());
+        $model->setProvisioningStep(null);
     }
 
     public function action_delete(Order $order, bool $forceDelete = false): void
@@ -470,20 +591,30 @@ class Service implements InjectionAwareInterface
     public function sync(Order $order, ServiceHosting $model): bool
     {
         [$adapter, $account] = $this->_getAM($model);
-        $updated = $adapter->synchronizeAccount($account);
-
-        if ($account->getUsername() != $updated->getUsername()) {
-            $model->setUsername($updated->getUsername());
-        }
-
-        if ($account->getIp() != $updated->getIp()) {
-            $model->setIp($updated->getIp());
-        }
+        $this->applySync($model, $adapter, $account);
 
         $this->di['em']->flush();
         $this->di['logger']->info('Synchronizing hosting account {model_id} with server', ['model_id' => $model->getId()]);
 
         return true;
+    }
+
+    private function applySync(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    {
+        $updated = $adapter->synchronizeAccount($account);
+
+        // Keep stored values when a manager returns an incomplete account.
+        if (!empty($updated->getUsername()) && $updated->getUsername() !== $model->getUsername()) {
+            $model->setUsername($updated->getUsername());
+        } elseif (empty($updated->getUsername()) && !empty($model->getUsername())) {
+            $this->di['logger']->warning('Server reported no username for hosting account {model_id}, keeping the stored one', ['model_id' => $model->getId()]);
+        }
+
+        if (!empty($updated->getIp()) && $updated->getIp() !== $model->getIp()) {
+            $model->setIp($updated->getIp());
+        } elseif (empty($updated->getIp()) && !empty($model->getIp())) {
+            $this->di['logger']->warning('Server reported no IP for hosting account {model_id}, keeping the stored one', ['model_id' => $model->getId()]);
+        }
     }
 
     private function _getDomainOrderId(ServiceHosting $model)
@@ -526,7 +657,7 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     private function _getServerManagerForOrder(ServiceHosting $model)
     {
@@ -543,7 +674,7 @@ class Service implements InjectionAwareInterface
 
         $server = $this->getExistingServer((int) $model->getServiceHostingServer()?->getId(), 'Server not found');
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
-            ?? throw new Exception('Client not found');
+            ?? throw new BaseException('Client not found');
 
         $server_client = new \FOSSBilling\Extension\Contract\Server\Client();
         $server_client
@@ -565,7 +696,7 @@ class Service implements InjectionAwareInterface
             ->setClient($server_client)
             ->setPackage($package)
             ->setUsername($model->getUsername())
-            ->setReseller(Tools::normalizeBoolean($model->isReseller()))
+            ->setReseller(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($model->isReseller()))
             ->setDomain($model->getSld() . $model->getTld())
             ->setPassword($model->getPass())
             ->setNs1($server->getNs1())
@@ -624,15 +755,15 @@ class Service implements InjectionAwareInterface
             $result['id'] = $model->getId();
             $result['active'] = $model->isActive();
             $result['secure'] = $model->isSecure();
-            $result['assigned_ips'] = json_decode($model->getAssignedIps() ?? '[]', true) ?? [];
+            $result['assigned_ips'] = $model->getAssignedIps() ?? [];
             $result['status_url'] = $model->getStatusUrl();
             $result['max_accounts'] = $model->getMaxAccounts();
             $result['manager'] = $model->getManager();
-            $result['config'] = json_decode($model->getConfig() ?? '', true) ?? [];
-            $result['port'] = Tools::normalizePort($model->getPort());
+            $result['config'] = $model->getConfig() ?? [];
+            $result['port'] = \FOSSBilling\Core\Utils\Normalizer::normalizePort($model->getPort());
             $result['passwordLength'] = $model->getPasswordLength();
-            $result['created_at'] = $this->formatDateTime($model->getCreatedAt());
-            $result['updated_at'] = $this->formatDateTime($model->getUpdatedAt());
+            $result['created_at'] = DateTimeFormat::format($model->getCreatedAt());
+            $result['updated_at'] = DateTimeFormat::format($model->getUpdatedAt());
 
             $secretFields = $this->getServerManagerSecretFields((string) $model->getManager());
             foreach ($secretFields as $field) {
@@ -661,8 +792,8 @@ class Service implements InjectionAwareInterface
         if ($identity instanceof \Box\Mod\Staff\Entity\Admin) {
             $result['ip'] = $model->getIp();
             $result['username'] = $model->getUsername();
-            $result['created_at'] = $this->formatDateTime($model->getCreatedAt());
-            $result['updated_at'] = $this->formatDateTime($model->getUpdatedAt());
+            $result['created_at'] = DateTimeFormat::format($model->getCreatedAt());
+            $result['updated_at'] = DateTimeFormat::format($model->getUpdatedAt());
         }
 
         return $result;
@@ -740,8 +871,8 @@ class Service implements InjectionAwareInterface
         if ($identity instanceof \Box\Mod\Staff\Entity\Admin) {
             $result['ip'] = $account['ip'];
             $result['username'] = $account['username'];
-            $result['created_at'] = $account['created_at'];
-            $result['updated_at'] = $account['updated_at'];
+            $result['created_at'] = DateTimeFormat::format($account['created_at']);
+            $result['updated_at'] = DateTimeFormat::format($account['updated_at']);
         }
 
         return $result;
@@ -981,7 +1112,7 @@ class Service implements InjectionAwareInterface
     public function createServer($name, $ip, $manager, $data): ?int
     {
         if (!in_array($manager, $this->_getServerManagers(), true)) {
-            throw new Exception('Server manager :manager is not a valid server manager', [':manager' => $manager]);
+            throw new BaseException('Server manager :manager is not a valid server manager', [':manager' => $manager]);
         }
 
         $model = new ServiceHostingServer();
@@ -994,7 +1125,7 @@ class Service implements InjectionAwareInterface
             $model->setAssignedIps(self::processAssignedIPs($assigned_ips));
         }
 
-        $model->setActive(Tools::normalizeBoolean($data['active'] ?? true));
+        $model->setActive(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['active'] ?? true));
         $model->setStatusUrl($data['status_url'] ?? null);
         $model->setMaxAccounts(isset($data['max_accounts']) ? (int) $data['max_accounts'] : null);
 
@@ -1007,11 +1138,11 @@ class Service implements InjectionAwareInterface
         $model->setUsername($data['username'] ?? null);
         $model->setPassword($data['password'] ?? null);
         $model->setAccesshash($data['accesshash'] ?? null);
-        $normalizedPort = Tools::normalizePort($data['port'] ?? null);
+        $normalizedPort = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
         $model->setPort($normalizedPort !== null ? (string) $normalizedPort : null);
-        $model->setConfig(isset($data['config']) ? json_encode($data['config']) : null);
+        $model->setConfig($data['config'] ?? null);
         $model->setPasswordLength(is_numeric($data['passwordLength'] ?? '') ? intval($data['passwordLength']) : null);
-        $model->setSecure(Tools::normalizeBoolean($data['secure'] ?? true));
+        $model->setSecure(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure'] ?? true));
 
         $this->di['em']->persist($model);
         $this->di['em']->flush();
@@ -1044,7 +1175,7 @@ class Service implements InjectionAwareInterface
             $model->setAssignedIps(self::processAssignedIPs($assigned_ips));
         }
 
-        $model->setActive(array_key_exists('active', $data) ? Tools::normalizeBoolean($data['active']) : $model->isActive());
+        $model->setActive(array_key_exists('active', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['active']) : $model->isActive());
         $model->setStatusUrl($data['status_url'] ?? $model->getStatusUrl());
         $model->setMaxAccounts(array_key_exists('max_accounts', $data) ? ($data['max_accounts'] !== null ? (int) $data['max_accounts'] : null) : $model->getMaxAccounts());
         $model->setNs1($data['ns1'] ?? $model->getNs1());
@@ -1053,14 +1184,16 @@ class Service implements InjectionAwareInterface
         $model->setNs4($data['ns4'] ?? $model->getNs4());
         if (isset($data['manager'])) {
             if (!in_array($data['manager'], $this->_getServerManagers(), true)) {
-                throw new Exception('Server manager :manager is not a valid server manager', [':manager' => $data['manager']]);
+                throw new BaseException('Server manager :manager is not a valid server manager', [':manager' => $data['manager']]);
             }
             $model->setManager($data['manager']);
         }
-        $port = Tools::normalizePort($data['port'] ?? null);
+        $port = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
         $model->setPort($port !== null ? (string) $port : $model->getPort());
-        $model->setConfig(isset($data['config']) ? json_encode($data['config']) : $model->getConfig());
-        $model->setSecure(array_key_exists('secure', $data) ? Tools::normalizeBoolean($data['secure']) : $model->isSecure());
+        if (isset($data['config'])) {
+            $model->setConfig($data['config']);
+        }
+        $model->setSecure(array_key_exists('secure', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure']) : $model->isSecure());
         $model->setUsername($this->normalizeCredential('username', $data['username'] ?? null, $model->getUsername(), $model->getId(), false));
         $model->setPassword($this->normalizeCredential('password', $data['password'] ?? null, $model->getPassword(), $model->getId(), true));
         $model->setAccesshash($this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), true));
@@ -1100,20 +1233,20 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     public function getServerManager(ServiceHostingServer $model)
     {
         if (empty($model->getManager())) {
-            throw new Exception('Invalid server manager. Server was not configured properly.', null, 654);
+            throw new BaseException('Invalid server manager. Server was not configured properly.', null, 654);
         }
 
         $config = [];
         $config['ip'] = $model->getIp();
         $config['host'] = $model->getHostname();
-        $config['port'] = Tools::normalizePort($model->getPort());
+        $config['port'] = \FOSSBilling\Core\Utils\Normalizer::normalizePort($model->getPort());
         $config['config'] = [];
-        $config['config'] = json_decode($model->getConfig() ?? '', true) ?? [];
+        $config['config'] = $model->getConfig() ?? [];
         $config['secure'] = $model->isSecure();
         $config['username'] = $model->getUsername();
         $config['password'] = $model->getPassword();
@@ -1123,7 +1256,7 @@ class Service implements InjectionAwareInterface
         $manager = $this->di['server_manager']($model->getManager(), $config);
 
         if (!$manager instanceof \FOSSBilling\Extension\Contract\Server\Manager) {
-            throw new Exception('Server manager :adapter is invalid.', [':adapter' => $model->getManager()]);
+            throw new BaseException('Server manager :adapter is invalid.', [':adapter' => $model->getManager()]);
         }
 
         return $manager;
@@ -1131,7 +1264,7 @@ class Service implements InjectionAwareInterface
 
     /**
      * @throws \FOSSBilling\Extension\Contract\Server\Exception
-     * @throws Exception
+     * @throws BaseException
      */
     public function testConnection(ServiceHostingServer $model)
     {
@@ -1171,7 +1304,7 @@ class Service implements InjectionAwareInterface
 
         $planIds = [];
         foreach ($products as $product) {
-            $config = json_decode((string) $product->getConfig(), true);
+            $config = $product->getConfig();
             if (is_array($config) && isset($config['hosting_plan_id'])) {
                 $planIds[(int) $config['hosting_plan_id']] = true;
             }
@@ -1316,10 +1449,10 @@ class Service implements InjectionAwareInterface
             'max_sub' => $model->getMaxSub(),
             'max_park' => $model->getMaxPark(),
             'max_addon' => $model->getMaxAddon(),
-            'config' => json_decode($model->getConfig() ?? '', true),
+            'config' => $model->getConfig(),
 
-            'created_at' => $this->formatDateTime($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTime($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
     }
 
@@ -1336,7 +1469,7 @@ class Service implements InjectionAwareInterface
         $model->setMaxPark($data['max_park'] ?? $model->getMaxPark());
 
         /* add new config value to hosting plan */
-        $config = json_decode($model->getConfig() ?? '', true) ?? [];
+        $config = $model->getConfig() ?? [];
 
         $inConfig = $data['config'] ?? null;
 
@@ -1356,7 +1489,7 @@ class Service implements InjectionAwareInterface
             $config[$newConfigName] = $newConfigValue;
         }
 
-        $model->setConfig(json_encode($config));
+        $model->setConfig($config);
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated hosting plan {model_id}', ['model_id' => $model->getId()]);
@@ -1391,7 +1524,7 @@ class Service implements InjectionAwareInterface
 
     public function getServerPackage(ServiceHostingHp $model): \FOSSBilling\Extension\Contract\Server\Package
     {
-        $config = json_decode($model->getConfig() ?? '', true);
+        $config = $model->getConfig();
         if (!is_array($config)) {
             $config = [];
         }
@@ -1412,7 +1545,7 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws Exception
+     * @throws BaseException
      */
     public function getServerManagerWithLog(ServiceHostingServer $model, Order $order)
     {
@@ -1457,6 +1590,13 @@ class Service implements InjectionAwareInterface
     public function generateLoginUrl(ServiceHosting $model): string
     {
         [$adapter, $account] = $this->_getAM($model);
+
+        // IP-bound SSO is opt-in: only adapters declaring Server_SsoClientIpInterface
+        // consume the visitor address, whichever flow binds its SSO session to it.
+        if ($adapter instanceof \Server_SsoClientIpInterface) {
+            $adapter->setSsoClientIp($this->di['request']->getClientIp());
+        }
+
         if ($model->isReseller()) {
             return $adapter->getResellerLoginUrl($account);
         }
@@ -1479,7 +1619,7 @@ class Service implements InjectionAwareInterface
 
     public function attachOrderConfig(Product $product, array $data): array
     {
-        $c = json_decode($product->getConfig() ?? '', true) ?? [];
+        $c = $product->getConfig() ?? [];
 
         $data = array_merge($c, $data);
         if (($data['domain']['action'] ?? null) === 'subdomain' && array_key_exists('subdomain_base_domain', $c)) {
@@ -1530,7 +1670,7 @@ class Service implements InjectionAwareInterface
         $data = $this->attachOrderConfig($product, $data);
         $this->validateOrderData($data, $product);
 
-        $c = json_decode($product->getConfig() ?? '', true) ?? [];
+        $c = $product->getConfig() ?? [];
 
         $dc = $data['domain'] ?? null;
 
@@ -1572,7 +1712,7 @@ class Service implements InjectionAwareInterface
         $table = $this->di['mod_service']('product');
         $d = $table->getMainDomainProduct();
         if (!$d instanceof Product) {
-            throw new Exception('Could not find main domain product');
+            throw new BaseException('Could not find main domain product');
         }
 
         return ['product' => $d, 'config' => $dc];
@@ -1580,17 +1720,35 @@ class Service implements InjectionAwareInterface
 
     public function getFreeTlds(Product $product, $identity = null): array
     {
-        $config = json_decode($product->getConfig() ?? '', true) ?? [];
+        $config = $product->getConfig() ?? [];
         $freeTlds = $config['free_tlds'] ?? [];
+        $serviceDomainService = $this->di['mod_service']('Servicedomain');
         $result = [];
-        foreach ($freeTlds as $tld) {
-            $result[] = ['tld' => $tld];
+        $seen = [];
+        foreach ((array) $freeTlds as $tld) {
+            if (!is_string($tld) || $tld === '') {
+                continue;
+            }
+
+            try {
+                $model = $serviceDomainService->tldFindOneByTld($tld);
+            } catch (InformationException) {
+                continue;
+            }
+            if (!$model instanceof \Box\Mod\Servicedomain\Entity\Tld) {
+                continue;
+            }
+            $id = $model->getId();
+            if (isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+            $result[] = $serviceDomainService->tldToApiArray($model, $identity);
         }
 
         if (empty($result)) {
             $tlds = $this->di['em']->getRepository(\Box\Mod\Servicedomain\Entity\Tld::class)
                 ->findBy(['active' => true, 'allowRegister' => true], ['id' => 'ASC']);
-            $serviceDomainService = $this->di['mod_service']('Servicedomain');
             foreach ($tlds as $model) {
                 $result[] = $serviceDomainService->tldToApiArray($model, $identity);
             }
@@ -1610,9 +1768,9 @@ class Service implements InjectionAwareInterface
      *
      * @param string $assigned_ips Raw string from the form data (example form: /admin/servicehosting/server/{ip})
      *
-     * @return string JSON encoded array of filtered valid IPs
+     * @return array List of filtered valid IP addresses
      */
-    public static function processAssignedIPs(string $assigned_ips): string
+    public static function processAssignedIPs(string $assigned_ips): array
     {
         // Split the input by any type of line break (\n, \r\n, or \r)
         $array = preg_split('/\r\n|\r|\n/', $assigned_ips);
@@ -1624,12 +1782,7 @@ class Service implements InjectionAwareInterface
         // Validate that each entry is a valid IP address (works both with IPv4 and IPv6)
         $array = array_filter($array, fn ($ip): bool => (bool) filter_var($ip, FILTER_VALIDATE_IP));
 
-        return json_encode(array_values($array));
-    }
-
-    private function formatDateTime(?\DateTime $dateTime): ?string
-    {
-        return $dateTime?->format('Y-m-d H:i:s');
+        return array_values($array);
     }
 
     private function getServerSecretField(ServiceHostingServer $model, string $field): ?string
@@ -1647,7 +1800,7 @@ class Service implements InjectionAwareInterface
         $orderService = $this->di['mod_service']('order');
         $model = $orderService->getOrderService($order);
         if (!$model instanceof ServiceHosting) {
-            throw new Exception('Order :id has no active service', [':id' => $order->getId()]);
+            throw new BaseException('Order :id has no active service', [':id' => $order->getId()]);
         }
 
         return $model;
@@ -1657,7 +1810,7 @@ class Service implements InjectionAwareInterface
     {
         $server = $this->getServiceHostingServerRepository()->find($id);
         if (!$server instanceof ServiceHostingServer) {
-            throw new Exception($message);
+            throw new BaseException($message);
         }
 
         return $server;
@@ -1667,7 +1820,7 @@ class Service implements InjectionAwareInterface
     {
         $hp = $this->getServiceHostingHpRepository()->find($id);
         if (!$hp instanceof ServiceHostingHp) {
-            throw new Exception($message);
+            throw new BaseException($message);
         }
 
         return $hp;

@@ -19,21 +19,22 @@ use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Client\Entity\ClientGroup;
 use Box\Mod\Client\Entity\ClientGroupMembership;
+use Box\Mod\Client\Entity\ClientPasswordReset;
 use Box\Mod\Client\Event\AfterAdminClientDeleteEvent;
 use Box\Mod\Client\Event\AfterAdminClientPasswordChangeEvent;
 use Box\Mod\Client\Event\AfterAdminClientUpdateEvent;
 use Box\Mod\Client\Event\BeforeAdminClientDeleteEvent;
 use Box\Mod\Client\Event\BeforeAdminClientPasswordChangeEvent;
 use Box\Mod\Client\Event\BeforeAdminClientUpdateEvent;
-use FOSSBilling\InformationException;
-use FOSSBilling\PaginationOptions;
-use FOSSBilling\Tools;
-use FOSSBilling\Validation\Api\RequiredParams;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\Pagination\Options;
+use FOSSBilling\Core\Validation\Api\RequiredParams;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Intl\Countries;
 use Symfony\Component\Intl\Locales;
 
-class Admin extends \FOSSBilling\Api\AbstractApi
+class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
      * Get a list of clients.
@@ -54,15 +55,17 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $queryBuilder = $repository->getSearchQueryBuilder($data);
         $pager = $this->getDi()['pager']->paginateDoctrineQuery(
             $queryBuilder,
-            PaginationOptions::fromArray($data),
+            Options::fromArray($data),
             $this->getIdentity(),
         );
 
         $context = $repository->getListContext(array_column($pager['list'], 'id'));
+        $clientIds = array_map(intval(...), array_column($pager['list'], 'id'));
+        $reserved = $this->getDi()['mod_service']('Invoice')->getReservedCreditForClients($clientIds);
 
         foreach ($pager['list'] as $key => $clientArr) {
             $clientContext = $context[(int) $clientArr['id']] ?? ['balance' => 0.0, 'group' => null];
-            $pager['list'][$key]['balance'] = $clientContext['balance'];
+            $pager['list'][$key]['balance'] = round($clientContext['balance'] - ($reserved[(int) $clientArr['id']] ?? 0.0), 2);
             $pager['list'][$key]['group'] = $clientContext['group'];
         }
 
@@ -132,7 +135,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $session->set('client_id', $client->getId());
         $this->getDi()['logger']->info('Logged in as client #{client_id}', ['client_id' => $client->getId()]);
 
-        if (Tools::normalizeBoolean($data['strip_admin_identity'] ?? false)) {
+        if (\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['strip_admin_identity'] ?? false)) {
             $session->destroy('admin');
             $this->getDi()['logger']->info('Stripped admin identity from session after logging in as client #{client_id}', ['client_id' => $client->getId()]);
         }
@@ -197,13 +200,13 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('client', 'create');
 
         $validator = $this->getDi()['validator'];
-        $data['email'] = $this->getDi()['tools']->validateAndSanitizeEmail($data['email']);
+        $data['email'] = \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($data['email']);
         if (array_key_exists('billing_email', $data)) {
             $data['billing_email'] = empty($data['billing_email'])
                 ? null
-                : $this->getDi()['tools']->validateAndSanitizeEmail($data['billing_email']);
+                : \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($data['billing_email']);
         }
-        $data['send_welcome_email'] = Tools::normalizeBoolean($data['send_welcome_email'] ?? true, true);
+        $data['send_welcome_email'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['send_welcome_email'] ?? true, true);
 
         $service = $this->getService();
         if ($service->emailAlreadyRegistered($data['email'])) {
@@ -235,7 +238,12 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     {
         $this->checkPermissions('client', 'delete');
 
-        $model = $this->getDi()['em']->getRepository(Client::class)->find($data['id']) ?? throw new InformationException('Client not found');
+        $id = $data['id'];
+        if ((!is_int($id) && !is_string($id)) || filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+            throw new InformationException('Invalid client ID');
+        }
+
+        $model = $this->getDi()['em']->getRepository(Client::class)->find((int) $id) ?? throw new InformationException('Client not found');
 
         $clientId = (int) $model->getId();
 
@@ -308,7 +316,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         if (!is_null($data['email'] ?? null)) {
             $email = $data['email'];
-            $email = $this->getDi()['tools']->validateAndSanitizeEmail($email);
+            $email = \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($email);
             if ($service->emailAlreadyRegistered($email, $client)) {
                 throw new InformationException('This email address is already registered.');
             }
@@ -317,7 +325,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         if (array_key_exists('billing_email', $data)) {
             $data['billing_email'] = empty($data['billing_email'])
                 ? null
-                : $this->getDi()['tools']->validateAndSanitizeEmail($data['billing_email']);
+                : \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($data['billing_email']);
         }
 
         if (!empty($data['birthday'])) {
@@ -340,13 +348,13 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         // Special handling for the phone country codes
         $phoneCountryCode = $data['phone_cc'] ?? $client->getPhoneCc();
         if (!empty($phoneCountryCode)) {
-            $client->setPhoneCc((string) Tools::validatePhoneCC($phoneCountryCode));
+            $client->setPhoneCc((string) \FOSSBilling\Core\Validation\PhoneValidator::validatePhoneCC($phoneCountryCode));
         }
 
         // Special handling for the phone number itself
         $phone = $data['phone'] ?? $client->getPhone();
         if (!empty($phone) && is_string($phone)) {
-            $client->setPhone(Tools::validatePhoneNumber($phone));
+            $client->setPhone(\FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber($phone));
         }
 
         $previousStatus = $client->getStatus();
@@ -405,6 +413,10 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             'custom_20' => 'setCustom20',
         ];
 
+        if (isset($data['email']) && $client->getEmail() !== trim((string) $data['email'])) {
+            $service->revokeEmailConfirmations((int) $client->getId());
+        }
+
         foreach ($simpleFields as $field => $setter) {
             if (array_key_exists($field, $data)) {
                 $client->{$setter}($data[$field]);
@@ -435,17 +447,17 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         if (array_key_exists('merge_renewals', $data)) {
             $mergeRenewals = $data['merge_renewals'];
-            $client->setMergeRenewals($mergeRenewals === null || $mergeRenewals === '' ? null : Tools::normalizeBoolean($mergeRenewals));
+            $client->setMergeRenewals($mergeRenewals === null || $mergeRenewals === '' ? null : \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($mergeRenewals));
         }
 
         if (array_key_exists('birthday', $data) && $data['birthday'] !== null && $data['birthday'] !== '') {
-            $client->setBirthday(new \DateTime($data['birthday']));
+            $client->setBirthday(new \DateTimeImmutable($data['birthday']));
         } elseif (array_key_exists('birthday', $data)) {
             $client->setBirthday(null);
         }
 
         if (array_key_exists('created_at', $data) && $data['created_at'] !== null && $data['created_at'] !== '') {
-            $client->setCreatedAt(new \DateTime($data['created_at']));
+            $client->setCreatedAt(new \DateTimeImmutable($data['created_at']));
         } elseif (array_key_exists('created_at', $data)) {
             $client->setCreatedAt(null);
         }
@@ -489,9 +501,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         $this->getDi()['event_dispatcher']->dispatch(new BeforeAdminClientPasswordChangeEvent((int) $client->getId()));
 
-        $client->setPass($this->getDi()['password']->hashIt($data['password']));
-        $this->getDi()['em']->persist($client);
-        $this->getDi()['em']->flush();
+        $this->getDi()['em']->getRepository(ClientPasswordReset::class)->changePassword($client, $this->getDi()['password']->hashIt($data['password']));
 
         $profileService = $this->getDi()['mod_service']('profile');
         $profileService->invalidateSessions('client', (int) $data['id']);
@@ -517,7 +527,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         $service = $this->getDi()['mod_service']('Client', 'Balance');
         [$q, $params] = $service->getSearchQuery($data);
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($q, $params, PaginationOptions::fromArray($data));
+        $pager = $this->getDi()['pager']->getPaginatedResultSet($q, $params, Options::fromArray($data));
 
         foreach ($pager['list'] as $key => $item) {
             $pager['list'][$key] = [
@@ -525,7 +535,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
                 'description' => $item['description'],
                 'amount' => $item['amount'],
                 'currency' => $item['currency'],
-                'created_at' => $item['created_at'],
+                'created_at' => DateTimeFormat::format($item['created_at']),
             ];
         }
 
@@ -541,6 +551,10 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('client', 'manage_balance');
 
         $model = $this->getDi()['em']->getRepository(ClientBalance::class)->find($data['id']) ?? throw new InformationException('Balance line not found');
+
+        if ($model->getType() === ClientBalance::TYPE_PAYPAL_DEFERRED || str_starts_with($model->getType() ?? '', ClientBalance::TYPE_PAYPAL_DEFERRED_REFUND_PREFIX)) {
+            throw new InformationException('Gateway receipt balance entries cannot be deleted. Add a separate adjustment instead.');
+        }
 
         $id = $model->getId();
         $client_id = $model->getClient()?->getId();
@@ -606,13 +620,13 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('client', 'view_login_history');
 
         [$q, $params] = $this->getService()->getHistorySearchQuery($data);
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($q, $params, PaginationOptions::fromArray($data));
+        $pager = $this->getDi()['pager']->getPaginatedResultSet($q, $params, Options::fromArray($data));
 
         foreach ($pager['list'] as $key => $item) {
             $pager['list'][$key] = [
                 'id' => $item['id'],
                 'ip' => $item['ip'],
-                'created_at' => $item['created_at'],
+                'created_at' => DateTimeFormat::format($item['created_at']),
                 'client' => [
                     'id' => $item['client_id'],
                     'first_name' => $item['first_name'],
@@ -699,7 +713,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         $memberships = $this->getDi()['em']->getRepository(ClientGroupMembership::class)->findBy(['clientGroup' => $model]);
 
-        if (Tools::safeCount($memberships) > 0) {
+        if (\FOSSBilling\Core\Utils\Arr::safeCount($memberships) > 0) {
             throw new InformationException('Group has clients assigned. Please reassign them first.');
         }
 
@@ -719,8 +733,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         return [
             'id' => $model->getId(),
             'title' => $model->getTitle(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
     }
 

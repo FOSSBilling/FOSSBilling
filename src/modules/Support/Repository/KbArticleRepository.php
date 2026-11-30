@@ -15,7 +15,7 @@ use Box\Mod\Support\Entity\KbArticle;
 use Box\Mod\Support\KbSearch;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\SortOptions;
 
 class KbArticleRepository extends EntityRepository
 {
@@ -37,6 +37,12 @@ class KbArticleRepository extends EntityRepository
         if ($status !== null && $status !== '') {
             $qb->andWhere('a.status = :status')
                 ->setParameter('status', $status);
+        }
+
+        $excludeCategoryIds = array_filter(array_map(intval(...), (array) ($data['exclude_category_ids'] ?? [])));
+        if ($excludeCategoryIds !== []) {
+            $qb->andWhere('IDENTITY(a.category) IS NULL OR IDENTITY(a.category) NOT IN (:exclude_category_ids)')
+                ->setParameter('exclude_category_ids', $excludeCategoryIds);
         }
 
         if ($search !== null && trim($search) !== '') {

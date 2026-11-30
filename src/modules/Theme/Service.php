@@ -13,9 +13,9 @@ namespace Box\Mod\Theme;
 
 use Box\Mod\Extension\Entity\ExtensionMeta;
 use Box\Mod\Extension\Repository\ExtensionMetaRepository;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\Sanitizer\BrowserHtmlSanitizer;
-use FOSSBilling\Twig\SandboxedStringRenderer;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\HtmlSanitizerFactory;
+use FOSSBilling\Core\Twig\SandboxedStringRenderer;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Finder\Finder;
@@ -90,7 +90,7 @@ class Service implements InjectionAwareInterface
     {
         if ($this->extensionMetaRepository === null) {
             if ($this->di === null) {
-                throw new \FOSSBilling\Exception('The dependency injection container has not been set.');
+                throw new \FOSSBilling\Core\Exception\BaseException('The dependency injection container has not been set.');
             }
 
             $this->extensionMetaRepository = $this->di['em']->getRepository(ExtensionMeta::class);
@@ -168,7 +168,7 @@ class Service implements InjectionAwareInterface
             $presets = [];
             foreach ($core_presets as $preset => $params) {
                 $presets[$preset] = $preset;
-                $this->updateSettings($theme, $preset, $params);
+                $this->persistSettings($theme, $preset, $params);
             }
         }
 
@@ -184,7 +184,13 @@ class Service implements InjectionAwareInterface
     {
         $preset ??= $this->getCurrentThemePreset($theme);
 
-        $defaults = $theme->getPresetFromSettingsDataFile($preset);
+        // A preset created in the admin has no entry in settings_data.json. Fall back to the
+        // shipped defaults so the settings are complete and templates need no defaults of their
+        // own. Prefer the 'Default' preset over the file's current preset, which may name another
+        // custom preset once the admin has saved one.
+        $defaults = $theme->getPresetFromSettingsDataFile($preset)
+            ?: $theme->getPresetFromSettingsDataFile('Default')
+            ?: $theme->getPresetFromSettingsDataFile($theme->getCurrentPreset());
 
         $meta = $this->getExtensionMetaRepository()->findOneByExtensionAndScope('mod_theme', (string) $preset, 'settings', $theme->getName());
         if (!$meta instanceof ExtensionMeta) {
@@ -200,6 +206,14 @@ class Service implements InjectionAwareInterface
     }
 
     public function updateSettings(Model\Theme $theme, $preset, array $params): bool
+    {
+        $this->di['mod_service']('Staff')->checkPermissionsAndThrowException('theme', 'manage_settings');
+
+        return $this->persistSettings($theme, $preset, $params);
+    }
+
+    /** Persist settings from an authorized write or shipped preset initialization. */
+    private function persistSettings(Model\Theme $theme, $preset, array $params): bool
     {
         $meta = $this->getExtensionMetaRepository()->findOneByExtensionAndScope('mod_theme', (string) $preset, 'settings', $theme->getName());
 
@@ -281,7 +295,7 @@ class Service implements InjectionAwareInterface
             }
         );
 
-        return BrowserHtmlSanitizer::sanitizeThemeSettingsHtml($rendered);
+        return HtmlSanitizerFactory::sanitize($rendered, 'theme_settings');
     }
 
     public function getCurrentAdminAreaTheme(): array
@@ -302,7 +316,7 @@ class Service implements InjectionAwareInterface
                 FROM setting
                 WHERE param = :param
                ';
-        $theme = $this->di['dbal']->fetchOne($query, ['param' => 'admin_theme']);
+        $theme = $this->di['em']->getConnection()->fetchOne($query, ['param' => 'admin_theme']);
         $theme = is_string($theme) ? $theme : null;
         // Cache the raw database value (use empty string instead of null to mark as cached)
         self::$adminThemeCache = $theme ?? '';
@@ -330,7 +344,7 @@ class Service implements InjectionAwareInterface
             return !empty(self::$clientThemeCache) ? self::$clientThemeCache : 'default/client';
         }
 
-        $theme = $this->di['dbal']->fetchOne("SELECT value FROM setting WHERE param = 'theme' ");
+        $theme = $this->di['em']->getConnection()->fetchOne("SELECT value FROM setting WHERE param = 'theme' ");
         $theme = is_string($theme) ? $theme : null;
         // Cache the raw database value (use empty string instead of null to mark as cached)
         self::$clientThemeCache = $theme ?? '';
@@ -418,7 +432,7 @@ class Service implements InjectionAwareInterface
         return $this->buildThemeConfig($code, $client, $mod);
     }
 
-    public function getThemesPath()
+    public function getThemesPath(): string
     {
         return PATH_THEMES;
     }
@@ -428,7 +442,7 @@ class Service implements InjectionAwareInterface
         $theme_path = Path::join($this->getThemesPath(), $theme);
 
         if (!$this->filesystem->exists($theme_path)) {
-            throw new \FOSSBilling\Exception('Theme was not found in path :path', [':path' => $theme_path]);
+            throw new \FOSSBilling\Core\Exception\BaseException('Theme was not found in path :path', [':path' => $theme_path]);
         }
         $manifest = Path::join($theme_path, 'manifest.json');
 
@@ -445,7 +459,7 @@ class Service implements InjectionAwareInterface
         }
 
         if (!is_array($config)) {
-            throw new \FOSSBilling\Exception('Unable to decode theme manifest file :file', [':file' => $manifest]);
+            throw new \FOSSBilling\Core\Exception\BaseException('Unable to decode theme manifest file :file', [':file' => $manifest]);
         }
 
         $paths = [Path::join($theme_path, 'html')];

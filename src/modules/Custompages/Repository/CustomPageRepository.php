@@ -14,7 +14,7 @@ namespace Box\Mod\Custompages\Repository;
 use Box\Mod\Custompages\Entity\CustomPage;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\SortOptions;
 
 class CustomPageRepository extends EntityRepository
 {
@@ -47,6 +47,7 @@ class CustomPageRepository extends EntityRepository
             'title' => 'p.title',
             'slug' => 'p.slug',
             'created_at' => 'p.createdAt',
+            'updated_at' => 'p.updatedAt',
         ]);
         if ($sort->isSorted()) {
             $qb->orderBy($sort->expression, $sort->direction);

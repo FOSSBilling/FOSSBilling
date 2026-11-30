@@ -163,8 +163,11 @@ return [
          */
         'port' => getenv('DB_PORT') ?: '3306',
 
-        // MySQL/MariaDB connections default to utf8mb4. An explicit legacy charset
-        // overrides that default; changing it does not convert existing columns.
+        // MySQL/MariaDB connections default to utf8mb4 and normalize utf8 to utf8mb4.
+        // This sets the connection charset. Legacy utf8/utf8mb3 tables and
+        // columns are converted to utf8mb4 by the update patches, except
+        // skipped objects (oversized indexes, customized definitions), which
+        // keep their charset - review update warnings and repair them manually.
         // 'charset' => 'utf8mb4',
 
         /*
@@ -266,7 +269,7 @@ return [
 
         /*
          * Override individual rate limiter policies here.
-         * Defaults are defined in FOSSBilling\Security\RateLimiter::getDefaultConfig().
+         * Defaults are defined in \FOSSBilling\Core\Security\RateLimiter::getDefaultConfig().
          */
         'policies' => [
             // 'client_signup' => ['policy' => 'fixed_window', 'limit' => 5, 'interval' => '1 hour'],

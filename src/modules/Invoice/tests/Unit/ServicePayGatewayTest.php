@@ -18,22 +18,25 @@ use Box\Mod\Invoice\Repository\InvoiceRepository;
 use Box\Mod\Invoice\Repository\PayGatewayRepository;
 use Box\Mod\Invoice\Repository\SubscriptionRepository;
 use Box\Mod\Invoice\Repository\TransactionRepository;
+use Box\Mod\Invoice\ServiceGatewayFees;
 use Box\Mod\Invoice\ServicePayGateway;
 use Doctrine\ORM\EntityManagerInterface;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
+use function Tests\Helpers\cryptMock;
 
-/**
- * A stand-in for a gateway still on the legacy path (PayPalEmail, Stripe):
- * it does not implement Gateway, so ServicePayGateway::getPaymentAdapter()
- * must smuggle the return/cancel/notify URLs into its settings array.
- */
-class ServicePayGatewayTestLegacyAdapter
+function payGatewayTestConnection(): Doctrine\DBAL\Connection
 {
-    public function __construct(public array $config)
-    {
-    }
+    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(true);
+    $connection->shouldReceive('fetchOne')->byDefault()->andReturn(1);
+    $connection->shouldReceive('quoteSingleIdentifier')->byDefault()->andReturn('transaction');
+    $connection->shouldReceive('fetchAssociative')->byDefault()->andReturnFalse();
+    $connection->shouldReceive('executeStatement')->with(Mockery::pattern('/^DELETE FROM pay_gateway_(customer|product)/'), Mockery::any())->byDefault()->andReturn(0);
+
+    return $connection;
 }
 
 function payGatewayService(?PayGatewayRepository $repo = null, ?EntityManagerInterface $em = null): ServicePayGateway
@@ -41,9 +44,13 @@ function payGatewayService(?PayGatewayRepository $repo = null, ?EntityManagerInt
     $service = new ServicePayGateway();
     $di = container();
     $em ??= Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $repo ??= Mockery::mock(PayGatewayRepository::class);
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
     $di['em'] = $em;
+    $di['crypt'] = cryptMock();
     $service->setDi($di);
 
     return $service;
@@ -69,7 +76,7 @@ test('gets pairs', function (): void {
         ],
     ];
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = payGatewayTestConnection();
     $connection->shouldReceive('fetchAllAssociative')
         ->atLeast()->once()
         ->andReturn($queryResult);
@@ -83,7 +90,7 @@ test('gets pairs', function (): void {
 });
 
 test('gets available gateways', function (): void {
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = payGatewayTestConnection();
     $connection->shouldReceive('fetchAllAssociative')
         ->atLeast()->once()
         ->andReturn([]);
@@ -104,6 +111,9 @@ test('installs a pay gateway', function (): void {
         ->andReturn([$code]);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $em->shouldReceive('persist')->atLeast()->once();
     $em->shouldReceive('flush')->atLeast()->once();
     $repo = Mockery::mock(PayGatewayRepository::class);
@@ -131,7 +141,7 @@ test('throws exception when installing unavailable gateway', function (): void {
     $serviceMock->setDi($service->getDi());
 
     expect(fn () => $serviceMock->install($code))
-        ->toThrow(FOSSBilling\Exception::class, 'Payment gateway is not available for installation.');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Payment gateway is not available for installation.');
 });
 
 test('converts to api array', function (): void {
@@ -148,6 +158,9 @@ test('converts to api array', function (): void {
     ]);
 
     $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
+    $serviceMock->shouldReceive('getAdapterConfig')
+        ->atLeast()->once()
+        ->andReturn([]);
     $serviceMock->shouldReceive('getAcceptedCurrencies')->andReturn([]);
     $serviceMock->shouldReceive('getFormElements')->andReturn([]);
     $serviceMock->shouldReceive('getDescription')->andReturn(null);
@@ -164,11 +177,8 @@ test('converts to api array', function (): void {
     expect($result['allow_recurrent'])->toBeFalse();
     expect($result['enabled'])->toBeTrue();
     expect($result['test_mode'])->toBeFalse();
-    // Implementing Gateway is itself the claim of one-time-payment support,
-    // so this is always true now. The real Custom gateway implements
-    // SupportsSubscriptions, so this is true too.
-    expect($result['supports_one_time_payments'])->toBeTrue();
-    expect($result['supports_subscriptions'])->toBeTrue();
+    expect($result['supports_one_time_payments'])->toBeFalse();
+    expect($result['supports_subscriptions'])->toBeFalse();
     expect($result['callback'])->toBe(SYSTEM_URL . 'ipn.php?gateway_id=1');
 });
 
@@ -180,11 +190,15 @@ test('copies a gateway', function (): void {
         'acceptedCurrencies' => null,
         'testMode' => false,
         'config' => null,
+        'customLogo' => str_repeat('a', 64) . '.png',
     ]);
 
     $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
     $em = Mockery::mock(EntityManagerInterface::class);
-    $em->shouldReceive('persist')->once();
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('persist')->once()->with(Mockery::on(fn (PayGateway $copy): bool => $copy->getCustomLogo() === $payGateway->getCustomLogo()));
     $em->shouldReceive('flush')->once();
     $repo = Mockery::mock(PayGatewayRepository::class);
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
@@ -207,6 +221,9 @@ test('updates a gateway', function (): void {
     ]);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $em->shouldReceive('flush')->atLeast()->once();
     $repo = Mockery::mock(PayGatewayRepository::class);
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
@@ -214,6 +231,7 @@ test('updates a gateway', function (): void {
     $service = new ServicePayGateway();
     $di = container();
     $di['em'] = $em;
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
 
@@ -230,21 +248,187 @@ test('updates a gateway', function (): void {
     expect($payGateway->isEnabled())->toBeTrue();
 });
 
+test('update sanitizes the gateway fee into its bounds', function (): void {
+    $payGateway = createEntity(PayGateway::class, [
+        'id' => 1,
+        'name' => 'Custom',
+        'gateway' => 'Custom',
+        'config' => null,
+    ]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('flush')->atLeast()->once();
+    $repo = Mockery::mock(PayGatewayRepository::class);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
+
+    $service = new ServicePayGateway();
+    $di = container();
+    $di['em'] = $em;
+    $di['crypt'] = cryptMock();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->update($payGateway, ['config' => ['fee' => ['percent' => 150, 'fixed' => '1.20', 'taxable' => '1', 'exempt_groups' => ['2', 'x']]]]);
+
+    expect($payGateway->getConfig()['fee'])->toBe(['percent' => 100.0, 'fixed' => 1.2, 'taxable' => true, 'exempt_groups' => [2]]);
+});
+
+test('moveUnpaidInvoices does nothing when the gateway has none', function (): void {
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findUnpaidByGatewayId')->once()->with(7)->andReturn([]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+
+    $service = payGatewayService(null, $em);
+
+    expect($service->moveUnpaidInvoices(7, null))->toBeNull();
+});
+
+test('moveUnpaidInvoices throws without an enabled replacement', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 11]);
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findUnpaidByGatewayId')->once()->with(7)->andReturn([$invoice]);
+
+    $payGatewayRepo = Mockery::mock(PayGatewayRepository::class);
+    $payGatewayRepo->shouldReceive('find')->once()->with(9)->andReturn(null);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($payGatewayRepo);
+
+    $service = payGatewayService($payGatewayRepo, $em);
+
+    expect(fn () => $service->moveUnpaidInvoices(7, 9))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Choose an enabled gateway');
+});
+
+test('moveUnpaidInvoices moves invoices and reprices their fees', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 11, 'gateway' => createEntity(PayGateway::class, ['id' => 7])]);
+    $replacement = createEntity(PayGateway::class, ['id' => 9, 'enabled' => true]);
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('lockAndGetState')->once()->with(11)->andReturn(['status' => 'unpaid', 'issued' => true]);
+    $invoiceRepo->shouldReceive('findUnpaidByGatewayId')->once()->with(7)->andReturn([$invoice]);
+
+    $payGatewayRepo = Mockery::mock(PayGatewayRepository::class);
+    $payGatewayRepo->shouldReceive('find')->once()->with(9)->andReturn($replacement);
+
+    $feesService = Mockery::mock(ServiceGatewayFees::class);
+    $feesService->shouldReceive('apply')->once()->with($invoice, $replacement)->andReturnNull();
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $connection = payGatewayTestConnection();
+    $connection->shouldReceive('isTransactionActive')->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($payGatewayRepo);
+    $em->shouldReceive('persist')->once()->with($invoice);
+    $em->shouldReceive('flush')->once();
+    $em->shouldReceive('refresh')->once()->with($invoice, Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+
+    $service = payGatewayService($payGatewayRepo, $em);
+    $service->getDi()['mod_service'] = $service->getDi()->protect(fn (): object => $feesService);
+    $service->getDi()['logger'] = new Tests\Helpers\TestLogger();
+
+    $service->moveUnpaidInvoices(7, 9);
+
+    expect($invoice->getGateway())->toBe($replacement);
+});
+
+test('disabling a gateway with no unpaid invoices needs no replacement', function (): void {
+    $payGateway = createEntity(PayGateway::class, ['id' => 7, 'name' => 'Custom', 'gateway' => 'Custom', 'enabled' => true]);
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findUnpaidByGatewayId')->once()->with(7)->andReturn([]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('flush')->atLeast()->once();
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn(Mockery::mock(PayGatewayRepository::class));
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+
+    $service = new ServicePayGateway();
+    $di = container();
+    $di['em'] = $em;
+    $di['crypt'] = cryptMock();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    expect($service->update($payGateway, ['enabled' => false]))->toBeTrue()
+        ->and($payGateway->isEnabled())->toBeFalse();
+});
+
+test('disabling a gateway moves its unpaid invoices to the replacement', function (): void {
+    $payGateway = createEntity(PayGateway::class, ['id' => 7, 'name' => 'Custom', 'gateway' => 'Custom', 'enabled' => true]);
+    $replacement = createEntity(PayGateway::class, ['id' => 9, 'enabled' => true]);
+    $invoice = createEntity(Invoice::class, ['id' => 11, 'gateway' => createEntity(PayGateway::class, ['id' => 7])]);
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('lockAndGetState')->once()->with(11)->andReturn(['status' => 'unpaid', 'issued' => true]);
+    $invoiceRepo->shouldReceive('findUnpaidByGatewayId')->once()->with(7)->andReturn([$invoice]);
+
+    $payGatewayRepo = Mockery::mock(PayGatewayRepository::class);
+    $payGatewayRepo->shouldReceive('find')->once()->with(9)->andReturn($replacement);
+
+    $feesService = Mockery::mock(ServiceGatewayFees::class);
+    $feesService->shouldReceive('apply')->once()->with($invoice, $replacement)->andReturnNull();
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('flush')->atLeast()->once();
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($payGatewayRepo);
+    $connection = payGatewayTestConnection();
+    $connection->shouldReceive('isTransactionActive')->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('persist')->atLeast()->once();
+    $em->shouldReceive('refresh')->byDefault();
+
+    $service = new ServicePayGateway();
+    $di = container();
+    $di['em'] = $em;
+    $di['crypt'] = cryptMock();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['mod_service'] = $di->protect(fn (): object => $feesService);
+    $service->setDi($di);
+
+    expect($service->update($payGateway, ['enabled' => false, 'replacement_id' => 9]))->toBeTrue()
+        ->and($invoice->getGateway())->toBe($replacement);
+});
+
 test('converts to api array masks secrets for an admin', function (): void {
     $payGateway = createEntity(PayGateway::class, [
         'id' => 1,
         'name' => 'Stripe',
         'gateway' => 'Stripe',
-        'acceptedCurrencies' => json_encode(['USD']),
+        'acceptedCurrencies' => ['USD'],
         'enabled' => true,
         'allowSingle' => true,
         'allowRecurrent' => true,
         'testMode' => false,
-        'config' => json_encode([
+        'config' => [
             'pub_key' => 'pk_live_visible',
             'api_key' => 'sk_live_secret',
             'webhook_secret' => 'whsec_secret',
-        ]),
+        ],
     ]);
 
     $service = payGatewayService();
@@ -270,16 +454,19 @@ test('update keeps the existing secret gateway value when the incoming value is 
         'name' => 'Stripe',
         'gateway' => 'Stripe',
         'enabled' => false,
-        'config' => json_encode(['api_key' => 'sk_live_existing', 'pub_key' => 'pk_live_existing']),
+        'config' => ['api_key' => 'sk_live_existing', 'pub_key' => 'pk_live_existing'],
     ]);
 
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $repo = Mockery::mock(PayGatewayRepository::class);
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
 
     $service = new ServicePayGateway();
     $di = container();
     $di['em'] = $em;
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
     $service->setDi($di);
@@ -292,9 +479,11 @@ test('update keeps the existing secret gateway value when the incoming value is 
     ]);
 
     expect($result)->toBeTrue();
-    $config = json_decode((string) $payGateway->getConfig(), true);
+    $stored = $payGateway->getConfig();
+    $config = (new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($stored);
     expect($config['api_key'])->toBe('sk_live_existing');
     expect($config['pub_key'])->toBe('pk_live_new');
+    expect($stored['pub_key'])->toBe('pk_live_new');
 });
 
 test('update rotates a secret gateway value when a new value is submitted', function (): void {
@@ -303,16 +492,19 @@ test('update rotates a secret gateway value when a new value is submitted', func
         'name' => 'Stripe',
         'gateway' => 'Stripe',
         'enabled' => false,
-        'config' => json_encode(['api_key' => 'sk_live_old']),
+        'config' => ['api_key' => 'sk_live_old'],
     ]);
 
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $repo = Mockery::mock(PayGatewayRepository::class);
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
 
     $service = new ServicePayGateway();
     $di = container();
     $di['em'] = $em;
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
     $service->setDi($di);
@@ -320,14 +512,101 @@ test('update rotates a secret gateway value when a new value is submitted', func
     $result = $service->update($payGateway, ['config' => ['api_key' => 'sk_live_new']]);
 
     expect($result)->toBeTrue();
-    $config = json_decode((string) $payGateway->getConfig(), true);
+    $stored = $payGateway->getConfig();
+    $config = (new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($stored);
     expect($config['api_key'])->toBe('sk_live_new');
+});
+
+test('update stores gateway secrets encrypted at rest', function (): void {
+    $payGateway = createEntity(PayGateway::class, [
+        'id' => 1,
+        'name' => 'Stripe',
+        'gateway' => 'Stripe',
+        'enabled' => false,
+        'config' => ['api_key' => 'sk_live_old'],
+    ]);
+
+    $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $repo = Mockery::mock(PayGatewayRepository::class);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
+
+    $service = new ServicePayGateway();
+    $di = container();
+    $di['em'] = $em;
+    $di['crypt'] = cryptMock();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
+    $service->setDi($di);
+
+    $result = $service->update($payGateway, ['config' => ['api_key' => 'sk_live_new', 'pub_key' => 'pk_live_new']]);
+
+    expect($result)->toBeTrue();
+
+    $raw = json_encode($payGateway->getConfig(), JSON_THROW_ON_ERROR);
+    expect($raw)->not->toContain('sk_live_new')
+        ->and($raw)->toContain('pk_live_new');
+
+    $stored = $payGateway->getConfig();
+    expect($stored['api_key']['_fossbilling_encrypted'])->toStartWith(FOSSBilling\Core\Security\Crypt::CURRENT_FORMAT_PREFIX);
+
+    $config = (new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($stored);
+    expect($config['api_key'])->toBe('sk_live_new');
+});
+
+test('reads a legacy plaintext gateway config', function (): void {
+    $payGateway = createEntity(PayGateway::class, [
+        'id' => 1,
+        'name' => 'Stripe',
+        'gateway' => 'Stripe',
+        'acceptedCurrencies' => ['USD'],
+        'enabled' => false,
+        'config' => ['api_key' => 'sk_live_legacy'],
+    ]);
+
+    $service = payGatewayService();
+
+    $result = $service->toApiArray($payGateway, false, \Tests\Helpers\admin());
+
+    expect($result['config']['api_key'])->toBeNull()
+        ->and($result['config']['api_key_set'])->toBeTrue();
+});
+
+test('payment adapter receives decrypted secrets from encrypted storage', function (): void {
+    $service = payGatewayService();
+    $url = new FOSSBilling\Core\Url();
+    $url->setBaseUri('https://billing.example/subdir/');
+    $service->getDi()['url'] = $url;
+
+    $stored = FOSSBilling\Core\SecretConfig::encryptSecretFields(
+        ['api_key' => 'sk_live_secret', 'pub_key' => 'pk_live_visible'],
+        ['api_key'],
+        $service->getDi()['crypt']
+    );
+
+    $payGateway = createEntity(PayGateway::class, [
+        'id' => 1,
+        'gateway' => 'Stripe',
+        'testMode' => false,
+        'config' => $stored,
+    ]);
+
+    $adapter = $service->getPaymentAdapter($payGateway);
+
+    expect($adapter)->toBeInstanceOf(Payment_Adapter_Stripe::class);
+
+    $storedConfig = (new ReflectionClass($adapter))->getProperty('config')->getValue($adapter);
+    expect($storedConfig['api_key'])->toBe('sk_live_secret');
 });
 
 test('deletes a gateway', function (): void {
     $payGateway = createEntity(PayGateway::class, ['id' => 7]);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $em->shouldReceive('remove')->atLeast()->once();
     $em->shouldReceive('flush')->atLeast()->once();
     $repo = Mockery::mock(PayGatewayRepository::class);
@@ -359,6 +638,9 @@ test('refuses to delete a gateway with existing invoices', function (): void {
     $payGateway = createEntity(PayGateway::class, ['id' => 7]);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $em->shouldReceive('remove')->never();
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn(Mockery::mock(PayGatewayRepository::class));
 
@@ -373,13 +655,16 @@ test('refuses to delete a gateway with existing invoices', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->delete($payGateway))
-        ->toThrow(FOSSBilling\InformationException::class, 'Cannot remove payment gateway with existing invoices');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Cannot remove payment gateway with existing invoices');
 });
 
 test('refuses to delete a gateway with existing subscriptions', function (): void {
     $payGateway = createEntity(PayGateway::class, ['id' => 7]);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $em->shouldReceive('remove')->never();
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn(Mockery::mock(PayGatewayRepository::class));
 
@@ -398,13 +683,16 @@ test('refuses to delete a gateway with existing subscriptions', function (): voi
     $service->setDi($di);
 
     expect(fn () => $service->delete($payGateway))
-        ->toThrow(FOSSBilling\InformationException::class, 'Cannot remove payment gateway with existing subscriptions');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Cannot remove payment gateway with existing subscriptions');
 });
 
 test('refuses to delete a gateway with existing transactions', function (): void {
     $payGateway = createEntity(PayGateway::class, ['id' => 7]);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $em->shouldReceive('remove')->never();
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn(Mockery::mock(PayGatewayRepository::class));
 
@@ -427,7 +715,7 @@ test('refuses to delete a gateway with existing transactions', function (): void
     $service->setDi($di);
 
     expect(fn () => $service->delete($payGateway))
-        ->toThrow(FOSSBilling\InformationException::class, 'Cannot remove payment gateway with existing transactions');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Cannot remove payment gateway with existing transactions');
 });
 
 test('active gateways without an adapter logo get a default logo', function (): void {
@@ -435,7 +723,7 @@ test('active gateways without an adapter logo get a default logo', function (): 
         'id' => 9,
         'gateway' => 'Custom',
         'name' => 'Custom',
-        'acceptedCurrencies' => json_encode(['USD']),
+        'acceptedCurrencies' => ['USD'],
     ]);
 
     $repo = Mockery::mock(PayGatewayRepository::class);
@@ -446,11 +734,18 @@ test('active gateways without an adapter logo get a default logo', function (): 
     $service = Mockery::mock(ServicePayGateway::class)->makePartial();
     $di = container();
     $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
     $di['em'] = $em;
     $service->setDi($di);
-    // A gateway whose manifest declares no logo.
-    $service->shouldReceive('getAdapterConfig')->once()->andReturn(['logo' => null, 'form' => []]);
+    $service->shouldReceive('getPaymentAdapter')->once()->andReturn(new class {
+        public function getConfig(): array
+        {
+            return [];
+        }
+    });
 
     $result = $service->getActive([]);
 
@@ -486,7 +781,7 @@ test('checks if can perform single payment', function (): void {
     expect($service->canPerformSinglePayment($payGateway))->toBeFalse();
 });
 
-test('gets payment adapter for a Gateway-typed adapter without smuggling URLs into its settings', function (): void {
+test('gets payment adapter', function (): void {
     $payGateway = createEntity(PayGateway::class, [
         'id' => 1,
         'gateway' => 'Custom',
@@ -495,24 +790,19 @@ test('gets payment adapter for a Gateway-typed adapter without smuggling URLs in
     ]);
     $invoiceModel = createEntity(Invoice::class);
 
-    $expected = FOSSBilling\Extension\Gateway\Custom\Custom::class;
+    $expected = 'Payment_Adapter_Custom';
 
     $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
     $serviceMock->shouldReceive('getAdapterClassName')
         ->atLeast()->once()
         ->andReturn($expected);
 
-    // Custom implements Gateway, so it receives merchant settings only —
-    // no return/cancel/notify URLs, hence no calls into url/tools.
-    $urlMock = Mockery::mock(FOSSBilling\Url::class);
-    $urlMock->shouldNotReceive('link');
-
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldNotReceive('url');
+    $urlMock = Mockery::mock(FOSSBilling\Core\Url::class);
+    $urlMock->shouldReceive('link')
+        ->atLeast()->once();
 
     $service = payGatewayService();
     $service->getDi()['url'] = $urlMock;
-    $service->getDi()['tools'] = $toolsMock;
     $serviceMock->setDi($service->getDi());
 
     $optional = [
@@ -520,43 +810,6 @@ test('gets payment adapter for a Gateway-typed adapter without smuggling URLs in
     ];
     $result = $serviceMock->getPaymentAdapter($payGateway, $invoiceModel, $optional);
     expect($result)->toBeInstanceOf($expected);
-});
-
-test('gets payment adapter for a legacy adapter, smuggling return/cancel/notify URLs into its settings', function (): void {
-    $payGateway = createEntity(PayGateway::class, [
-        'id' => 1,
-        'gateway' => 'Legacy',
-        'config' => null,
-        'testMode' => false,
-    ]);
-    $invoiceModel = createEntity(Invoice::class, ['hash' => 'hashString']);
-
-    $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
-    $serviceMock->shouldReceive('getAdapterClassName')
-        ->atLeast()->once()
-        ->andReturn(ServicePayGatewayTestLegacyAdapter::class);
-
-    $urlMock = Mockery::mock(FOSSBilling\Url::class);
-    $urlMock->shouldReceive('link')
-        ->atLeast()->once()
-        ->andReturn('http://example.com/invoice/hashString');
-
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('url')
-        ->atLeast()->once()
-        ->andReturn('http://example.com/');
-
-    $service = payGatewayService();
-    $service->getDi()['url'] = $urlMock;
-    $service->getDi()['tools'] = $toolsMock;
-    $serviceMock->setDi($service->getDi());
-
-    $result = $serviceMock->getPaymentAdapter($payGateway, $invoiceModel);
-    expect($result)->toBeInstanceOf(ServicePayGatewayTestLegacyAdapter::class)
-        ->and($result->config['return_url'])->not->toBeEmpty()
-        ->and($result->config['cancel_url'])->not->toBeEmpty()
-        ->and($result->config['notify_url'])->not->toBeEmpty()
-        ->and($result->config['redirect_url'])->not->toBeEmpty();
 });
 
 test('throws exception when payment gateway adapter class is missing', function (): void {
@@ -573,26 +826,21 @@ test('throws exception when payment gateway adapter class is missing', function 
         ->atLeast()->once()
         ->andReturn('');
 
-    // The class doesn't exist, so getPaymentAdapter() throws before it
-    // would ever need to build return/cancel/notify URLs.
-    $urlMock = Mockery::mock(FOSSBilling\Url::class);
-    $urlMock->shouldNotReceive('link');
-
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldNotReceive('url');
+    $urlMock = Mockery::mock(FOSSBilling\Core\Url::class);
+    $urlMock->shouldReceive('link')
+        ->atLeast()->once();
 
     $service = payGatewayService();
     $service->getDi()['url'] = $urlMock;
-    $service->getDi()['tools'] = $toolsMock;
     $serviceMock->setDi($service->getDi());
 
     expect(fn () => $serviceMock->getPaymentAdapter($payGateway, $invoiceModel))
-        ->toThrow(FOSSBilling\Exception::class, 'Payment gateway  was not found.');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Payment gateway  was not found.');
 });
 
 test('gets adapter config', function (): void {
     $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
-    $expected = FOSSBilling\Extension\Gateway\Custom\Custom::class;
+    $expected = '\Payment_Adapter_Custom';
 
     $filesystemMock = Mockery::mock(Symfony\Component\Filesystem\Filesystem::class);
     $filesystemMock->shouldReceive('exists')
@@ -611,9 +859,29 @@ test('gets adapter config', function (): void {
     expect($result)->toBeArray();
 });
 
+test('logs and returns an empty config when an adapter has no getConfig method', function (): void {
+    $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
+
+    $serviceMock = Mockery::mock(ServicePayGateway::class)->makePartial();
+    $serviceMock->shouldReceive('getAdapterClassName')
+        ->once()
+        ->andReturn(stdClass::class);
+
+    $service = payGatewayService();
+    $logger = new Tests\Helpers\TestLogger();
+    $service->getDi()['logger'] = $logger;
+    $serviceMock->setDi($service->getDi());
+
+    expect($serviceMock->getAdapterConfig($payGateway))->toBe([])
+        ->and($logger->calls)->toContain([
+            'method' => 'error',
+            'params' => ['Payment stdClass gateway does not have getConfig method'],
+        ]);
+});
+
 test('throws exception when adapter class does not exist', function (): void {
     $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
-    $expected = 'FOSSBilling\\Extension\\Gateway\\ClassDoesNotExist\\ClassDoesNotExist';
+    $expected = 'Payment_Adapter_ClassDoesNotExists';
 
     $filesystemMock = Mockery::mock(Symfony\Component\Filesystem\Filesystem::class);
     $filesystemMock->shouldReceive('exists')
@@ -629,7 +897,7 @@ test('throws exception when adapter class does not exist', function (): void {
     $serviceMock->setDi($service->getDi());
 
     expect(fn () => $serviceMock->getAdapterConfig($payGateway))
-        ->toThrow(FOSSBilling\Exception::class, sprintf('Payment gateway %s was not found', $payGateway->getGateway()));
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Payment gateway %s was not found', $payGateway->getGateway()));
 });
 
 test('throws exception when adapter does not exist', function (): void {
@@ -643,13 +911,13 @@ test('throws exception when adapter does not exist', function (): void {
     $serviceMock = Mockery::mock(ServicePayGateway::class, [$filesystemMock])->makePartial();
     $serviceMock->shouldReceive('getAdapterClassName')
         ->atLeast()->once()
-        ->andReturn('FOSSBilling\\Extension\\Gateway\\Unknown\\Unknown');
+        ->andReturn('Payment_Adapter_Unknown');
 
     $service = payGatewayService();
     $serviceMock->setDi($service->getDi());
 
     expect(fn () => $serviceMock->getAdapterConfig($payGateway))
-        ->toThrow(FOSSBilling\Exception::class, sprintf('Payment gateway %s was not found', $payGateway->getGateway()));
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Payment gateway %s was not found', $payGateway->getGateway()));
 });
 
 test('gets adapter class name', function (): void {
@@ -657,7 +925,7 @@ test('gets adapter class name', function (): void {
     $service->setDi(payGatewayService()->getDi());
     $payGateway = createEntity(PayGateway::class, ['gateway' => 'Custom']);
 
-    $expected = FOSSBilling\Extension\Gateway\Custom\Custom::class;
+    $expected = 'Payment_Adapter_Custom';
 
     $result = $service->getAdapterClassName($payGateway);
     expect($result)->toBeString()->toBe($expected);
@@ -666,7 +934,7 @@ test('gets adapter class name', function (): void {
 test('gets accepted currencies', function (): void {
     $service = new ServicePayGateway();
     $service->setDi(payGatewayService()->getDi());
-    $payGateway = createEntity(PayGateway::class, ['acceptedCurrencies' => '{}']);
+    $payGateway = createEntity(PayGateway::class, ['acceptedCurrencies' => []]);
 
     $result = $service->getAcceptedCurrencies($payGateway);
     expect($result)->toBeArray();
@@ -744,4 +1012,151 @@ test('identifies manual approval gateways by adapter capability', function (): v
         ->and(ServicePayGateway::isManualApprovalGateway(null))->toBeFalse()
         ->and(ServicePayGateway::isManualApprovalGateway(''))->toBeFalse()
         ->and(ServicePayGateway::isManualApprovalGateway('NoSuchGateway'))->toBeFalse();
+});
+
+test('PayPal handoffs contain no session capability and retain invoice and callback context', function (bool $withInvoice): void {
+    $gateway = createEntity(PayGateway::class, [
+        'id' => 2,
+        'gateway' => 'PayPalEmail',
+        'testMode' => false,
+        'config' => ['email' => 'merchant@example.com'],
+    ]);
+    $invoice = $withInvoice ? createEntity(Invoice::class, ['id' => 16, 'hash' => 'abc123']) : null;
+    $service = payGatewayService();
+    $url = new FOSSBilling\Core\Url();
+    $url->setBaseUri('https://billing.example/subdir/');
+    $service->getDi()['url'] = $url;
+    // No payment URL generation may read or export the active session ID.
+    $session = Mockery::mock(FOSSBilling\Core\Security\Session::class);
+    $session->shouldNotReceive('getId');
+    $service->getDi()['session'] = $session;
+    $adapter = $service->getPaymentAdapter($gateway, $invoice);
+    $config = (new ReflectionClass($adapter))->getProperty('config')->getValue($adapter);
+    foreach (['return_url' => 'ok', 'cancel_url' => 'cancel'] as $key => $status) {
+        parse_str((string) parse_url($config[$key], PHP_URL_QUERY), $params);
+        expect(parse_url($config[$key], PHP_URL_PATH))->toBe('/subdir/invoice/payment-return')
+            ->and($params)->toBe($withInvoice ? ['status' => $status, 'hash' => 'abc123'] : ['status' => $status]);
+    }
+    if (!$withInvoice) {
+        return;
+    }
+
+    $data = [
+        'id' => 16, 'nr' => '42', 'serie' => 'FB', 'currency' => 'USD',
+        'subtotal' => '100.00', 'tax' => '0.00', 'total' => '100.00',
+        'lines' => [['title' => 'Hosting']],
+        'subscription' => ['cycle' => 1, 'unit' => 'M'],
+        'buyer' => ['address' => '', 'city' => '', 'email' => 'client@example.com', 'first_name' => '', 'last_name' => '', 'zip' => '', 'country' => 'US', 'state' => ''],
+    ];
+    foreach ([$adapter->getOneTimePaymentFields($data), $adapter->getSubscriptionFields($data)] as $fields) {
+        parse_str((string) parse_url($fields['return'], PHP_URL_QUERY), $params);
+        expect($params)->toBe(['status' => 'thankyou', 'hash' => 'abc123'])
+            ->and($fields['cancel_return'])->toBe($config['cancel_url'])
+            ->and($fields['rm'])->toBe('1');
+        parse_str((string) parse_url($fields['notify_url'], PHP_URL_QUERY), $callback);
+        expect(FOSSBilling\Core\Security\Credential::verifyCallbackSignature(2, 16, $callback['sig'] ?? null))->toBeTrue();
+    }
+})->with([true, false]);
+
+test('credential migration defers missing adapters but propagates programming errors', function (bool $missing): void {
+    $repo = Mockery::mock(PayGatewayRepository::class);
+    $repo->shouldReceive('findAll')->once()->andReturn([(new PayGateway())->setConfig(['api_key' => 'secret'])]);
+    $service = Mockery::mock(ServicePayGateway::class)->makePartial();
+    $service->shouldReceive('getPayGatewayRepository')->andReturn($repo);
+    $error = $missing ? new FOSSBilling\Core\Exception\InformationException('Missing adapter') : new TypeError('Broken adapter contract');
+    $service->shouldReceive('getSecretFields')->once()->andThrow($error);
+    $di = container();
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
+    $di['em'] = $em;
+    $service->setDi($di);
+    if ($missing) {
+        $em->shouldReceive('flush')->once();
+        $service->migrateConfigSecrets();
+        expect($di['logger']->calls[0]['params'][0])->toContain('deferred');
+    } else {
+        $em->shouldNotReceive('flush');
+        expect(fn () => $service->migrateConfigSecrets())->toThrow(TypeError::class, 'Broken adapter contract');
+    }
+})->with([true, false]);
+
+test('an unreadable gateway credential can be masked and explicitly replaced', function (): void {
+    $model = createEntity(PayGateway::class, ['id' => 1, 'gateway' => 'Stripe', 'enabled' => false, 'acceptedCurrencies' => ['USD'], 'config' => ['api_key' => ['_fossbilling_encrypted' => 'v3:broken'], 'pub_key' => 'public-key']]);
+    $service = payGatewayService();
+    $di = $service->getDi();
+    $di['em']->shouldReceive('flush')->once();
+    $di['loggedin_admin'] = Tests\Helpers\admin(['id' => 7]);
+    $masked = $service->toApiArray($model, false, Tests\Helpers\admin());
+    expect($masked['config']['api_key'])->toBeNull()->and($masked['config']['api_key_set'])->toBeTrue();
+    $service->update($model, ['config' => ['api_key' => 'replacement-secret']]);
+    expect((new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($model->getConfig())['api_key'])->toBe('replacement-secret');
+});
+
+test('cron retries deferred gateway encryption when its adapter becomes available', function (): void {
+    $first = createEntity(PayGateway::class, ['id' => 1, 'gateway' => 'Fixture', 'config' => ['api_key' => 'first-secret']]);
+    $second = createEntity(PayGateway::class, ['id' => 2, 'gateway' => 'Fixture', 'config' => ['api_key' => 'second-secret']]);
+    $available = false;
+    $repo = Mockery::mock(PayGatewayRepository::class);
+    $repo->shouldReceive('findAll')->times(3)->andReturn([$first, $second]);
+    $service = Mockery::mock(ServicePayGateway::class)->makePartial();
+    $service->shouldReceive('getPayGatewayRepository')->andReturn($repo);
+    $service->shouldReceive('getSecretFields')->andReturnUsing(function (PayGateway $model) use (&$available): array {
+        if (!$available && $model->getId() === 1) {
+            throw new FOSSBilling\Core\Exception\InformationException('Missing adapter');
+        }
+
+        return ['api_key'];
+    });
+    $di = container();
+    $di['em']->shouldReceive('flush')->times(3);
+    $di['mod_service'] = $di->protect(fn ($name, $sub) => $service);
+    $service->setDi($di);
+    $service->migrateConfigSecrets();
+    $preserved = $second->getConfig();
+    expect($first->getConfig()['api_key'])->toBe('first-secret')->and($preserved['api_key'])->toBeArray();
+    $available = true;
+    $invoice = new Box\Mod\Invoice\Service();
+    $invoice->setDi($di);
+    $event = new Box\Mod\Cron\Event\BeforeAdminCronRunEvent();
+    $invoice->retryDeferredGatewaySecrets($event);
+    $upgraded = $first->getConfig();
+    $invoice->retryDeferredGatewaySecrets($event);
+    expect($first->getConfig())->toBe($upgraded)->and($second->getConfig())->toBe($preserved)
+        ->and((new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($upgraded)['api_key'])->toBe('first-secret');
+});
+
+test('deferred gateway retry stops cron after unexpected persistence or adapter errors', function (Throwable $failure): void {
+    $gateway = Mockery::mock(ServicePayGateway::class);
+    $gateway->shouldReceive('migrateConfigSecrets')->with(true)->once()->andThrow($failure);
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $gateway);
+    $invoice = new Box\Mod\Invoice\Service();
+    $invoice->setDi($di);
+
+    expect(fn () => $invoice->retryDeferredGatewaySecrets(new Box\Mod\Cron\Event\BeforeAdminCronRunEvent()))
+        ->toThrow($failure::class, $failure->getMessage());
+})->with([
+    'adapter contract' => [new TypeError('Broken adapter contract')],
+    'closed entity manager' => [Doctrine\ORM\Exception\EntityManagerClosed::create()],
+]);
+
+test('disabling a gateway without a valid replacement leaves it enabled', function (): void {
+    $gateway = createEntity(PayGateway::class, ['id' => 7, 'gateway' => 'Custom', 'enabled' => true]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findUnpaidByGatewayId')->with(7)->andReturn([createEntity(Invoice::class, ['id' => 11])]);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(payGatewayTestConnection());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn(Mockery::mock(PayGatewayRepository::class));
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldNotReceive('flush');
+    $service = payGatewayService(em: $em);
+
+    expect(fn () => $service->update($gateway, ['enabled' => false]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Choose an enabled gateway');
+    expect($gateway->isEnabled())->toBeTrue();
 });

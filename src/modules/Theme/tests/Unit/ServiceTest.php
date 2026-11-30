@@ -149,9 +149,6 @@ test('deletePreset removes a theme preset', function (): void {
 test('getThemePresets returns available presets', function (): void {
     $service = new Service();
     $serviceMock = Mockery::mock(Service::class)->makePartial();
-    $serviceMock->shouldReceive('updateSettings')
-        ->atLeast()
-        ->once();
 
     $repositoryMock = Mockery::mock(Box\Mod\Extension\Repository\ExtensionMetaRepository::class);
     $repositoryMock->shouldReceive('findByExtensionAndScope')
@@ -177,6 +174,8 @@ test('getThemePresets returns available presets', function (): void {
     $di = themeContainerWithRepository($repositoryMock);
     $di['theme'] = $di->protect(fn (): Mockery\MockInterface => $themeMock);
 
+    $di['mod_service']('Staff')->shouldNotReceive('checkPermissionsAndThrowException');
+    $di['em']->shouldReceive('persist')->twice()->with(Mockery::type(ExtensionMeta::class));
     $serviceMock->setDi($di);
     $result = $serviceMock->getThemePresets($themeMock, 'dark_blue');
     expect($result)->toBeArray();
@@ -239,6 +238,7 @@ test('getThemeSettings returns theme settings', function (): void {
         ->atLeast()
         ->once()
         ->andReturn([]);
+    $themeMock->shouldReceive('getCurrentPreset')->andReturn('default');
 
     $di = themeContainerWithRepository($repositoryMock);
 
@@ -275,6 +275,43 @@ test('getThemeSettings fills keys missing from saved presets with shipped defaul
     expect($result)->toBe(['custom_key' => 'saved', 'new_key' => 'default-value']);
 });
 
+test('getThemeSettings falls back to the shipped preset for a preset created in the admin', function (): void {
+    $service = new Service();
+    $extensionMetaModel = (new ExtensionMeta())->setMetaValue(json_encode(['custom_key' => 'saved']));
+
+    $repositoryMock = Mockery::mock(Box\Mod\Extension\Repository\ExtensionMetaRepository::class);
+    $repositoryMock->shouldReceive('findOneByExtensionAndScope')->andReturn($extensionMetaModel);
+
+    $themeMock = Mockery::mock(Model\Theme::class);
+    $themeMock->shouldReceive('getName')->andReturn('default');
+    // 'My preset' exists only in the database, so settings_data.json has no entry for it.
+    $themeMock->shouldReceive('getPresetFromSettingsDataFile')->with('My preset')->andReturn([]);
+    $themeMock->shouldReceive('getCurrentPreset')->andReturn('Default');
+    $themeMock->shouldReceive('getPresetFromSettingsDataFile')->with('Default')->andReturn(['custom_key' => 'shipped', 'new_key' => 'shipped-value']);
+
+    $service->setDi(themeContainerWithRepository($repositoryMock));
+
+    expect($service->getThemeSettings($themeMock, 'My preset'))->toBe(['custom_key' => 'saved', 'new_key' => 'shipped-value']);
+});
+
+test('getThemeSettings returns shipped defaults for a preset without saved metadata', function (): void {
+    $service = new Service();
+
+    $repositoryMock = Mockery::mock(Box\Mod\Extension\Repository\ExtensionMetaRepository::class);
+    $repositoryMock->shouldReceive('findOneByExtensionAndScope')->andReturn(null);
+
+    $themeMock = Mockery::mock(Model\Theme::class);
+    $themeMock->shouldReceive('getName')->andReturn('default');
+    // 'My preset' exists only in the database, so settings_data.json has no entry for it.
+    $themeMock->shouldReceive('getPresetFromSettingsDataFile')->with('My preset')->andReturn([]);
+    $themeMock->shouldReceive('getCurrentPreset')->andReturn('Default');
+    $themeMock->shouldReceive('getPresetFromSettingsDataFile')->with('Default')->andReturn(['custom_key' => 'shipped', 'new_key' => 'shipped-value']);
+
+    $service->setDi(themeContainerWithRepository($repositoryMock));
+
+    expect($service->getThemeSettings($themeMock, 'My preset'))->toBe(['custom_key' => 'shipped', 'new_key' => 'shipped-value']);
+});
+
 test('getThemeSettings with empty presets returns empty array', function (): void {
     $service = new Service();
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -298,6 +335,7 @@ test('getThemeSettings with empty presets returns empty array', function (): voi
         ->atLeast()
         ->once()
         ->andReturn([]);
+    $themeMock->shouldReceive('getCurrentPreset')->andReturn('default');
 
     $di = themeContainerWithRepository($repositoryMock);
     $serviceMock->setDi($di);
@@ -332,7 +370,9 @@ test('updateSettings updates theme settings', function (): void {
     $di = themeContainerWithRepository($repositoryMock, $emMock);
 
     $service->setDi($di);
-    $params = [];
+    $params = ['inject_javascript' => '<script>window.themeControl = true;</script>'];
+    $emMock->shouldReceive('persist')->with(Mockery::on(fn (ExtensionMeta $meta): bool => $meta->getMetaValue() === json_encode($params)));
+    $di['mod_service']('Staff')->shouldReceive('checkPermissionsAndThrowException')->once()->with('theme', 'manage_settings');
     $result = $service->updateSettings($themeMock, 'default', $params);
     expect($result)->toBeBool();
     expect($result)->toBeTrue();
@@ -427,7 +467,7 @@ test('getCurrentAdminAreaTheme returns theme configuration', function (): void {
         ->andReturn(false);
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
 
     $service->setDi($di);
 
@@ -463,7 +503,7 @@ test('getCurrentClientAreaThemeCode returns theme code', function (): void {
         ->andReturn('default/client');
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     $result = $service->getCurrentClientAreaThemeCode();
@@ -480,7 +520,7 @@ test('getCurrentClientAreaThemeCode falls back when the setting is missing', fun
         ->andReturn(false);
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->getCurrentClientAreaThemeCode())->toBe('default/client');
@@ -587,4 +627,23 @@ test('getThemes still classifies a flat theme by its name, unaffected by the pac
     expect(array_column($serviceMock->getThemes(true), 'code'))->toBe(['my-client-theme']);
 
     (new Symfony\Component\Filesystem\Filesystem())->remove($root);
+});
+
+test('updateSettings denies unauthorized writes before persistence', function (): void {
+    $di = container();
+    $staff = $di['mod_service']('Staff');
+    $staff->shouldReceive('checkPermissionsAndThrowException')->once()->with('theme', 'manage_settings')
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Permission denied', null, 403));
+    $repository = Mockery::mock(Box\Mod\Extension\Repository\ExtensionMetaRepository::class);
+    $repository->shouldNotReceive('findOneByExtensionAndScope');
+    $em = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->andReturn($repository);
+    $em->shouldNotReceive('persist');
+    $em->shouldNotReceive('flush');
+    $di['em'] = $em;
+    $service = new Service();
+    $service->setDi($di);
+
+    expect(fn () => $service->updateSettings(new Model\Theme('default/client'), 'Default', ['inject_javascript' => '<script>alert(1)</script>']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Permission denied', 403);
 });

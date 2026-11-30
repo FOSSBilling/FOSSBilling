@@ -13,8 +13,9 @@ namespace Box\Mod\Staff\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\CreatedAtTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\CreatedAtTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Staff\Repository\AdminGroupMemberRepository::class)]
 #[ORM\Table(name: 'admin_group_member')]
@@ -22,7 +23,7 @@ use FOSSBilling\Interfaces\ApiArrayInterface;
 // (see the Deprecation::trigger() in its constructor) - it must be a standalone attribute.
 #[ORM\UniqueConstraint(name: 'admin_group_member_unique', columns: ['admin_id', 'admin_group_id'])]
 #[ORM\HasLifecycleCallbacks]
-class AdminGroupMember implements ApiArrayInterface
+class AdminGroupMember implements ArrayInterface
 {
     use CreatedAtTrait;
 
@@ -48,7 +49,7 @@ class AdminGroupMember implements ApiArrayInterface
             'id' => $this->getId(),
             'admin_id' => $this->getAdmin()->getId(),
             'admin_group_id' => $this->getAdminGroup()->getId(),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
         ];
     }
 

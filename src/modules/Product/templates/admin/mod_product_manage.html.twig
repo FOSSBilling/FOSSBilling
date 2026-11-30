@@ -67,7 +67,7 @@
                                 </div>
                                 <div class="col-lg-6">
                                     <label class="form-label">{{ 'Category'|trans }}</label>
-                                    {{ mf.selectbox('product_category_id', guest.product_category_get_pairs, product.product_category_id, 0, 'None') }}
+                                    {{ mf.selectbox('product_category_id', admin.product_category_get_pairs, product.product_category_id, 0, 'None') }}
                                 </div>
                                 <div class="col-lg-6">
                                     <label class="form-label">{{ 'Icon/Image URL'|trans }}</label>
@@ -105,7 +105,7 @@
                                     </label>
                                     <div class="form-text">{{ 'Hidden products remain usable for existing orders and direct links, but they will not appear in normal product listings.'|trans }}</div>
                                 </div>
-                                {% if guest.extension_is_on({ 'mod': 'formbuilder' }) %}
+                                {% if guest.extension_is_on({"module": 'formbuilder' }) and has_permission('formbuilder', 'view') %}
                                 <div class="col-12">
                                     <label class="form-label">{{ 'Order Form'|trans }}</label>
                                     {% set tpl = 'mod_service' ~ product.type ~ '_order_form.html.twig' %}

@@ -49,8 +49,11 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
      * Method is called just after object construct is complete.
      * Add required parameters checks here.
      */
-    public function init()
+    public function init(): void
     {
+        if (trim((string) ($this->_config['host'] ?? '')) === '') {
+            throw new Server_Exception('The HestiaCP server hostname is missing. Please configure it in the server settings.');
+        }
     }
 
     /**
@@ -71,7 +74,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
 
     public function getPort(): int
     {
-        return \FOSSBilling\Tools::normalizePort($this->_config['port'] ?? null, 8083);
+        return \FOSSBilling\Core\Utils\Normalizer::normalizePort($this->_config['port'] ?? null, 8083);
     }
 
     #[\Override]
@@ -346,7 +349,7 @@ class Hestia extends \FOSSBilling\Extension\Contract\Server\Manager
      */
     private function request($params): mixed
     {
-        $verifyTls = \FOSSBilling\Tools::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
+        $verifyTls = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
         $host = 'https://' . $this->_config['host'] . ':' . $this->getPort() . '/api/';
 
         // Set return code to yes

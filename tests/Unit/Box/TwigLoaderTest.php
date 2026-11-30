@@ -10,8 +10,8 @@
 
 declare(strict_types=1);
 
-use FOSSBilling\Twig\Enum\AppArea;
-use FOSSBilling\Twig\TwigLoader;
+use FOSSBilling\Core\Twig\AppArea;
+use FOSSBilling\Core\Twig\TwigLoader;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Twig\Error\LoaderError;
@@ -29,6 +29,49 @@ test('exception', function (): void {
     $loader = new TwigLoader(AppArea::CLIENT, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'client');
 
     expect(fn (): Twig\Source => $loader->getSourceContext('mod_non_existing_settings.html.twig'))
+        ->toThrow(LoaderError::class);
+});
+
+test('module icon assets resolve for ids containing underscores', function (): void {
+    $name = 'Foo_' . bin2hex(random_bytes(4));
+    $directory = PATH_MODS . '/' . $name;
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($directory);
+
+    try {
+        $filesystem->dumpFile($directory . '/icon.svg', 'underscore icon fixture');
+
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+        $source = $loader->getSourceContext('mod_' . $name . '_icon.svg');
+
+        expect($source->getCode())->toBe('underscore icon fixture');
+    } finally {
+        $filesystem->remove($directory);
+    }
+});
+
+test('module icon assets resolve for raster icon formats', function (): void {
+    $name = 'Png' . bin2hex(random_bytes(4));
+    $directory = PATH_MODS . '/' . $name;
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($directory);
+
+    try {
+        $filesystem->dumpFile($directory . '/icon.png', 'png icon fixture');
+
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+        $source = $loader->getSourceContext('mod_' . $name . '_icon.png');
+
+        expect($source->getCode())->toBe('png icon fixture');
+    } finally {
+        $filesystem->remove($directory);
+    }
+});
+
+test('module icon assets still fail cleanly when the icon file is missing', function (): void {
+    $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+
+    expect(fn (): Twig\Source => $loader->getSourceContext('mod_NonExisting_icon.svg'))
         ->toThrow(LoaderError::class);
 });
 

@@ -14,8 +14,9 @@ namespace Box\Mod\Cron;
 use Box\Mod\Cron\Event\AfterAdminCronRunEvent;
 use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 use Box\Mod\System\Entity\Setting;
-use FOSSBilling\Config;
-use FOSSBilling\Environment;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\System\Config;
+use FOSSBilling\Core\System\Environment;
 use Symfony\Component\Filesystem\Path;
 
 class Service
@@ -55,11 +56,16 @@ class Service
 
         return [
             'cron_path' => Path::join(PATH_ROOT, 'cron.php'),
-            'last_cron_exec' => $service->getParamValue('last_cron_exec'),
+            'last_cron_exec' => DateTimeFormat::format($service->getParamValue('last_cron_exec')),
         ];
     }
 
     public function runCrons(): bool
+    {
+        return $this->di['update_finalization']->withRuntimeLock(fn (): bool => $this->runCronsLocked());
+    }
+
+    private function runCronsLocked(): bool
     {
         $hadCronFlag = isset($this->di['is_cron']);
         $previousCronFlag = $hadCronFlag ? $this->di['is_cron'] : null;
@@ -69,7 +75,7 @@ class Service
             if ($this->di['update_finalization']->isRequired()) {
                 $this->di['logger']->withChannel('cron')->warning('Skipped cron execution because update finalization is pending.');
 
-                throw new \FOSSBilling\InformationException('Update finalization is pending. Cron jobs are paused until finalization is completed.', [], 503);
+                throw new \FOSSBilling\Core\Exception\InformationException('Update finalization is pending. Cron jobs are paused until finalization is completed.', [], 503);
             }
 
             // Same-version drift never triggers version-gated finalization, and the
@@ -94,13 +100,17 @@ class Service
             $this->_exec($api, 'invoice_batch_pay_with_credits');
             $this->_exec($api, 'invoice_batch_activate_paid');
             $isolatedTasks = [
+                'invoice_batch_deliver_issued_notifications',
                 'invoice_batch_generate',
                 'invoice_batch_send_reminders',
                 'invoice_batch_invoke_due_event',
+                'invoice_batch_charge_saved_cards',
                 'order_batch_send_suspension_warnings',
+                'order_batch_process_cancel_requests',
                 'order_batch_suspend_expired',
                 'order_batch_cancel_suspended',
                 'order_batch_cancel_unpaid',
+                'order_batch_process_cancel_requests',
                 'support_batch_ticket_auto_close',
                 'client_batch_expire_password_reminders',
                 'cart_batch_expire',
@@ -134,6 +144,15 @@ class Service
             $this->di['logger']->withChannel('cron')->info("Cleared {$count} outdated sessions from the database.");
 
             $this->di['event_dispatcher']->dispatch(new AfterAdminCronRunEvent());
+
+            // Delivery may close Doctrine's manager after a failed flush. Run it
+            // last so that failure cannot prevent unrelated cron tasks.
+            try {
+                $this->_exec($api, 'support_batch_ticket_retry_close_events');
+            } catch (\Throwable $exception) {
+                $failedTasks[] = 'support_batch_ticket_retry_close_events';
+                $this->di['logger']->withChannel('cron')->error('Failed to retry support close events: {exception}', ['exception' => $exception]);
+            }
 
             if ($failedTasks !== []) {
                 $this->di['logger']->withChannel('cron')->warning('Finished executing cron jobs, but the following tasks failed: ' . implode(', ', $failedTasks) . '.');
@@ -178,8 +197,8 @@ class Service
 
     public function isLate(): bool
     {
-        $t1 = new \DateTime($this->getLastExecutionTime());
-        $t2 = new \DateTime('-6min');
+        $t1 = new \DateTimeImmutable($this->getLastExecutionTime());
+        $t2 = new \DateTimeImmutable('-6min');
 
         return $t1 < $t2;
     }

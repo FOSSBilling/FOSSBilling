@@ -14,7 +14,7 @@ namespace Box\Mod\Email\Repository;
 use Box\Mod\Email\Entity\ActivityClientEmail;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\SortOptions;
 
 class ActivityClientEmailRepository extends EntityRepository
 {
@@ -71,12 +71,12 @@ class ActivityClientEmailRepository extends EntityRepository
 
         if (!empty($data['date_from'])) {
             $qb->andWhere('e.createdAt >= :date_from')
-                ->setParameter('date_from', new \DateTime($data['date_from'] . ' 00:00:00'));
+                ->setParameter('date_from', new \DateTimeImmutable($data['date_from'] . ' 00:00:00'));
         }
 
         if (!empty($data['date_to'])) {
             $qb->andWhere('e.createdAt <= :date_to')
-                ->setParameter('date_to', new \DateTime($data['date_to'] . ' 23:59:59'));
+                ->setParameter('date_to', new \DateTimeImmutable($data['date_to'] . ' 23:59:59'));
         }
 
         $sort = SortOptions::fromArray($data, [
@@ -114,7 +114,7 @@ class ActivityClientEmailRepository extends EntityRepository
     {
         $email = $this->find($id);
         if (!$email instanceof ActivityClientEmail) {
-            throw new \FOSSBilling\InformationException('Email not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Email not found');
         }
 
         return $email;
@@ -127,7 +127,7 @@ class ActivityClientEmailRepository extends EntityRepository
     {
         $email = $this->findOneForClientById($clientId, $id);
         if (!$email instanceof ActivityClientEmail) {
-            throw new \FOSSBilling\InformationException('Email not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Email not found');
         }
 
         return $email;

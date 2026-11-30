@@ -6,7 +6,8 @@ use Box\Mod\Massmailer\Entity\MassmailerMessage;
 use Box\Mod\Massmailer\Repository\MassmailerMessageRepository;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use FOSSBilling\InformationException;
+use FOSSBilling\Core\Enums\ExtensionType;
+use FOSSBilling\Core\Exception\InformationException;
 
 function createMassmailerDi(?Connection $dbal = null): Pimple\Container
 {
@@ -15,8 +16,8 @@ function createMassmailerDi(?Connection $dbal = null): Pimple\Container
     $em = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $em->shouldReceive('getRepository')->with(MassmailerMessage::class)->andReturn($repo);
     $di['em'] = $em;
-    $di['dbal'] = $dbal ?? DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $di['validator'] = new FOSSBilling\Validate();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal ?? DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]));
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
 
     return $di;
 }
@@ -63,7 +64,7 @@ function createSendMessageDi(Box\Mod\Client\Entity\Client $client): Pimple\Conta
     $systemService->shouldReceive('renderEmailTplString')->andReturn('Content');
 
     $extensionService = Mockery::mock(Box\Mod\Extension\Service::class);
-    $extensionService->shouldReceive('isExtensionActive')->with('mod', 'demo')->andReturn(false);
+    $extensionService->shouldReceive('isExtensionActive')->with(ExtensionType::Module->value, 'demo')->andReturn(false);
 
     $emailService = Mockery::mock(Box\Mod\Email\Service::class);
     $emailService->shouldReceive('sendMail')->zeroOrMoreTimes();
@@ -117,12 +118,12 @@ test('get message receivers builds parameterized query', function (): void {
     $dbal = createMassmailerDbal();
     seedReceiverTables($dbal);
 
-    $model = (new MassmailerMessage())->setFilter(json_encode([
+    $model = (new MassmailerMessage())->setFilter([
         'client_status' => ['active'],
         'client_groups' => [1],
         'has_order' => [10],
         'has_order_with_status' => ['active'],
-    ], JSON_THROW_ON_ERROR));
+    ]);
 
     $service = new Box\Mod\Massmailer\Service();
     $service->setDi(createMassmailerDi($dbal));
@@ -134,10 +135,10 @@ test('get message receivers excludes clients without a valid email', function ()
     $dbal = createMassmailerDbal();
     seedReceiverTables($dbal);
 
-    $model = (new MassmailerMessage())->setFilter(json_encode([
+    $model = (new MassmailerMessage())->setFilter([
         'client_status' => ['active'],
         'client_groups' => [1],
-    ], JSON_THROW_ON_ERROR));
+    ]);
 
     $service = new Box\Mod\Massmailer\Service();
     $service->setDi(createMassmailerDi($dbal));
@@ -152,10 +153,10 @@ test('get message receivers accepts a valid email with surrounding whitespace', 
     $dbal = createMassmailerDbal();
     seedReceiverTables($dbal);
 
-    $model = (new MassmailerMessage())->setFilter(json_encode([
+    $model = (new MassmailerMessage())->setFilter([
         'client_status' => ['active'],
         'client_groups' => [2],
-    ], JSON_THROW_ON_ERROR));
+    ]);
 
     $service = new Box\Mod\Massmailer\Service();
     $service->setDi(createMassmailerDi($dbal));
@@ -164,9 +165,9 @@ test('get message receivers accepts a valid email with surrounding whitespace', 
 });
 
 test('get message receivers rejects invalid stored filter', function (): void {
-    $model = (new MassmailerMessage())->setFilter(json_encode([
+    $model = (new MassmailerMessage())->setFilter([
         'client_status' => ['active', 'not-valid'],
-    ], JSON_THROW_ON_ERROR));
+    ]);
 
     $service = new Box\Mod\Massmailer\Service();
     $service->setDi(createMassmailerDi());
@@ -202,11 +203,11 @@ test('send message accepts a client with a valid email', function (): void {
 
 test('install creates the mod_massmailer table portably instead of via raw MySQL DDL', function (): void {
     // Regression test: install() used to run raw MySQL-only DDL (backticks, ENGINE=InnoDB)
-    // directly via $di['dbal'], which fails outright on PostgreSQL/SQLite - confirmed here
+    // directly via the legacy dbal service, which fails outright on PostgreSQL/SQLite - confirmed here
     // against a real SQLite connection. mod_massmailer already exists in the pre-cutover schema, so this
     // hook was already redundant on MySQL; it's only load-bearing on PG/SQLite.
     $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $em = FOSSBilling\Doctrine\EntityManagerFactory::create($connection);
+    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
 
     expect($connection->createSchemaManager()->tablesExist(['mod_massmailer']))->toBeFalse();
 
@@ -230,4 +231,9 @@ test('install creates the mod_massmailer table portably instead of via raw MySQL
 
     expect($connection->createSchemaManager()->tablesExist(['mod_massmailer']))->toBeTrue()
         ->and($capturedConfig)->toBe(['ext' => 'mod_massmailer', 'limit' => '2', 'interval' => '10', 'test_client_id' => 1]);
+});
+
+test('filter API requires structured input rather than serialized JSON', function (): void {
+    $service = new Box\Mod\Massmailer\Service();
+    expect(fn () => $service->normalizeFilter('{"client_status":["active"]}', true))->toThrow(InformationException::class);
 });

@@ -28,11 +28,11 @@ use Box\Mod\Client\Repository\ClientPasswordResetRepository;
 use Box\Mod\Client\Repository\ClientRepository;
 use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 use Box\Mod\Staff\Entity\Admin;
-use FOSSBilling\i18n;
-use FOSSBilling\InformationException;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\SortOptions;
-use FOSSBilling\Tools;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\I18n\I18n;
+use FOSSBilling\Core\SortOptions;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -168,31 +168,63 @@ class Service implements InjectionAwareInterface
 
     public function approveClientEmailByHash($hash): bool
     {
-        $dbal = $this->di['dbal'];
-        $result = $dbal->fetchAssociative('SELECT id, client_id FROM extension_meta WHERE extension = "mod_client" AND meta_key = "confirm_email" AND meta_value = :hash', ['hash' => $hash]);
-        if (!$result) {
-            throw new InformationException('Invalid email confirmation link');
-        }
-        $dbal->executeStatement('UPDATE client SET email_approved = true WHERE id = :id', ['id' => $result['client_id']]);
-        $dbal->executeStatement('DELETE FROM extension_meta WHERE id = :id', ['id' => $result['id']]);
+        $dbal = $this->di['em']->getConnection();
 
-        return true;
+        return $dbal->transactional(function () use ($dbal, $hash): bool {
+            $result = $dbal->fetchAssociative(
+                'SELECT id, client_id, rel_id FROM extension_meta WHERE extension = :extension AND meta_key = :key AND rel_type = :binding AND meta_value = :hash AND created_at > :cutoff',
+                ['extension' => 'mod_client', 'key' => 'confirm_email', 'binding' => 'email_confirmation_v1', 'hash' => $hash, 'cutoff' => date('Y-m-d H:i:s', time() - 86400)],
+            );
+            if (!$result) {
+                throw new InformationException('Invalid email confirmation link');
+            }
+
+            // Serialize redemption with client updates on every supported database.
+            // Do not rely on the affected count: MySQL may report zero for a no-op.
+            $dbal->executeStatement('UPDATE client SET email_approved = email_approved WHERE id = :id', ['id' => $result['client_id']]);
+            $email = $dbal->fetchOne('SELECT email FROM client WHERE id = :id' . RowLock::suffix($dbal), ['id' => $result['client_id']]);
+            if (!is_string($email) || !hash_equals(hash('sha256', $email), (string) $result['rel_id'])) {
+                throw new InformationException('Invalid email confirmation link');
+            }
+
+            // The row may have been consumed or revoked while waiting for the client lock.
+            if ($dbal->executeStatement('DELETE FROM extension_meta WHERE id = :id AND created_at > :cutoff', ['id' => $result['id'], 'cutoff' => date('Y-m-d H:i:s', time() - 86400)]) !== 1) {
+                throw new InformationException('Invalid email confirmation link');
+            }
+            $dbal->executeStatement('UPDATE client SET email_approved = true WHERE id = :id', ['id' => $result['client_id']]);
+            $this->revokeEmailConfirmations((int) $result['client_id']);
+
+            return true;
+        });
+    }
+
+    public function revokeEmailConfirmations(int $clientId): void
+    {
+        $this->di['em']->getConnection()->delete('extension_meta', ['extension' => 'mod_client', 'client_id' => $clientId, 'meta_key' => 'confirm_email']);
     }
 
     public function generateEmailConfirmationLink($client_id)
     {
-        $hash = strtolower((string) $this->di['tools']->generatePassword(50));
+        // The managed client also reflects a profile email change before its flush.
+        $client = $this->clientRepository->find((int) $client_id) ?? throw new InformationException('Client not found');
+        $hash = strtolower(\FOSSBilling\Core\Security\Credential::generatePassword(50));
+        $dbal = $this->di['em']->getConnection();
+        $dbal->transactional(function () use ($dbal, $client, $client_id, $hash): void {
+            $dbal->executeStatement('UPDATE client SET email_approved = email_approved WHERE id = :id', ['id' => $client_id]);
+            $this->revokeEmailConfirmations((int) $client_id);
+            $dbal->insert('extension_meta', [
+                'extension' => 'mod_client',
+                'client_id' => $client_id,
+                'meta_key' => 'confirm_email',
+                'meta_value' => $hash,
+                'rel_type' => 'email_confirmation_v1',
+                'rel_id' => hash('sha256', (string) $client->getEmail()),
+                'created_at' => date('Y-m-d H:i:s'),
+                'updated_at' => date('Y-m-d H:i:s'),
+            ]);
+        });
 
-        $this->di['dbal']->insert('extension_meta', [
-            'extension' => 'mod_client',
-            'client_id' => $client_id,
-            'meta_key' => 'confirm_email',
-            'meta_value' => $hash,
-            'created_at' => date('Y-m-d H:i:s'),
-            'updated_at' => date('Y-m-d H:i:s'),
-        ]);
-
-        return $this->di['tools']->url('/client/confirm-email/' . $hash);
+        return $this->di['url']->link('/client/confirm-email/' . $hash);
     }
 
     #[AsEventListener]
@@ -371,11 +403,11 @@ class Service implements InjectionAwareInterface
         }
 
         $clientId = (int) $model->getId();
-        if ($this->di['dbal']->fetchOne('SELECT 1 FROM invoice WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
+        if ($this->di['em']->getConnection()->fetchOne('SELECT 1 FROM invoice WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
             throw new InformationException('Currency cannot be changed. Client already has invoices issued.');
         }
 
-        if ($this->di['dbal']->fetchOne('SELECT 1 FROM client_order WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
+        if ($this->di['em']->getConnection()->fetchOne('SELECT 1 FROM client_order WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
             throw new InformationException('Currency cannot be changed. Client already has orders.');
         }
 
@@ -397,7 +429,42 @@ class Service implements InjectionAwareInterface
             throw new InformationException('Funds description is invalid');
         }
 
+        $paymentKey = \Box\Mod\Invoice\PaymentCredit::key($this->di['em'], $data);
+        if ($paymentKey !== null) {
+            $db = $this->di['em']->getConnection();
+            $existing = $db->fetchAssociative('SELECT client_id, amount FROM client_balance WHERE payment_key = ?', [$paymentKey]);
+            if ($existing === false) {
+                \Box\Mod\Invoice\PaymentCredit::assertNoLegacyCredit($this->di['em'], (int) $client->getId(), $data);
+
+                try {
+                    // A savepoint contains a concurrent unique-key collision on
+                    // PostgreSQL without closing the shared ORM manager.
+                    $db->transactional(fn () => $db->insert('client_balance', [
+                        'client_id' => $client->getId(), 'type' => $data['type'] ?? 'gift',
+                        'rel_id' => isset($data['rel_id']) ? (string) $data['rel_id'] : null,
+                        'description' => $description, 'amount' => (string) $amount,
+                        'payment_key' => $paymentKey, 'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
+                    ]));
+
+                    return true;
+                } catch (\Doctrine\DBAL\Exception\UniqueConstraintViolationException $exception) {
+                    // A locking read sees the winning row even when MySQL's
+                    // repeatable-read snapshot predates its committed insert.
+                    $existing = $db->fetchAssociative('SELECT client_id, amount FROM client_balance WHERE payment_key = ?' . RowLock::suffix($db), [$paymentKey]);
+                    if ($existing === false) {
+                        throw $exception;
+                    }
+                }
+            }
+            if ((int) $existing['client_id'] !== $client->getId() || round((float) $existing['amount'], 2) !== round((float) $amount, 2)) {
+                throw new InformationException('This gateway payment already credited a different client or amount. Reconcile its wallet history before continuing.');
+            }
+
+            return true;
+        }
+
         $credit = new ClientBalance();
+        $credit->setPaymentKey($paymentKey);
         $credit->setClient($client);
         $credit->setType($data['type'] ?? 'gift');
         $credit->setRelId(isset($data['rel_id']) ? (string) $data['rel_id'] : null);
@@ -413,7 +480,7 @@ class Service implements InjectionAwareInterface
     public function getExpiredPasswordReminders()
     {
         $expireAfterHours = 2;
-        $cutoff = new \DateTime("-{$expireAfterHours} hours");
+        $cutoff = new \DateTimeImmutable("-{$expireAfterHours} hours");
 
         return $this->clientPasswordResetRepository->findExpiredBefore($cutoff);
     }
@@ -525,7 +592,8 @@ class Service implements InjectionAwareInterface
         }
 
         if ($deep) {
-            $details['balance'] = $this->getClientBalance($client);
+            // The credit the client can spend; what unpaid invoices received waits on them.
+            $details['balance'] = $this->di['mod_service']('Invoice')->getFreeCredit((int) $client->getId());
         }
 
         if ($isAdmin) {
@@ -621,7 +689,7 @@ class Service implements InjectionAwareInterface
     {
         $membership = $this->clientGroupMembershipRepository->findOneBy(['clientGroup' => $model]);
         if ($membership) {
-            throw new \FOSSBilling\Exception('Cannot remove groups with clients');
+            throw new \FOSSBilling\Core\Exception\BaseException('Cannot remove groups with clients');
         }
 
         $group = $this->clientGroupRepository->find((int) $model->getId());
@@ -672,7 +740,7 @@ class Service implements InjectionAwareInterface
 
     private function createClient(array $data): Client
     {
-        $password = $data['password'] ?? $this->di['tools']->generatePassword(32, true);
+        $password = $data['password'] ?? \FOSSBilling\Core\Security\Credential::generatePassword(32, true);
 
         $client = new Client();
         $client->setAuthType($data['auth_type'] ?? null);
@@ -687,12 +755,12 @@ class Service implements InjectionAwareInterface
 
         $phoneCC = $data['phone_cc'] ?? null;
         if (!empty($phoneCC)) {
-            $client->setPhoneCc((string) Tools::validatePhoneCC($phoneCC));
+            $client->setPhoneCc((string) \FOSSBilling\Core\Validation\PhoneValidator::validatePhoneCC($phoneCC));
         }
 
         $phone = $data['phone'] ?? null;
         if (!empty($phone) && is_string($phone)) {
-            $client->setPhone(Tools::validatePhoneNumber($phone));
+            $client->setPhone(\FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber($phone));
         }
 
         $client->setAid($data['aid'] ?? null);
@@ -702,7 +770,7 @@ class Service implements InjectionAwareInterface
         $client->setGender($data['gender'] ?? null);
         $birthday = $data['birthday'] ?? null;
         if ($birthday) {
-            $client->setBirthday(new \DateTime($birthday));
+            $client->setBirthday(new \DateTimeImmutable($birthday));
         }
         $client->setCompany($data['company'] ?? null);
         $client->setCompanyVat($data['company_vat'] ?? null);
@@ -723,7 +791,7 @@ class Service implements InjectionAwareInterface
         if ($client->getLang() !== null && $client->getLang() !== '' && !Locales::exists($client->getLang())) {
             throw new InformationException('Invalid locale code: :code', [':code' => $client->getLang()]);
         }
-        $client->setTimezone(i18n::validateTimezone($data['timezone'] ?? null));
+        $client->setTimezone(I18n::validateTimezone($data['timezone'] ?? null));
         $client->setCurrency($data['currency'] ?? null);
 
         $client->setCustom1($data['custom_1'] ?? null);
@@ -751,7 +819,7 @@ class Service implements InjectionAwareInterface
 
         $createdAt = $data['created_at'] ?? null;
         if (!empty($createdAt)) {
-            $client->setCreatedAt(new \DateTime((string) $createdAt));
+            $client->setCreatedAt(new \DateTimeImmutable((string) $createdAt));
         }
 
         $this->di['em']->persist($client);
@@ -766,7 +834,7 @@ class Service implements InjectionAwareInterface
         unset($eventParams['password'], $eventParams['password_confirm']);
         $this->di['event_dispatcher']->dispatch(new BeforeAdminClientCreateEvent($eventParams));
         $client = $this->createClient($data);
-        if (Tools::normalizeBoolean($data['send_welcome_email'] ?? true, true)) {
+        if (\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['send_welcome_email'] ?? true, true)) {
             $this->sendAdminCreatedWelcomeEmailForClient($client);
         }
         $this->di['event_dispatcher']->dispatch(new AfterAdminClientCreateEvent((int) $client->getId()));
@@ -816,25 +884,13 @@ class Service implements InjectionAwareInterface
     {
         $clientIp = $client->getIp();
 
-        $existingReset = $this->clientPasswordResetRepository->findOneBy(['client' => $client]);
-        if ($existingReset instanceof ClientPasswordReset) {
-            $this->di['em']->remove($existingReset);
-            $this->di['em']->flush();
-        }
-
         $requestIp = null;
         if (isset($this->di['request']) && is_object($this->di['request']) && method_exists($this->di['request'], 'getClientIp')) {
             $requestIp = $this->di['request']->getClientIp();
         }
 
         $hash = hash('sha256', random_bytes(32));
-        $reset = new ClientPasswordReset();
-        $reset->setClient($client);
-        $reset->setIp($requestIp ?? $clientIp);
-        $reset->setHash($hash);
-
-        $this->di['em']->persist($reset);
-        $this->di['em']->flush();
+        $this->clientPasswordResetRepository->createRequest($client, $hash, $requestIp ?? $clientIp);
 
         return $hash;
     }
@@ -881,6 +937,14 @@ class Service implements InjectionAwareInterface
 
     public function remove(Client $model): void
     {
+        $orderService = $this->di['mod_service']('Order');
+        $orderService->withClientOrderLocks($model, function (array $lockedOrderIds) use ($model, $orderService): void {
+            $this->removeLockedClient($model, $orderService, $lockedOrderIds);
+        });
+    }
+
+    private function removeLockedClient(Client $model, object $orderService, array $lockedOrderIds): void
+    {
         $this->throwIfActiveServicesRemain($model);
 
         $entityManager = $this->di['em'];
@@ -889,8 +953,10 @@ class Service implements InjectionAwareInterface
         $entityManager->beginTransaction();
 
         try {
-            $service = $this->di['mod_service']('Order');
-            $service->rmByClient($model);
+            if (!ClientRowLock::acquire($connection, (int) $model->getId())) {
+                throw new InformationException('Client not found');
+            }
+            $orderService->rmByClient($model, $lockedOrderIds);
             $service = $this->di['mod_service']('Invoice');
             $service->rmByClient($model);
             $service = $this->di['mod_service']('Support');
@@ -1127,7 +1193,7 @@ class Service implements InjectionAwareInterface
         $di = $this->di ?? throw new \LogicException('The Client service dependency injection container has not been set.');
 
         try {
-            $cutoff = new \DateTime('-900 seconds');
+            $cutoff = new \DateTimeImmutable('-900 seconds');
             $this->clientPasswordResetRepository
                 ->createQueryBuilder('r')
                 ->delete()
@@ -1136,7 +1202,7 @@ class Service implements InjectionAwareInterface
                 ->getQuery()
                 ->execute();
         } catch (\Exception $e) {
-            if (!\FOSSBilling\Environment::isTesting()) {
+            if (!\FOSSBilling\Core\System\Environment::isTesting()) {
                 $di['logger']->error($e->getMessage());
             }
         }

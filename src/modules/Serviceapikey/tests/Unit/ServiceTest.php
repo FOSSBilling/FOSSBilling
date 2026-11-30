@@ -27,7 +27,7 @@ test('toApiArray serializes service api key entity', function (): void {
     $entity = createEntity(ServiceApiKey::class);
     $entity->id = 1;
     $entity->setApiKey('KEY-123');
-    $entity->setConfig('{"length":32}');
+    $entity->setConfig(['length' => 32]);
     $entity->onPrePersist();
 
     $result = $service->toApiArray($entity);
@@ -72,7 +72,7 @@ test('isActive returns true for active order with future expires_at', function (
 
     $order = new Order();
     $order->setStatus(Order::STATUS_ACTIVE);
-    $order->setExpiresAt(new DateTime(date('Y-m-d H:i:s', time() + 86400)));
+    $order->setExpiresAt(new DateTimeImmutable(date('Y-m-d H:i:s', time() + 86400)));
 
     $orderRepo = Mockery::mock(EntityRepository::class);
     $orderRepo->shouldReceive('findOneBy')
@@ -99,7 +99,7 @@ test('isActive returns false for expired order', function (): void {
 
     $order = new Order();
     $order->setStatus(Order::STATUS_ACTIVE);
-    $order->setExpiresAt(new DateTime(date('Y-m-d H:i:s', time() - 3600)));
+    $order->setExpiresAt(new DateTimeImmutable(date('Y-m-d H:i:s', time() - 3600)));
 
     $orderRepo = Mockery::mock(EntityRepository::class);
     $orderRepo->shouldReceive('findOneBy')->once()->andReturn($order);
@@ -205,7 +205,7 @@ test('install creates the service_apikey table portably instead of via raw MySQL
     // unconditionally, so this hook was already redundant there; it's only load-bearing on
     // PG/SQLite fresh installs, where nothing else creates the table.
     $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $em = FOSSBilling\Doctrine\EntityManagerFactory::create($connection);
+    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
 
     expect($connection->createSchemaManager()->tablesExist(['service_apikey']))->toBeFalse();
 

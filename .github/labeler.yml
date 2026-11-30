@@ -2,7 +2,7 @@
 api:
   - any:
     - changed-files:
-      - any-glob-to-any-file: ["src/library/Api/*", "src/modules/**/Api/*"]
+      - any-glob-to-any-file: ["src/core/Api/*", "src/modules/**/Api/*"]
 
 installer:
   - any:
@@ -12,7 +12,7 @@ installer:
 library:
   - any:
     - changed-files:
-      - any-glob-to-any-file: ["src/library/**/*"]
+      - any-glob-to-any-file: ["src/core/**/*"]
 
 modules:
   - any:

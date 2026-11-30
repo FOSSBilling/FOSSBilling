@@ -180,6 +180,8 @@
 
     document.addEventListener('DOMContentLoaded', function() {
         const currencyFormat = JSON.parse('{{ currency|json_encode|e('js') }}');
+        const notAvailableMessage = '{{ 'Domain is not available.'|trans|e('js') }}';
+        const cannotBeTransferredMessage = '{{ 'Domain cannot be transferred.'|trans|e('js') }}';
 
         // Update domain action when switching tabs
         document.querySelectorAll('.nav-pills .nav-link[data-action]').forEach(tab => {
@@ -242,12 +244,17 @@
                 FOSSBilling.api.guest.post('servicedomain/check', { sld: sld, tld: tld },
                     function(result) {
                         if (generation !== domainCheckGeneration) return;
+                        if (result === false) {
+                            FOSSBilling.message(notAvailableMessage, 'error');
+                            return;
+                        }
                         setRegistrationPricing(tld, generation);
                         const registerConfig = document.getElementById('register-config');
                         if (registerConfig) fadeIn(registerConfig);
                         domainChecked = true;
                         domainCheck.style.display = 'none';
                     },
+                    (error) => FOSSBilling.message(`${error.message} (${error.code})`, 'error')
                 );
             });
         }
@@ -299,6 +306,10 @@
                 FOSSBilling.api.guest.post('servicedomain/can_be_transferred', { sld: sld, tld: tld },
                     function(result) {
                         if (generation !== transferCheckGeneration) return;
+                        if (result === false) {
+                            FOSSBilling.message(cannotBeTransferredMessage, 'error');
+                            return;
+                        }
                         setTransferPricing(tld, generation);
                         const transferConfig = document.getElementById('transfer-config');
                         if (transferConfig) fadeIn(transferConfig);
@@ -306,6 +317,7 @@
                         transferCheck.style.display = 'none';
                         updateTransferCodeRequirement();
                     },
+                    (error) => FOSSBilling.message(`${error.message} (${error.code})`, 'error')
                 );
             });
         }
@@ -344,6 +356,7 @@
                         );
                     }
                 },
+                (error) => FOSSBilling.message(`${error.message} (${error.code})`, 'error')
             );
         }
 
@@ -355,6 +368,7 @@
                     const transferPriceEl = document.getElementById('transfer-price');
                     if (transferPriceEl) transferPriceEl.textContent = price;
                 },
+                (error) => FOSSBilling.message(`${error.message} (${error.code})`, 'error')
             );
         }
 

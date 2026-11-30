@@ -9,12 +9,12 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice\Event;
 
-use FOSSBilling\Events\Event;
+use FOSSBilling\Core\Events\Event;
 
 /** Dispatched after an invoice has been issued and credit payment attempted. */
 final class AfterAdminInvoiceIssueEvent extends Event
 {
-    public function __construct(public readonly int $invoiceId)
+    public function __construct(public readonly int $invoiceId, public readonly bool $retryOnFailure = false)
     {
     }
 }

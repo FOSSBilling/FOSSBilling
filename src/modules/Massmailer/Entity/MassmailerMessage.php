@@ -13,14 +13,15 @@ declare(strict_types=1);
 namespace Box\Mod\Massmailer\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Massmailer\Repository\MassmailerMessageRepository::class)]
 #[ORM\Table(name: 'mod_massmailer')]
 #[ORM\HasLifecycleCallbacks]
-class MassmailerMessage implements ApiArrayInterface, TimestampInterface
+class MassmailerMessage implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -47,14 +48,14 @@ class MassmailerMessage implements ApiArrayInterface, TimestampInterface
     #[ORM\Column(type: \Doctrine\DBAL\Types\Types::TEXT, nullable: true)]
     private ?string $content = null;
 
-    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::TEXT, nullable: true)]
-    private ?string $filter = null;
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::JSON, nullable: true)]
+    private ?array $filter = null;
 
     #[ORM\Column(type: \Doctrine\DBAL\Types\Types::STRING, length: 255, nullable: true)]
     private ?string $status = self::STATUS_DRAFT;
 
-    #[ORM\Column(name: 'sent_at', type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $sentAt = null;
+    #[ORM\Column(name: 'sent_at', type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $sentAt = null;
 
     public function toApiArray(): array
     {
@@ -64,11 +65,11 @@ class MassmailerMessage implements ApiArrayInterface, TimestampInterface
             'from_name' => $this->fromName,
             'subject' => $this->subject,
             'content' => $this->content,
-            'filter' => json_decode($this->filter ?? '', true) ?? [],
+            'filter' => $this->getFilter() ?? [],
             'status' => $this->status,
-            'sent_at' => $this->sentAt?->format('Y-m-d H:i:s'),
-            'created_at' => $this->createdAt?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->updatedAt?->format('Y-m-d H:i:s'),
+            'sent_at' => DateTimeFormat::format($this->sentAt),
+            'created_at' => DateTimeFormat::format($this->createdAt),
+            'updated_at' => DateTimeFormat::format($this->updatedAt),
         ];
     }
 
@@ -125,12 +126,12 @@ class MassmailerMessage implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function getFilter(): ?string
+    public function getFilter(): ?array
     {
         return $this->filter;
     }
 
-    public function setFilter(?string $filter): self
+    public function setFilter(?array $filter): self
     {
         $this->filter = $filter;
 
@@ -149,12 +150,12 @@ class MassmailerMessage implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function getSentAt(): ?\DateTime
+    public function getSentAt(): ?\DateTimeImmutable
     {
         return $this->sentAt;
     }
 
-    public function setSentAt(?\DateTime $sentAt): self
+    public function setSentAt(?\DateTimeImmutable $sentAt): self
     {
         $this->sentAt = $sentAt;
 

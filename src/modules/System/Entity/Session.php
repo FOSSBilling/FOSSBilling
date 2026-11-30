@@ -16,9 +16,9 @@ use Doctrine\ORM\Mapping as ORM;
 
 /**
  * Maps the `session` table purely so Doctrine's schema tooling knows about it - actual reads and
- * writes go through {@see \FOSSBilling\Session}'s own hand-written, already-portable parameterized
+ * writes go through {@see \FOSSBilling\Core\Session}'s own hand-written, already-portable parameterized
  * SQL, not this entity. Without a mapping here, generating schema from entity metadata (what
- * every fresh install does, on every platform - see {@see \FOSSBilling\Doctrine\SchemaInstaller})
+ * every fresh install does, on every platform - see {@see \FOSSBilling\Core\Doctrine\SchemaInstaller})
  * would silently omit this table, since it's the one table with no other Doctrine entity.
  */
 #[ORM\Entity]
@@ -42,8 +42,8 @@ class Session
     #[ORM\Column(type: Types::INTEGER)]
     private int $lifetime;
 
-    #[ORM\Column(type: Types::TEXT, nullable: true)]
-    private ?string $fingerprint = null;
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $fingerprint = null;
 
     public function getId(): string
     {
@@ -105,12 +105,12 @@ class Session
         return $this;
     }
 
-    public function getFingerprint(): ?string
+    public function getFingerprint(): ?array
     {
         return $this->fingerprint;
     }
 
-    public function setFingerprint(?string $fingerprint): self
+    public function setFingerprint(?array $fingerprint): self
     {
         $this->fingerprint = $fingerprint;
 

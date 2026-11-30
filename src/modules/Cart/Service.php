@@ -29,9 +29,9 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\Promo;
 use Box\Mod\Product\Service as ProductService;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
-use FOSSBilling\Doctrine\EntityManagerFactory;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\SortOptions;
 
 class Service implements InjectionAwareInterface
 {
@@ -67,8 +67,9 @@ class Service implements InjectionAwareInterface
 
     protected function resetEntityManager(): void
     {
+        $connection = $this->di['em']->getConnection();
         unset($this->di['em']);
-        $this->di['em'] = EntityManagerFactory::create();
+        $this->di['em'] = EntityManagerFactory::create($connection);
     }
 
     public function getCartRepository(): CartRepository
@@ -158,7 +159,7 @@ class Service implements InjectionAwareInterface
         if (!$currency instanceof Currency) {
             $currency = $currencyRepository->findDefault();
             if (!$currency instanceof Currency) {
-                throw new \FOSSBilling\Exception('Default currency not found');
+                throw new \FOSSBilling\Core\Exception\BaseException('Default currency not found');
             }
         }
 
@@ -196,7 +197,7 @@ class Service implements InjectionAwareInterface
             $currencyRepository = $currencyService->getCurrencyRepository();
             $currency = $currencyRepository->findDefault();
             if (!$currency instanceof Currency) {
-                throw new \FOSSBilling\Exception('Default currency not found');
+                throw new \FOSSBilling\Core\Exception\BaseException('Default currency not found');
             }
         }
 
@@ -226,7 +227,7 @@ class Service implements InjectionAwareInterface
     public function addItem(Cart $cart, Product $product, array $data, ?float $priceOverride = null): bool
     {
         if ($priceOverride !== null && $priceOverride < 0) {
-            throw new \FOSSBilling\InformationException('Price override cannot be negative');
+            throw new \FOSSBilling\Core\Exception\InformationException('Price override cannot be negative');
         }
 
         $cartId = (int) $cart->getId();
@@ -242,7 +243,7 @@ class Service implements InjectionAwareInterface
             $this->di['validator']->checkRequiredParamsForArray($required, $data);
 
             if (!$this->isPeriodEnabledForProduct($product, $data['period'])) {
-                throw new \FOSSBilling\InformationException('Selected billing period is invalid');
+                throw new \FOSSBilling\Core\Exception\InformationException('Selected billing period is invalid');
             }
         }
 
@@ -254,7 +255,7 @@ class Service implements InjectionAwareInterface
         // explicitly by staff callers (client add_item has no such param).
         unset($data[ProductService::PRICE_OVERRIDE_KEY]);
 
-        $productConfig = json_decode($product->getConfig() ?? '', true) ?? [];
+        $productConfig = $product->getConfig() ?? [];
 
         // Collect all domains that will be added: top-level (direct domain product) and
         // nested under $data['domain'] (domain bundled with a hosting product).
@@ -273,7 +274,7 @@ class Service implements InjectionAwareInterface
         if (!empty($domainsBeingAdded)) {
             $existingItems = $this->findCartProducts($cart);
             foreach ($existingItems as $item) {
-                $itemConfig = json_decode((string) $item->getConfig(), true);
+                $itemConfig = $item->getConfig();
                 if (!is_array($itemConfig)) {
                     continue;
                 }
@@ -288,7 +289,7 @@ class Service implements InjectionAwareInterface
                     }
                     foreach ($domainsBeingAdded as $incoming) {
                         if (strcasecmp($existing, $incoming) === 0) {
-                            throw new \FOSSBilling\InformationException('This domain is already in the cart.');
+                            throw new \FOSSBilling\Core\Exception\InformationException('This domain is already in the cart.');
                         }
                     }
                 }
@@ -326,7 +327,7 @@ class Service implements InjectionAwareInterface
 
             $reservedQty = $this->getReservedQuantityInCart($cart, $cartProductId);
             if (!$this->isStockAvailable($cartProduct, $reservedQty + $pendingQuantities[$cartProductId])) {
-                throw new \FOSSBilling\InformationException('This item is currently out of stock');
+                throw new \FOSSBilling\Core\Exception\InformationException('This item is currently out of stock');
             }
         }
 
@@ -379,7 +380,7 @@ class Service implements InjectionAwareInterface
         $item = new CartProduct();
         $item->setCart($cart);
         $item->setProductId($this->getProductId($product));
-        $item->setConfig(json_encode($data));
+        $item->setConfig($data);
         $this->di['em']->persist($item);
         $this->di['em']->flush();
 
@@ -473,15 +474,15 @@ class Service implements InjectionAwareInterface
     {
         $cartProduct = $this->findCartProduct($cart, (int) $id);
         if (!$cartProduct instanceof CartProduct) {
-            throw new \FOSSBilling\Exception('Product not found');
+            throw new \FOSSBilling\Core\Exception\BaseException('Product not found');
         }
 
         if ($removeAddons) {
-            $config_main = json_decode($cartProduct->getConfig() ?? '', true);
+            $config_main = $cartProduct->getConfig();
             $domain_name = $config_main['domain_name'] ?? '';
             $allCartProducts = $this->findCartProducts($cart);
             foreach ($allCartProducts as $cProduct) {
-                $config = json_decode($cProduct->getConfig() ?? '', true);
+                $config = $cProduct->getConfig();
                 if (isset($config['parent_id']) && $config['parent_id'] == $cartProduct->getProductId()) {
                     $domain_name_addon = $config['domain_name'] ?? '';
                     if ($domain_name && $domain_name != $domain_name_addon) {
@@ -518,7 +519,7 @@ class Service implements InjectionAwareInterface
             $this->di['em']->remove($cartProduct);
         }
         $cart->setPromoId(null);
-        $cart->setUpdatedAt(new \DateTime());
+        $cart->setUpdatedAt(new \DateTimeImmutable());
         $this->persistCart($cart);
 
         return true;
@@ -527,7 +528,7 @@ class Service implements InjectionAwareInterface
     public function removePromo(Cart $cart): bool
     {
         $cart->setPromoId(null);
-        $cart->setUpdatedAt(new \DateTime());
+        $cart->setUpdatedAt(new \DateTimeImmutable());
         $this->persistCart($cart);
 
         $this->di['logger']->info('Removed promo code from shopping cart #{cart_id}', ['cart_id' => $cart->getId()]);
@@ -545,7 +546,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ($this->isEmptyCart($cart)) {
-            throw new \FOSSBilling\InformationException('Add products to your cart before applying promo code');
+            throw new \FOSSBilling\Core\Exception\InformationException('Add products to your cart before applying promo code');
         }
 
         $this->assertPromoCartConditionMet($cart, $promo);
@@ -578,7 +579,7 @@ class Service implements InjectionAwareInterface
             $titles = array_map(static fn (int $id): string => '#' . $id, $missing);
         }
 
-        throw new \FOSSBilling\InformationException('This promo code requires the following products in the cart: :products', [':products' => implode(', ', $titles)]);
+        throw new \FOSSBilling\Core\Exception\InformationException('This promo code requires the following products in the cart: :products', [':products' => implode(', ', $titles)]);
     }
 
     /**
@@ -600,11 +601,15 @@ class Service implements InjectionAwareInterface
     {
         $cartProducts = $this->findCartProducts($cart);
 
-        return \FOSSBilling\Tools::safeCount($cartProducts) == 0;
+        return \FOSSBilling\Core\Utils\Arr::safeCount($cartProducts) == 0;
     }
 
     public function rm(Cart $cart): bool
     {
+        $cart = $this->getCartRepository()->find((int) $cart->getId());
+        if (!$cart instanceof Cart) {
+            return true;
+        }
         $cartProducts = $this->findCartProducts($cart);
 
         foreach ($cartProducts as $cartProduct) {
@@ -634,7 +639,7 @@ class Service implements InjectionAwareInterface
         }
 
         if (!$currency instanceof Currency) {
-            throw new \FOSSBilling\Exception('Currency not found and no default currency is configured');
+            throw new \FOSSBilling\Core\Exception\BaseException('Currency not found and no default currency is configured');
         }
 
         // Manual promo codes always win; automatic promos only resolve when no
@@ -688,7 +693,7 @@ class Service implements InjectionAwareInterface
             'total' => $total - $items_discount,
             'items' => $items,
             'currency' => $currency->toApiArray(),
-            'subscribable' => $this->getSubscriptionPeriodFromItems($items) !== null,
+            'subscribable' => $this->getSubscriptionPeriodFromItems($items, $promos) !== null,
         ];
     }
 
@@ -768,10 +773,18 @@ class Service implements InjectionAwareInterface
         return $client instanceof Client ? $client : null;
     }
 
-    private function getSubscriptionPeriodFromItems(array $items): ?string
+    /**
+     * @param list<Promo> $promos promos in effect for the cart
+     */
+    private function getSubscriptionPeriodFromItems(array $items, array $promos = []): ?string
     {
         $subscriptionPeriod = null;
-
+        // Renewals only repeat discounts from recurring promos, so a cart
+        // with any other discount cannot be billed as a fixed subscription.
+        $discountRecurs = $promos !== [];
+        foreach ($promos as $promo) {
+            $discountRecurs = $discountRecurs && $promo->isRecurring();
+        }
         foreach ($items as $item) {
             $netSetupPrice = (float) ($item['setup_price'] ?? 0) - (float) ($item['discount_setup'] ?? 0);
             if ($netSetupPrice > 0) {
@@ -780,6 +793,18 @@ class Service implements InjectionAwareInterface
 
             if ((float) ($item['total'] ?? 0) <= 0) {
                 continue;
+            }
+
+            if ((float) ($item['discount_price'] ?? 0) > 0 && !$discountRecurs) {
+                return null;
+            }
+
+            // Domain renewal pricing comes from the registrar and can differ
+            // from the first payment, so a discounted domain can never be
+            // billed as a fixed subscription. The renewal invoice itself,
+            // priced without the first-payment discount, can be subscribed.
+            if ((float) ($item['discount_price'] ?? 0) > 0 && ($item['type'] ?? null) === ProductService::DOMAIN) {
+                return null;
             }
 
             $period = $item['period'] ?? null;
@@ -859,7 +884,7 @@ class Service implements InjectionAwareInterface
     private function assertClientAbleToUsePromoForUpdate(Client $client, Promo $promo): void
     {
         if ($this->getProductService()->clientHasActivePromoApplicationForUpdate($client, $promo)) {
-            throw new \FOSSBilling\InformationException('You have already used this promo code. Please remove the promo code and checkout again.', null, 9874);
+            throw new \FOSSBilling\Core\Exception\InformationException('You have already used this promo code. Please remove the promo code and checkout again.', null, 9874);
         }
     }
 
@@ -884,11 +909,11 @@ class Service implements InjectionAwareInterface
         if ($promoId) {
             $promo = $this->getProductService()->findPromoById($promoId);
             if (!$this->isClientAbleToUsePromo($client, $promo)) {
-                throw new \FOSSBilling\InformationException('You have already used this promo code. Please remove the promo code and checkout again.', null, 9874);
+                throw new \FOSSBilling\Core\Exception\InformationException('You have already used this promo code. Please remove the promo code and checkout again.', null, 9874);
             }
 
             if (!$this->isPromoAvailableForClientGroup($promo)) {
-                throw new \FOSSBilling\InformationException('Promo code cannot be applied to your account');
+                throw new \FOSSBilling\Core\Exception\InformationException('Promo code cannot be applied to your account');
             }
 
             $this->assertPromoCartConditionMet($cart, $promo);
@@ -927,6 +952,17 @@ class Service implements InjectionAwareInterface
             $result['invoice_hash'] = $invoice->getHash();
         }
 
+        // A free order that renews sends a client without a saved payment
+        // method to PayPal to set up automatic payments ("Free orders").
+        if (!$invoice instanceof Invoice) {
+            $savedCards = $this->di['mod_service']('Invoice', 'SavedCards');
+            $autopay = $savedCards->autopay();
+            if ($autopay !== null && $autopay->option('free_orders') && $autopay->option('save_only')
+                && $order->getPeriod() && $savedCards->method((int) $client->getId()) === null) {
+                $result['redirect'] = $this->di['url']->link('payment-methods/paypal-autopay', ['next' => 'order/service/manage/' . $order->getId()]);
+            }
+        }
+
         return $result;
     }
 
@@ -947,22 +983,22 @@ class Service implements InjectionAwareInterface
     public function checkoutStaffBasket(Cart $basket, Client $client, int $adminId, array $options = []): array
     {
         if (!$this->isStaffBasket($basket)) {
-            throw new \FOSSBilling\Exception('Not a staff basket');
+            throw new \FOSSBilling\Core\Exception\BaseException('Not a staff basket');
         }
 
         if ($basket->getSessionId() !== self::staffBasketKey($adminId, (int) $client->getId())) {
-            throw new \FOSSBilling\Exception('Staff basket does not belong to this admin and client');
+            throw new \FOSSBilling\Core\Exception\BaseException('Staff basket does not belong to this admin and client');
         }
 
         $promoId = $basket->getPromoId();
         if ($promoId) {
             $promo = $this->getProductService()->findPromoById($promoId);
             if (!$this->isClientAbleToUsePromo($client, $promo)) {
-                throw new \FOSSBilling\InformationException('This client has already used this promo code. Please remove the promo code and checkout again.', null, 9874);
+                throw new \FOSSBilling\Core\Exception\InformationException('This client has already used this promo code. Please remove the promo code and checkout again.', null, 9874);
             }
 
             if (!$this->isPromoAvailableForClientGroup($promo, $client)) {
-                throw new \FOSSBilling\InformationException('Promo code cannot be applied to this client account');
+                throw new \FOSSBilling\Core\Exception\InformationException('Promo code cannot be applied to this client account');
             }
 
             $this->assertPromoCartConditionMet($basket, $promo);
@@ -1031,8 +1067,8 @@ class Service implements InjectionAwareInterface
         $activate = $options['activate'] ?? true;
 
         $ca = $this->toApiArray($cart, false, null, $client);
-        if (\FOSSBilling\Tools::safeCount($ca['items']) == 0) {
-            throw new \FOSSBilling\InformationException('Cannot checkout an empty cart');
+        if (\FOSSBilling\Core\Utils\Arr::safeCount($ca['items']) == 0) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot checkout an empty cart');
         }
 
         $currencyService = $this->di['mod_service']('currency');
@@ -1042,7 +1078,7 @@ class Service implements InjectionAwareInterface
         if (!$currency instanceof Currency) {
             $currency = $currencyRepository->findDefault();
             if (!$currency instanceof Currency) {
-                throw new \FOSSBilling\Exception('Default currency not found.');
+                throw new \FOSSBilling\Core\Exception\BaseException('Default currency not found.');
             }
         }
         $currencyCode = $currency->getCode();
@@ -1056,6 +1092,7 @@ class Service implements InjectionAwareInterface
         $reservedPromoUsage = [];
         $discountsByOrderAndPromo = [];
         $stockReservedOrders = [];
+        $useCredits = false;
 
         if (!$client->getCurrency()) {
             $client->setCurrency($currencyCode);
@@ -1063,7 +1100,7 @@ class Service implements InjectionAwareInterface
         }
 
         try {
-            return $this->di['em']->wrapInTransaction(function () use ($ca, $cart, $client, $currency, $currencyCode, $gateway_id, $taxed, $promo, $promoProductService, $activate, $allowDisabledProducts, &$reservedPromoUsage, &$discountsByOrderAndPromo, &$stockReservedOrders) {
+            $result = $this->di['em']->wrapInTransaction(function () use ($ca, $cart, $client, $currency, $currencyCode, $gateway_id, $taxed, $promo, $promoProductService, $activate, $allowDisabledProducts, &$reservedPromoUsage, &$discountsByOrderAndPromo, &$stockReservedOrders, &$useCredits) {
                 $effectivePromos = [];
                 if ($promo instanceof Promo) {
                     $this->assertClientAbleToUsePromoForUpdate($client, $promo);
@@ -1089,7 +1126,7 @@ class Service implements InjectionAwareInterface
                 }
 
                 if ($client->getCurrency() != $currencyCode) {
-                    throw new \FOSSBilling\InformationException('Selected currency :selected does not match your profile currency :code. Please change cart currency to continue.', [':selected' => $currencyCode, ':code' => $client->getCurrency()]);
+                    throw new \FOSSBilling\Core\Exception\InformationException('Selected currency :selected does not match your profile currency :code. Please change cart currency to continue.', [':selected' => $currencyCode, ':code' => $client->getCurrency()]);
                 }
 
                 $orders = [];
@@ -1114,14 +1151,14 @@ class Service implements InjectionAwareInterface
 
                     $product = $this->getProductService()->findProductById((int) $item['product_id']);
                     if (!$allowDisabledProducts && $product->getStatus() !== 'enabled') {
-                        throw new \FOSSBilling\InformationException('Unable to complete order. One or more of the selected products are invalid.');
+                        throw new \FOSSBilling\Core\Exception\InformationException('Unable to complete order. One or more of the selected products are invalid.');
                     }
 
                     $requestedQty = $this->getRequestedQuantity($item);
                     $productId = (int) $product->getId();
                     $requestedProductQuantities[$productId] = ($requestedProductQuantities[$productId] ?? 0) + $requestedQty;
                     if (!$this->isStockAvailable($product, $requestedProductQuantities[$productId])) {
-                        throw new \FOSSBilling\InformationException('Unable to complete order. One or more selected products are out of stock.');
+                        throw new \FOSSBilling\Core\Exception\InformationException('Unable to complete order. One or more selected products are out of stock.');
                     }
 
                     /*
@@ -1169,7 +1206,7 @@ class Service implements InjectionAwareInterface
                     $order->setDiscount($item['discount_price'] * $currency->getConversionRate());
                     $order->setStatus(Order::STATUS_PENDING_SETUP);
                     $order->setNotes($item['notes'] ?? null);
-                    $order->setConfig(json_encode($item));
+                    $order->setConfig($item);
                     $this->di['em']->persist($order);
                     $this->di['em']->flush();
 
@@ -1246,7 +1283,7 @@ class Service implements InjectionAwareInterface
                     $balanceAmount = $clientBalanceService->getClientBalance($client);
                     $useCredits = $balanceAmount >= $ca['total'];
 
-                    $invoiceService->issueInvoice($invoiceModel, ['id' => $invoiceModel->getId(), 'use_credits' => $useCredits]);
+                    $invoiceService->issueInvoice($invoiceModel, ['id' => $invoiceModel->getId(), 'use_credits' => false, 'defer_issue_event' => true, 'deferred_issue_use_credits' => $useCredits]);
 
                     $isUnpaid = $invoiceModel instanceof Invoice
                         && $invoiceModel->getStatus() === Invoice::STATUS_UNPAID;
@@ -1339,6 +1376,40 @@ class Service implements InjectionAwareInterface
 
             throw $e;
         }
+
+        // The credit lock must be acquired outside the checkout transaction.
+        // Checkout is already committed, so a payment failure must not undo
+        // its stock or promo reservations; the unpaid invoice can be retried.
+        $creditAttemptFailed = false;
+        if ($useCredits && $result[1] instanceof Invoice) {
+            try {
+                $this->di['mod_service']('Invoice')->tryPayWithCredits($result[1]);
+            } catch (\Throwable $e) {
+                // Keep the durable intent so cron can retry before the event.
+                $creditAttemptFailed = true;
+                $this->di['logger']->error('Could not apply account credit after checkout: {exception}', ['exception' => $e]);
+                if (!$this->di['em']->isOpen()) {
+                    $invoiceId = (int) $result[1]->getId();
+                    $this->resetEntityManager();
+                    $result[1] = $this->di['em']->find(Invoice::class, $invoiceId);
+                }
+            }
+        }
+
+        if (!$creditAttemptFailed && $result[1] instanceof Invoice) {
+            try {
+                $this->di['mod_service']('Invoice')->notifyDeferredInvoiceIssued($result[1]);
+            } catch (\Throwable $e) {
+                $this->di['logger']->error('Could not notify invoice issuance after checkout: {exception}', ['exception' => $e]);
+                if (!$this->di['em']->isOpen()) {
+                    $invoiceId = (int) $result[1]->getId();
+                    $this->resetEntityManager();
+                    $result[1] = $this->di['em']->find(Invoice::class, $invoiceId);
+                }
+            }
+        }
+
+        return $result;
     }
 
     public function usePromo(Promo $promo): void
@@ -1386,7 +1457,7 @@ class Service implements InjectionAwareInterface
 
     public function getItemConfig(CartProduct $model): array
     {
-        return json_decode($model->getConfig() ?? '', true) ?? [];
+        return $model->getConfig() ?? [];
     }
 
     private function getProductService(): ProductService
@@ -1454,7 +1525,7 @@ class Service implements InjectionAwareInterface
     ): array {
         $cart ??= $cartProduct->getCart();
         if (!$cart instanceof Cart) {
-            throw new \FOSSBilling\Exception('Cart not found');
+            throw new \FOSSBilling\Core\Exception\BaseException('Cart not found');
         }
 
         $promos = $promosOverride ?? $this->getCartManualPromo($cart);
@@ -1510,7 +1581,7 @@ class Service implements InjectionAwareInterface
     ): array {
         $cart ??= $cartProduct->getCart();
         if (!$cart instanceof Cart) {
-            throw new \FOSSBilling\Exception('Cart not found');
+            throw new \FOSSBilling\Core\Exception\BaseException('Cart not found');
         }
 
         $allowPriceOverride = $this->isStaffBasket($cart);

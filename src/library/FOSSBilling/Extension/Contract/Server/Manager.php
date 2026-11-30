@@ -214,6 +214,24 @@ abstract class Manager
     abstract public function createAccount(Account $account);
 
     /**
+     * Checks a new account before saving a creation checkpoint.
+     * Returns true when the manager can reconcile an interrupted creation request.
+     */
+    public function prepareAccountCreation(Account $account): bool
+    {
+        return false;
+    }
+
+    /**
+     * Resumes setup after an account was created but provisioning did not finish.
+     * Managers supporting partial provisioning must override this method.
+     */
+    public function resumeAccountProvisioning(Account $account, string $step): void
+    {
+        throw new Exception('This server manager cannot resume account provisioning.');
+    }
+
+    /**
      * Synchronizes the account status from the server.
      *
      * @param Account $account account object containing the details of the account to synchronize

@@ -21,7 +21,7 @@ use Box\Mod\Profile\Event\BeforeAdminProfileUpdateEvent;
 use Box\Mod\Profile\Event\BeforeClientProfilePasswordChangeEvent;
 use Box\Mod\Profile\Event\BeforeClientProfileUpdateEvent;
 use Box\Mod\Profile\Service;
-use FOSSBilling\Events\Event;
+use FOSSBilling\Core\Events\Event;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
@@ -94,7 +94,6 @@ test('generates new api key', function (): void {
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['event_dispatcher'] = $eventDispatcher;
-    $di['tools'] = new FOSSBilling\Tools();
 
     $model = createEntity(Box\Mod\Staff\Entity\Admin::class);
 
@@ -118,9 +117,9 @@ test('changes admin password', function (): void {
     $password = 'new_pass';
     $eventDispatcher = new ProfileTestEventDispatcher();
 
-    $passwordMock = Mockery::mock(FOSSBilling\PasswordManager::class);
+    $passwordMock = Mockery::mock(FOSSBilling\Core\PasswordManager::class);
     $passwordMock->shouldReceive('hashIt')
-        ->with($password);
+        ->with($password)->andReturn('new-hash');
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -128,6 +127,10 @@ test('changes admin password', function (): void {
     $di['password'] = $passwordMock;
 
     $model = createEntity(Box\Mod\Staff\Entity\Admin::class);
+
+    $repository = Mockery::mock(Box\Mod\Staff\Repository\AdminPasswordResetRepository::class);
+    $repository->shouldReceive('changePassword')->once()->with($model, 'new-hash');
+    $di['em']->shouldReceive('getRepository')->with(Box\Mod\Staff\Entity\AdminPasswordReset::class)->andReturn($repository);
 
     $service = new Service();
     $service->setDi($di);
@@ -144,26 +147,27 @@ test('changes admin password', function (): void {
 test('updates client', function (): void {
     $eventDispatcher = new ProfileTestEventDispatcher();
 
-    $modMock = Mockery::mock(FOSSBilling\Module::class);
+    $modMock = Mockery::mock(FOSSBilling\Core\Module::class);
     $modMock->shouldReceive('getConfig')
         ->atLeast()->once()
         ->andReturn([
             'disable_change_email' => 0,
         ]);
 
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail');
-
     $clientServiceMock = Mockery::mock(Box\Mod\Client\Service::class);
     $clientServiceMock->shouldReceive('emailAlreadyRegistered')
         ->andReturn(false);
+    $clientServiceMock->shouldReceive('revokeEmailConfirmations')->once()->with(0);
 
     $di = container();
+    $conn = Mockery::mock(Doctrine\DBAL\Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('transactional')->once()->andReturnUsing(fn (callable $operation): mixed => $operation());
+    $conn->shouldReceive('executeStatement')->once()->with('UPDATE client SET email_approved = false WHERE id = :id', ['id' => 0])->andReturn(1);
+    $di['em']->shouldReceive('getConnection')->andReturn($conn);
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $clientServiceMock);
     $di['mod'] = $di->protect(fn (): Mockery\MockInterface => $modMock);
-    $di['tools'] = $toolsMock;
 
     $model = createEntity(Box\Mod\Client\Entity\Client::class);
 
@@ -230,7 +234,7 @@ test('updates client', function (): void {
 test('throws exception when email change is not allowed', function (): void {
     $eventDispatcher = new ProfileTestEventDispatcher();
 
-    $modMock = Mockery::mock(FOSSBilling\Module::class);
+    $modMock = Mockery::mock(FOSSBilling\Core\Module::class);
     $modMock->shouldReceive('getConfig')
         ->atLeast()->once()
         ->andReturn([
@@ -243,6 +247,9 @@ test('throws exception when email change is not allowed', function (): void {
         ->andReturn(false);
 
     $di = container();
+    $conn = Mockery::mock(Doctrine\DBAL\Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('transactional')->once()->andReturnUsing(fn (callable $operation): mixed => $operation());
+    $di['em']->shouldReceive('getConnection')->andReturn($conn);
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $clientServiceMock);
@@ -256,23 +263,43 @@ test('throws exception when email change is not allowed', function (): void {
     $service->setDi($di);
 
     expect(fn (): bool => $service->updateClient($model, $data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
     expect($eventDispatcher->events)->toHaveCount(1);
     expect($eventDispatcher->events[0])->toBeInstanceOf(BeforeClientProfileUpdateEvent::class);
+});
+
+test('does not reject a save that omits the email when email changes are disabled', function (): void {
+    $modMock = Mockery::mock(FOSSBilling\Core\Module::class);
+    $modMock->shouldReceive('getConfig')->andReturn(['disable_change_email' => 1]);
+
+    $di = container();
+    $conn = Mockery::mock(Doctrine\DBAL\Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('transactional')->once()->andReturnUsing(fn (callable $operation): mixed => $operation());
+    $di['em']->shouldReceive('getConnection')->andReturn($conn);
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['event_dispatcher'] = new ProfileTestEventDispatcher();
+    $di['mod'] = $di->protect(fn (): Mockery\MockInterface => $modMock);
+
+    $model = createEntity(Box\Mod\Client\Entity\Client::class);
+    $model->setEmail('info@example.com');
+
+    $service = new Service();
+    $service->setDi($di);
+
+    // No email key at all: the email is left unchanged, so this is not an attempt to change it.
+    expect($service->updateClient($model, ['first_name' => 'A', 'last_name' => 'B']))->toBeTrue()
+        ->and($model->getEmail())->toBe('info@example.com');
 });
 
 test('throws exception when email already registered', function (): void {
     $eventDispatcher = new ProfileTestEventDispatcher();
 
-    $modMock = Mockery::mock(FOSSBilling\Module::class);
+    $modMock = Mockery::mock(FOSSBilling\Core\Module::class);
     $modMock->shouldReceive('getConfig')
         ->atLeast()->once()
         ->andReturn([
             'disable_change_email' => 0,
         ]);
-
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail');
 
     $clientServiceMock = Mockery::mock(Box\Mod\Client\Service::class);
     $clientServiceMock->shouldReceive('emailAlreadyRegistered')
@@ -280,11 +307,13 @@ test('throws exception when email already registered', function (): void {
         ->andReturn(true);
 
     $di = container();
+    $conn = Mockery::mock(Doctrine\DBAL\Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('transactional')->once()->andReturnUsing(fn (callable $operation): mixed => $operation());
+    $di['em']->shouldReceive('getConnection')->andReturn($conn);
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $clientServiceMock);
     $di['mod'] = $di->protect(fn (): Mockery\MockInterface => $modMock);
-    $di['tools'] = $toolsMock;
 
     $model = createEntity(Box\Mod\Client\Entity\Client::class);
 
@@ -294,7 +323,7 @@ test('throws exception when email already registered', function (): void {
     $service->setDi($di);
 
     expect(fn (): bool => $service->updateClient($model, $data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
     expect($eventDispatcher->events)->toHaveCount(1);
     expect($eventDispatcher->events[0])->toBeInstanceOf(BeforeClientProfileUpdateEvent::class);
 });
@@ -302,7 +331,6 @@ test('throws exception when email already registered', function (): void {
 test('resets api key', function (): void {
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['tools'] = new FOSSBilling\Tools();
 
     $model = createEntity(Box\Mod\Client\Entity\Client::class);
 
@@ -322,9 +350,9 @@ test('changes client password', function (): void {
 
     $password = 'new password';
 
-    $passwordMock = Mockery::mock(FOSSBilling\PasswordManager::class);
+    $passwordMock = Mockery::mock(FOSSBilling\Core\PasswordManager::class);
     $passwordMock->shouldReceive('hashIt')
-        ->with($password);
+        ->with($password)->andReturn('new-password-hash');
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -335,6 +363,7 @@ test('changes client password', function (): void {
 
     $service = new Service();
     $service->setDi($di);
+    $di['em']->getRepository(Box\Mod\Client\Entity\ClientPasswordReset::class)->shouldReceive('changePassword')->once()->with($model, 'new-password-hash');
     $result = $service->changeClientPassword($model, $password);
     expect($result)->toBeTrue();
     expect($eventDispatcher->events)->toHaveCount(2);
@@ -345,7 +374,7 @@ test('changes client password', function (): void {
 });
 
 test('logs out client', function (): void {
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class);
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Session::class);
     $sessionMock->shouldReceive('destroy')
         ->atLeast()->once();
 
@@ -389,16 +418,16 @@ test('invalidates client sessions stored in Symfony attribute format', function 
 });
 
 test('i18n::validateTimezone returns null for null and empty input', function (): void {
-    expect(FOSSBilling\i18n::validateTimezone(null))->toBeNull();
-    expect(FOSSBilling\i18n::validateTimezone(''))->toBeNull();
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone(null))->toBeNull();
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone(''))->toBeNull();
 });
 
 test('i18n::validateTimezone accepts any IANA identifier', function (): void {
-    expect(FOSSBilling\i18n::validateTimezone('America/New_York'))->toBe('America/New_York');
-    expect(FOSSBilling\i18n::validateTimezone('Asia/Tokyo'))->toBe('Asia/Tokyo');
-    expect(FOSSBilling\i18n::validateTimezone('UTC'))->toBe('UTC');
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone('America/New_York'))->toBe('America/New_York');
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone('Asia/Tokyo'))->toBe('Asia/Tokyo');
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone('UTC'))->toBe('UTC');
 });
 
 test('i18n::validateTimezone throws InformationException for unknown identifier', function (): void {
-    expect(fn (): ?string => FOSSBilling\i18n::validateTimezone('Mars/Olympus'))->toThrow(FOSSBilling\InformationException::class);
+    expect(fn (): ?string => FOSSBilling\Core\I18n\I18n::validateTimezone('Mars/Olympus'))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });

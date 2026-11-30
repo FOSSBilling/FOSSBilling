@@ -1,7 +1,7 @@
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
 /*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;
-/*!40101 SET NAMES utf8 */;
+/*!40101 SET NAMES utf8mb4 */;
 /*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;
 /*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
@@ -128,9 +128,9 @@ LOCK TABLES `extension` WRITE;
 
 INSERT INTO `extension` (`id`, `type`, `name`, `status`, `version`)
 VALUES
-	(1,'mod','news','installed','1.0.0'),
-	(2,'mod','branding','installed','0.0.1'),
-	(3,'mod','redirect','installed','1.0.0');
+	(1,'module','news','installed','0.8.9'),
+	(2,'module','branding','installed','0.8.9'),
+	(3,'module','redirect','installed','0.8.9');
 
 /*!40000 ALTER TABLE `extension` ENABLE KEYS */;
 UNLOCK TABLES;
@@ -229,9 +229,9 @@ UNLOCK TABLES;
 LOCK TABLES `product_category` WRITE;
 /*!40000 ALTER TABLE `product_category` DISABLE KEYS */;
 
-INSERT INTO `product_category` (`id`, `title`, `description`, `icon_url`, `created_at`, `updated_at`)
+INSERT INTO `product_category` (`id`, `title`, `description`, `icon_url`, `priority`, `created_at`, `updated_at`)
 VALUES
-	(1,'Default category',NULL,NULL,NOW(),NOW());
+	(1,'Default category',NULL,NULL,10,NOW(),NOW());
 
 /*!40000 ALTER TABLE `product_category` ENABLE KEYS */;
 UNLOCK TABLES;
@@ -304,11 +304,11 @@ LOCK TABLES `setting` WRITE;
 
 INSERT INTO `setting` (`id`, `param`, `value`, `public`, `category`, `hash`, `created_at`, `updated_at`)
 VALUES
-	(1,'last_patch','130',0,NULL,NULL,NOW(),NOW()),
+	(1,'last_patch','164',0,NULL,NULL,NOW(),NOW()),
 	(2,'company_name','Company Name',0,NULL,NULL,NOW(),NOW()),
 	(3,'company_email','support@yourcompany.com',0,NULL,NULL,NOW(),NOW()),
 	(4,'company_signature','FOSSBilling.org - Client Management, Invoicing and Support Software',0,NULL,NULL,NOW(),NOW()),
-	(5,'company_logo','public/branding/logo.svg',0,NULL,NULL,NOW(),NOW()),
+	(5,'company_logo','public/branding/logo-light.svg',0,NULL,NULL,NOW(),NOW()),
 	(6,'company_logo_dark','public/branding/logo-dark.svg',0,NULL,NULL,NOW(),NOW()),
 	(7,'company_address_1','Demo address line 1',0,NULL,NULL,NOW(),NOW()),
 	(8,'company_address_2','Demo address line 2',0,NULL,NULL,NOW(),NOW()),
@@ -335,7 +335,7 @@ VALUES
 	(29,'nameserver_4',NULL,0,NULL,NULL,NOW(),NOW()),
 	(30,'funds_min_amount','10',0,NULL,NULL,NOW(),NOW()),
 	(31,'funds_max_amount','200',0,NULL,NULL,NOW(),NOW()),
-	(32,'company_favicon','public/branding/favicon.ico',0,NULL,NULL,NOW(),NOW()),
+	(32,'company_favicon','public/branding/favicon.svg',0,NULL,NULL,NOW(),NOW()),
 	(33,'hide_company_public','1',0,NULL,NULL,NOW(),NOW()),
 	(34,'invoice_hash_lifetime_days','90',0,NULL,NULL,NOW(),NOW());
 

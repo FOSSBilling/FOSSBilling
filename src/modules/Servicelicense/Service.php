@@ -18,7 +18,8 @@ use Box\Mod\Servicelicense\Entity\ServiceLicense;
 use Box\Mod\Servicelicense\Event\AfterServiceLicenseResetEvent;
 use Box\Mod\Servicelicense\Event\BeforeServiceLicenseResetEvent;
 use Box\Mod\Servicelicense\Repository\ServiceLicenseRepository;
-use FOSSBilling\InjectionAwareInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Finder\Finder;
 
@@ -64,7 +65,7 @@ class Service implements InjectionAwareInterface
      */
     public function attachOrderConfig(Product $product, array $data): array
     {
-        $config = json_decode($product->getConfig() ?? '', true) ?? [];
+        $config = $product->getConfig() ?? [];
 
         return array_merge($config, $data);
     }
@@ -123,11 +124,11 @@ class Service implements InjectionAwareInterface
         $plugin = $this->_getPlugin($model);
 
         if (!is_object($plugin)) {
-            throw new \FOSSBilling\Exception('License plugin :plugin was not found.', [':plugin' => $model->getPlugin()]);
+            throw new \FOSSBilling\Core\Exception\BaseException('License plugin :plugin was not found.', [':plugin' => $model->getPlugin()]);
         }
 
         if (!method_exists($plugin, 'generate')) {
-            throw new \FOSSBilling\Exception('License plugin does not have generate method');
+            throw new \FOSSBilling\Core\Exception\BaseException('License plugin does not have generate method');
         }
 
         if (method_exists($plugin, 'setDi')) {
@@ -138,7 +139,7 @@ class Service implements InjectionAwareInterface
         do {
             $licenseKey = $plugin->generate($model, $order, $c);
             if ($i++ >= $iterations) {
-                throw new \FOSSBilling\Exception('Maximum number of iterations reached while generating license key');
+                throw new \FOSSBilling\Core\Exception\BaseException('Maximum number of iterations reached while generating license key');
             }
         } while ($this->getRepository()->findByLicenseKey($licenseKey) instanceof ServiceLicense);
 
@@ -201,10 +202,10 @@ class Service implements InjectionAwareInterface
     {
         $this->di['event_dispatcher']->dispatch(new BeforeServiceLicenseResetEvent($model->getId(), $model->getClientId()));
 
-        $model->setIps(json_encode([]));
-        $model->setHosts(json_encode([]));
-        $model->setPaths(json_encode([]));
-        $model->setVersions(json_encode([]));
+        $model->setIps([]);
+        $model->setHosts([]);
+        $model->setPaths([]);
+        $model->setVersions([]);
         $this->di['em']->flush();
         $this->di['logger']->info('Reset license {model_id} information', ['model_id' => $model->getId()]);
 
@@ -233,7 +234,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    public function isValidIp(ServiceLicense $model, $value)
+    public function isValidIp(ServiceLicense $model, $value): bool
     {
         $defined = $model->getAllowedIps();
         if (empty($defined)) {
@@ -251,7 +252,7 @@ class Service implements InjectionAwareInterface
         return in_array($value, $defined);
     }
 
-    public function isValidVersion(ServiceLicense $model, $value)
+    public function isValidVersion(ServiceLicense $model, $value): bool
     {
         $defined = $model->getAllowedVersions();
         if (empty($defined)) {
@@ -269,7 +270,7 @@ class Service implements InjectionAwareInterface
         return in_array($value, $defined);
     }
 
-    public function isValidPath(ServiceLicense $model, $value)
+    public function isValidPath(ServiceLicense $model, $value): bool
     {
         $defined = $model->getAllowedPaths();
         if (empty($defined)) {
@@ -287,7 +288,7 @@ class Service implements InjectionAwareInterface
         return in_array($value, $defined);
     }
 
-    public function isValidHost(ServiceLicense $model, $value)
+    public function isValidHost(ServiceLicense $model, $value): bool
     {
         $defined = $model->getAllowedHosts();
         if (empty($defined)) {
@@ -330,15 +331,15 @@ class Service implements InjectionAwareInterface
         return $client instanceof Client ? $client->getFullName() : '';
     }
 
-    public function getExpirationDate(ServiceLicense $model)
+    public function getExpirationDate(ServiceLicense $model): ?string
     {
         $orderService = $this->di['mod_service']('order');
         $o = $orderService->getServiceOrder($model);
         if ($o instanceof Order) {
-            return $o->getExpiresAt()?->format('Y-m-d H:i:s');
+            return DateTimeFormat::format($o->getExpiresAt());
         }
 
-        return date('Y-m-d H:i:s');
+        return DateTimeFormat::format(new \DateTimeImmutable());
     }
 
     public function toApiArray(ServiceLicense $model, $deep = false, $identity = null): array
@@ -353,7 +354,7 @@ class Service implements InjectionAwareInterface
             'hosts' => $model->getAllowedHosts(),
             'paths' => $model->getAllowedPaths(),
             'versions' => $model->getAllowedVersions(),
-            'pinged_at' => $model->getPingedAt()?->format('Y-m-d H:i:s'),
+            'pinged_at' => DateTimeFormat::format($model->getPingedAt()),
         ];
         if ($identity instanceof \Box\Mod\Staff\Entity\Admin) {
             $result['plugin'] = $model->getPlugin();
@@ -375,13 +376,13 @@ class Service implements InjectionAwareInterface
             default => throw new \InvalidArgumentException("Unknown list key: {$key}"),
         };
         $allowed[] = $value;
-        $json = json_encode(array_unique($allowed));
+        $allowed = array_values(array_unique($allowed));
 
         match ($key) {
-            'ips' => $model->setIps($json),
-            'hosts' => $model->setHosts($json),
-            'paths' => $model->setPaths($json),
-            default => $model->setVersions($json),
+            'ips' => $model->setIps($allowed),
+            'hosts' => $model->setHosts($allowed),
+            'paths' => $model->setPaths($allowed),
+            default => $model->setVersions($allowed),
         };
         $this->di['em']->flush();
     }
@@ -420,12 +421,12 @@ class Service implements InjectionAwareInterface
                 $array = explode(PHP_EOL, $data[$key]);
                 $array = array_map(trim(...), $array);
                 $array = array_diff($array, ['']);
-                $json = json_encode(array_values($array));
+                $allowed = array_values($array);
                 match ($key) {
-                    'ips' => $s->setIps($json),
-                    'hosts' => $s->setHosts($json),
-                    'paths' => $s->setPaths($json),
-                    default => $s->setVersions($json),
+                    'ips' => $s->setIps($allowed),
+                    'hosts' => $s->setHosts($allowed),
+                    'paths' => $s->setPaths($allowed),
+                    default => $s->setVersions($allowed),
                 };
             }
         }
@@ -483,7 +484,7 @@ class Service implements InjectionAwareInterface
         $model = $orderService->getOrderService($order);
         if (!$model instanceof ServiceLicense) {
             if ($required) {
-                throw new \FOSSBilling\Exception('Could not find associated service license');
+                throw new \FOSSBilling\Core\Exception\BaseException('Could not find associated service license');
             }
 
             return null;

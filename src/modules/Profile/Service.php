@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Profile;
 
 use Box\Mod\Client\Entity\Client;
+use Box\Mod\Client\Entity\ClientPasswordReset;
 use Box\Mod\Profile\Event\AfterAdminApiKeyChangeEvent;
 use Box\Mod\Profile\Event\AfterAdminProfilePasswordChangeEvent;
 use Box\Mod\Profile\Event\AfterAdminProfileUpdateEvent;
@@ -23,10 +24,10 @@ use Box\Mod\Profile\Event\BeforeAdminProfileUpdateEvent;
 use Box\Mod\Profile\Event\BeforeClientProfilePasswordChangeEvent;
 use Box\Mod\Profile\Event\BeforeClientProfileUpdateEvent;
 use Box\Mod\Staff\Entity\Admin;
-use FOSSBilling\i18n;
-use FOSSBilling\InformationException;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\Tools;
+use Box\Mod\Staff\Entity\AdminPasswordReset;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\I18n\I18n;
 use Symfony\Component\Intl\Countries;
 use Symfony\Component\Intl\Locales;
 
@@ -69,9 +70,8 @@ class Service implements InjectionAwareInterface
         $adminId = (int) $admin->getId();
         $this->di['event_dispatcher']->dispatch(new BeforeAdminProfilePasswordChangeEvent($adminId));
 
-        $admin->setPass($this->di['password']->hashIt($new_password));
-        $this->di['em']->persist($admin);
-        $this->di['em']->flush();
+        $this->di['em']->getRepository(AdminPasswordReset::class)
+            ->changePassword($admin, $this->di['password']->hashIt($new_password));
 
         $this->di['event_dispatcher']->dispatch(new AfterAdminProfilePasswordChangeEvent($adminId));
 
@@ -85,7 +85,7 @@ class Service implements InjectionAwareInterface
         $adminId = (int) $admin->getId();
         $this->di['event_dispatcher']->dispatch(new BeforeAdminApiKeyChangeEvent($adminId));
 
-        $admin->setApiToken($this->di['tools']->generatePassword(32));
+        $admin->setApiToken(\FOSSBilling\Core\Security\Credential::generatePassword(32));
         $this->di['em']->persist($admin);
         $this->di['em']->flush();
 
@@ -107,7 +107,7 @@ class Service implements InjectionAwareInterface
         $admin->setName($data['name'] ?? $admin->getName());
         $admin->setSignature($data['signature'] ?? $admin->getSignature());
         if (array_key_exists('timezone', $data)) {
-            $admin->setTimezone(i18n::validateTimezone($data['timezone']));
+            $admin->setTimezone(I18n::validateTimezone($data['timezone']));
         }
         $this->di['em']->persist($admin);
         $this->di['em']->flush();
@@ -136,14 +136,21 @@ class Service implements InjectionAwareInterface
 
     public function updateClient(Client $client, array $data = []): bool
     {
+        return $this->di['em']->getConnection()->transactional(fn (): bool => $this->updateClientProfile($client, $data));
+    }
+
+    private function updateClientProfile(Client $client, array $data): bool
+    {
         $clientId = (int) $client->getId();
         $this->di['event_dispatcher']->dispatch(new BeforeClientProfileUpdateEvent($clientId, $this->profileEventData($data)));
 
         $mod = $this->di['mod']('client');
         $config = $mod->getConfig();
         $email = $data['email'] ?? '';
+        // An omitted email leaves it unchanged (see below), so only a submitted one can be a change.
         if (
-            $client->getEmail() != $email
+            !empty($email)
+            && $client->getEmail() != $email
             && isset($config['disable_change_email'])
             && $config['disable_change_email']
         ) {
@@ -151,7 +158,7 @@ class Service implements InjectionAwareInterface
         }
 
         if (!empty($email)) {
-            $this->di['tools']->validateAndSanitizeEmail($data['email']);
+            \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($data['email']);
 
             $clientService = $this->di['mod_service']('client');
             if ($clientService->emailAlreadyRegistered($email, $client)) {
@@ -159,6 +166,12 @@ class Service implements InjectionAwareInterface
             }
 
             if ($client->getEmail() !== $email) {
+                // Lock the row and reset the stored flag even if the managed entity
+                // still has its original false value after a concurrent confirmation.
+                $this->di['em']->getConnection()->executeStatement('UPDATE client SET email_approved = false WHERE id = :id', ['id' => $clientId]);
+                $clientService->revokeEmailConfirmations($clientId);
+                // An email change must also invalidate outstanding password-reset links.
+                $this->di['em']->getConnection()->delete('client_password_reset', ['client_id' => $clientId]);
                 $client->setEmail($email);
                 $client->setEmailApproved(false);
 
@@ -171,11 +184,11 @@ class Service implements InjectionAwareInterface
         }
 
         if (isset($data['phone_cc']) && $data['phone_cc'] !== '') {
-            $client->setPhoneCc((string) Tools::validatePhoneCC($data['phone_cc']));
+            $client->setPhoneCc((string) \FOSSBilling\Core\Validation\PhoneValidator::validatePhoneCC($data['phone_cc']));
         }
 
         if (isset($data['phone']) && is_string($data['phone']) && $data['phone'] !== '') {
-            $client->setPhone(Tools::validatePhoneNumber($data['phone']));
+            $client->setPhone(\FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber($data['phone']));
         }
 
         $client->setFirstName($data['first_name'] ?? $client->getFirstName());
@@ -185,7 +198,7 @@ class Service implements InjectionAwareInterface
         $client->setLastName($data['last_name'] ?? $client->getLastName());
         $client->setGender(ClientValidator::validateGender($data['gender'] ?? $client->getGender()));
         $birthday = ClientValidator::validateBirthday($data['birthday'] ?? $client->getBirthday()?->format('Y-m-d'));
-        $client->setBirthday($birthday !== null ? new \DateTime($birthday) : null);
+        $client->setBirthday($birthday !== null ? new \DateTimeImmutable($birthday) : null);
         $client->setCompany($data['company'] ?? $client->getCompany());
         $client->setCompanyVat($data['company_vat'] ?? $client->getCompanyVat());
         $client->setCompanyNumber($data['company_number'] ?? $client->getCompanyNumber());
@@ -206,7 +219,7 @@ class Service implements InjectionAwareInterface
         }
         $client->setLang($lang);
         if (array_key_exists('timezone', $data)) {
-            $client->setTimezone(i18n::validateTimezone($data['timezone']));
+            $client->setTimezone(I18n::validateTimezone($data['timezone']));
         }
         $client->setNotes($data['notes'] ?? $client->getNotes());
         $client->setCustom1($data['custom_1'] ?? $client->getCustom1());
@@ -242,7 +255,7 @@ class Service implements InjectionAwareInterface
 
     public function resetApiKey(Client $client): ?string
     {
-        $client->setApiToken($this->di['tools']->generatePassword(32));
+        $client->setApiToken(\FOSSBilling\Core\Security\Credential::generatePassword(32));
 
         $this->di['em']->persist($client);
         $this->di['em']->flush();
@@ -273,9 +286,7 @@ class Service implements InjectionAwareInterface
         $clientId = (int) $client->getId();
         $this->di['event_dispatcher']->dispatch(new BeforeClientProfilePasswordChangeEvent($clientId));
 
-        $client->setPass($this->di['password']->hashIt($new_password));
-        $this->di['em']->persist($client);
-        $this->di['em']->flush();
+        $this->di['em']->getRepository(ClientPasswordReset::class)->changePassword($client, $this->di['password']->hashIt($new_password));
 
         $this->di['event_dispatcher']->dispatch(new AfterClientProfilePasswordChangeEvent($clientId));
 
@@ -295,13 +306,13 @@ class Service implements InjectionAwareInterface
     public function invalidateSessions(?string $type = null, ?int $id = null): bool
     {
         if (empty($type)) {
-            $auth = new \Box_Authorization($this->di);
+            $auth = new \FOSSBilling\Core\Security\Authorization($this->di);
             if ($auth->isAdminLoggedIn()) {
                 $type = 'admin';
             } elseif ($auth->isClientLoggedIn()) {
                 $type = 'client';
             } else {
-                throw new \FOSSBilling\Exception('Unable to invalidate sessions, nobody is logged in');
+                throw new \FOSSBilling\Core\Exception\BaseException('Unable to invalidate sessions, nobody is logged in');
             }
         }
 
@@ -320,7 +331,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ($type !== 'admin' && $type !== 'client') {
-            throw new \FOSSBilling\Exception('Unable to invalidate sessions, an invalid type was used');
+            throw new \FOSSBilling\Core\Exception\BaseException('Unable to invalidate sessions, an invalid type was used');
         }
 
         $sessions = $this->getSessions();

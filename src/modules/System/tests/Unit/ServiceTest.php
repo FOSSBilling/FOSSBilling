@@ -13,7 +13,7 @@ declare(strict_types=1);
 use Box\Mod\System\Service;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\Tools\SchemaTool;
-use FOSSBilling\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 
@@ -22,7 +22,7 @@ use function Tests\Helpers\container;
 test('getParamValue throws exception when key parameter is missing', function (): void {
     $service = new Service();
     $param = '';
-    $this->expectException(FOSSBilling\Exception::class);
+    $this->expectException(FOSSBilling\Core\Exception\BaseException::class);
     $this->expectExceptionMessage('Parameter key is missing');
 
     $service->getParamValue($param);
@@ -228,7 +228,7 @@ test('renderEmailSubjectString decodes the HTML autoescape pass', function (): v
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('renderEmailTplString')
         ->once()
-        ->with('[A & B Ltd] Invoice', [], null)
+        ->with('[A & B Ltd] Invoice', [], null, null, false, false)
         ->andReturn('[A &amp; B Ltd] Invoice');
 
     expect($service->renderEmailSubjectString('[A & B Ltd] Invoice', []))->toBe('[A & B Ltd] Invoice');
@@ -302,7 +302,7 @@ test('getPublicParamValue throws when the parameter is missing or not public', f
     $di['em']->shouldReceive('getRepository')->with(Box\Mod\System\Entity\Setting::class)->andReturn($settingRepository);
     $service->setDi($di);
 
-    $this->expectException(FOSSBilling\Exception::class);
+    $this->expectException(FOSSBilling\Core\Exception\BaseException::class);
     $this->expectExceptionMessage('Parameter company_name does not exist');
     $service->getPublicParamValue('company_name');
 });
@@ -317,7 +317,7 @@ test('updateParams updates system parameters in a single flush', function (): vo
 
     $sequence = [];
     $eventDispatcher = new class($sequence) {
-        /** @var list<FOSSBilling\Events\Event> */
+        /** @var list<FOSSBilling\Core\Events\Event> */
         public array $events = [];
 
         /** @var list<string> */
@@ -329,7 +329,7 @@ test('updateParams updates system parameters in a single flush', function (): vo
             $this->sequence = &$sequence;
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
             $this->sequence[] = $event instanceof Box\Mod\System\Event\BeforeAdminSettingsUpdateEvent ? 'typed-before' : 'typed-after';
@@ -338,7 +338,7 @@ test('updateParams updates system parameters in a single flush', function (): vo
         }
     };
 
-    $logStub = $this->createStub(FOSSBilling\Logger::class);
+    $logStub = $this->createStub(FOSSBilling\Core\Logging\Logger::class);
 
     $staffServiceMock = Mockery::mock(Box\Mod\Staff\Service::class);
     $staffServiceMock->shouldReceive('hasPermission')->andReturn(true);
@@ -384,7 +384,7 @@ test('updateParams rejects invalid invoice counters before writing any settings'
     $service->setDi($di);
 
     expect(fn () => $service->updateParams(['invoice_series' => 'NEW-', 'INVOICE_STARTING_NUMBER' => $value]))
-        ->toThrow(FOSSBilling\InformationException::class, 'Next invoice number must be a positive whole number');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Next invoice number must be a positive whole number');
 })->with([
     'null' => [null],
     'empty' => [''],
@@ -426,7 +426,7 @@ test('updateParams denies a mixed-case guarded key without the company permissio
 
     $di = container();
     $di['event_dispatcher'] = new class {
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             return $event;
         }
@@ -436,7 +436,7 @@ test('updateParams denies a mixed-case guarded key without the company permissio
     $service->setDi($di);
 
     expect(fn (): bool => $service->updateParams(['Company_Account_Number' => 'attacker']))->toThrow(
-        FOSSBilling\InformationException::class,
+        FOSSBilling\Core\Exception\InformationException::class,
         'You do not have permission to update the parameter'
     );
 });
@@ -452,7 +452,7 @@ test('updateParams denies a mixed-case legal key without the legal permission', 
 
     $di = container();
     $di['event_dispatcher'] = new class {
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             return $event;
         }
@@ -461,7 +461,7 @@ test('updateParams denies a mixed-case legal key without the legal permission', 
     $di['em']->shouldReceive('getRepository')->with(Box\Mod\System\Entity\Setting::class)->andReturn($settingRepository);
     $service->setDi($di);
 
-    expect(fn (): bool => $service->updateParams(['Company_Note' => 'attacker']))->toThrow(FOSSBilling\InformationException::class);
+    expect(fn (): bool => $service->updateParams(['Company_Note' => 'attacker']))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('setParamValue skips a mixed-case guarded key without the company permission', function (): void {
@@ -492,7 +492,7 @@ test('updateParams rejects a key with a trailing space', function (): void {
 
     $di = container();
     $di['event_dispatcher'] = new class {
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             return $event;
         }
@@ -502,7 +502,7 @@ test('updateParams rejects a key with a trailing space', function (): void {
     $service->setDi($di);
 
     expect(fn (): bool => $service->updateParams(['company_name ' => 'attacker']))->toThrow(
-        FOSSBilling\InformationException::class,
+        FOSSBilling\Core\Exception\InformationException::class,
         'Invalid parameter name'
     );
 });
@@ -536,12 +536,12 @@ test('getMessages returns system messages', function (): void {
     $systemServiceMock = Mockery::mock(new Service($filesystemMock))->makePartial();
     $systemServiceMock->allows()->getParamValue(Mockery::any())->andReturn(false);
 
-    $updaterMock = Mockery::mock(FOSSBilling\Update::class);
+    $updaterMock = Mockery::mock(FOSSBilling\Core\Update\Updater::class);
     $updaterMock->allows()->isUpdateAvailable()->andReturn(true);
     $updaterMock->allows()->getLatestVersion()->andReturn($latestVersion);
     $updaterMock->allows()->isBehindOnDBPatches()->andReturn(false);
 
-    $urlMock = Mockery::mock(FOSSBilling\Url::class);
+    $urlMock = Mockery::mock(FOSSBilling\Core\Url::class);
     $urlMock->allows()->adminLink(Mockery::any())->andReturn('http://example.com');
 
     $di = container();
@@ -656,7 +656,7 @@ test('getPendingMessages returns pending messages from session', function (): vo
     $service = new Service();
     $di = container();
 
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class);
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Security\Session::class);
     $sessionMock->shouldReceive('get')->atLeast()->once()
         ->with('pending_messages')
         ->andReturn([]);
@@ -672,7 +672,7 @@ test('getPendingMessages returns empty array when session returns non-array', fu
     $service = new Service();
     $di = container();
 
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class);
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Security\Session::class);
     $sessionMock->shouldReceive('get')->atLeast()->once()
         ->with('pending_messages')
         ->andReturn(null);
@@ -692,7 +692,7 @@ test('setPendingMessage adds message to pending messages', function (): void {
 
     $di = container();
 
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class);
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Security\Session::class);
     $sessionMock->shouldReceive('set')->atLeast()->once()
         ->with('pending_messages', Mockery::any());
 
@@ -709,7 +709,7 @@ test('clearPendingMessages clears pending messages', function (): void {
     $service = new Service();
     $di = container();
 
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class);
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Security\Session::class);
     $sessionMock->shouldReceive('delete')->atLeast()->once()
         ->with('pending_messages');
     $di['session'] = $sessionMock;
@@ -741,7 +741,7 @@ test('reserveNextNumericParamValue claims the current value and advances the cou
         ->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number'))->toBe(7);
@@ -760,7 +760,7 @@ test('reserveNextNumericParamValue returns null when the counter is missing or n
     $dbalMock->shouldNotReceive('executeStatement');
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number'))->toBeNull();
@@ -780,7 +780,7 @@ test('reserveNextNumericParamValue rejects non-integer counter values', function
     $dbalMock->shouldNotReceive('executeStatement');
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number'))->toBeNull();
@@ -805,7 +805,7 @@ test('reserveNextNumericParamValue seeds a missing counter and reserves from it'
         ->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number', 101))->toBe(101);
@@ -818,7 +818,6 @@ test('reserveNextNumericParamValue invalidates a cached missing setting after se
 
     $di = container();
     $di['em'] = $entityManager;
-    $di['dbal'] = $connection;
 
     $service = new Service();
     $service->setDi($di);
@@ -848,7 +847,7 @@ test('reserveNextNumericParamValue ignores the seed when the counter became vali
         ->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number', 101))->toBe(102);
@@ -884,7 +883,7 @@ test('reserveNextNumericParamValue reserves from the winning row when seeding co
         ->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     // Must not be 101: that is the number the winner reserved.
@@ -926,7 +925,7 @@ test('reserveNextNumericParamValue issues a lock-escalating no-op UPDATE before 
         ->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number'))->toBe(7);
@@ -949,7 +948,7 @@ test('reserveNextNumericParamValue propagates errors from the guarded work on SQ
     $dbalMock->shouldReceive('fetchOne')->once()->ordered()->andThrow(new RuntimeException('boom'));
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect(fn () => $service->reserveNextNumericParamValue('invoice_starting_number'))
@@ -985,7 +984,7 @@ test('reserveNextNumericParamValue retries once when SQLite reports the write lo
     );
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number'))->toBe(7);
@@ -1021,7 +1020,7 @@ test('reserveNextNumericParamValue retries more than once when SQLite contention
     );
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect($service->reserveNextNumericParamValue('invoice_starting_number'))->toBe(7);
@@ -1044,9 +1043,73 @@ test('reserveNextNumericParamValue gives up and rethrows once contention exhaust
         ->andThrow(Mockery::mock(Doctrine\DBAL\Exception\LockWaitTimeoutException::class));
 
     $di = container();
-    $di['dbal'] = $dbalMock;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
     $service->setDi($di);
 
     expect(fn () => $service->reserveNextNumericParamValue('invoice_starting_number'))
         ->toThrow(Doctrine\DBAL\Exception\LockWaitTimeoutException::class);
 });
+
+test('updateParams rejects an invalid reminder send time without warnings or writing settings', function (mixed $value): void {
+    $repository = Mockery::mock(Box\Mod\System\Repository\SettingRepository::class);
+    $repository->shouldNotReceive('findOneByParam');
+    $di = container();
+    $di['em']->shouldReceive('getRepository')->with(Box\Mod\System\Entity\Setting::class)->andReturn($repository);
+    $di['em']->shouldNotReceive('persist');
+    $di['em']->shouldNotReceive('flush');
+    $service = new Service();
+    $service->setDi($di);
+
+    set_error_handler(static function (int $severity, string $message, string $file, int $line): never {
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    }, E_WARNING | E_NOTICE);
+
+    try {
+        expect(fn () => $service->updateParams(['invoice_series' => 'NEW-', 'INVOICE_REMINDER_SEND_TIME' => $value]))
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Reminder send time must be empty or a valid 24-hour time');
+    } finally {
+        restore_error_handler();
+    }
+})->with([
+    'text' => ['morning'],
+    'hour too high' => ['24:00'],
+    'minute too high' => ['09:60'],
+    'missing minute' => ['9'],
+    'seconds included' => ['09:00:00'],
+    'single digit hour' => ['9:05'],
+    'array' => [[]],
+    'nested array' => [['time' => ['09:00']]],
+    'boolean' => [true],
+    'false' => [false],
+    'integer' => [900],
+    'float' => [9.0],
+    'object' => [new stdClass()],
+    'stringable object' => [new class implements Stringable {
+        public function __toString(): string
+        {
+            throw new RuntimeException('Reminder times must not coerce objects to strings.');
+        }
+    }],
+]);
+
+test('updateParams accepts an empty or valid reminder send time', function (mixed $value, mixed $expected): void {
+    $setting = Tests\Helpers\createEntity(Box\Mod\System\Entity\Setting::class, ['param' => 'invoice_reminder_send_time', 'value' => '']);
+    $repository = Mockery::mock(Box\Mod\System\Repository\SettingRepository::class);
+    $repository->shouldReceive('findOneByParam')->once()->with('invoice_reminder_send_time')->andReturn($setting);
+    $di = container();
+    $di['em']->shouldReceive('getRepository')->with(Box\Mod\System\Entity\Setting::class)->andReturn($repository);
+    $di['em']->shouldReceive('flush')->once();
+    $service = new Service();
+    $service->setDi($di);
+
+    expect($service->updateParams(['invoice_reminder_send_time' => $value]))->toBeTrue()
+        ->and($setting->getValue())->toBe($expected);
+})->with([
+    'empty disables' => ['', ''],
+    'null disables' => [null, null],
+    'whitespace disables' => ['   ', '   '],
+    'morning' => ['09:00', '09:00'],
+    'padded time' => [' 09:00 ', ' 09:00 '],
+    'midnight' => ['00:00', '00:00'],
+    'late evening' => ['23:59', '23:59'],
+]);

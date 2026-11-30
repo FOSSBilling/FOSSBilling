@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 /**
- * Copyright 2022-2025 FOSSBilling
+ * Copyright 2022-2026 FOSSBilling
  * SPDX-License-Identifier: Apache-2.0.
  *
  * @copyright FOSSBilling (https://www.fossbilling.org)
@@ -21,17 +21,17 @@ use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\Exception\LockWaitTimeoutException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
-use FOSSBilling\Cache\CacheFactory;
-use FOSSBilling\Config;
-use FOSSBilling\Doctrine\EntityManagerFactory;
-use FOSSBilling\Doctrine\RowLock;
-use FOSSBilling\Environment;
-use FOSSBilling\GeoIP\Reader;
-use FOSSBilling\Period;
-use FOSSBilling\Sanitizer\BrowserHtmlSanitizer;
-use FOSSBilling\SentryHelper;
-use FOSSBilling\Twig\SandboxedStringRenderer;
-use FOSSBilling\Version;
+use FOSSBilling\Core\Cache\CacheFactory;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\GeoIP\Reader;
+use FOSSBilling\Core\HtmlSanitizerFactory;
+use FOSSBilling\Core\Period;
+use FOSSBilling\Core\SentryHelper;
+use FOSSBilling\Core\System\Config;
+use FOSSBilling\Core\System\Environment;
+use FOSSBilling\Core\System\Version;
+use FOSSBilling\Core\Twig\SandboxedStringRenderer;
 use Pimple\Container;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Filesystem;
@@ -119,7 +119,7 @@ class Service
     public function getParamValue(string $param, $default = null)
     {
         if (empty($param)) {
-            throw new \FOSSBilling\Exception('Parameter key is missing.');
+            throw new \FOSSBilling\Core\Exception\BaseException('Parameter key is missing.');
         }
 
         $setting = $this->settingRepository->findOneByParam($param);
@@ -150,7 +150,7 @@ class Service
         // agree on it, then reject anything outside the canonical charset.
         $param = strtolower($param);
         if (!preg_match('/^[a-z0-9_]+$/', $param)) {
-            throw new \FOSSBilling\InformationException('Invalid parameter name, received: param_.', ['param_' => $param]);
+            throw new \FOSSBilling\Core\Exception\InformationException('Invalid parameter name, received: param_.', ['param_' => $param]);
         }
 
         // Skip this param if the user isn't permitted to update it.
@@ -191,7 +191,7 @@ class Service
     {
         foreach ($params as $param) {
             if (!preg_match('/^[a-z0-9_]+$/', (string) $param)) {
-                throw new \FOSSBilling\InformationException('Invalid parameter name, received: param_.', ['param_' => $param]);
+                throw new \FOSSBilling\Core\Exception\InformationException('Invalid parameter name, received: param_.', ['param_' => $param]);
             }
         }
         $result = [];
@@ -291,13 +291,20 @@ class Service
 
         foreach ($data as $key => $val) {
             if (!$this->canUpdateParam($key)) {
-                throw new \FOSSBilling\InformationException('You do not have permission to update the parameter :param', [':param' => $key]);
+                throw new \FOSSBilling\Core\Exception\InformationException('You do not have permission to update the parameter :param', [':param' => $key]);
             }
 
             if (strtolower((string) $key) === 'invoice_starting_number'
                 && ((!is_int($val) && !is_string($val))
                     || filter_var($val, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => PHP_INT_MAX - 1]]) === false)) {
-                throw new \FOSSBilling\InformationException('Next invoice number must be a positive whole number no greater than :max.', [':max' => PHP_INT_MAX - 1]);
+                throw new \FOSSBilling\Core\Exception\InformationException('Next invoice number must be a positive whole number no greater than :max.', [':max' => PHP_INT_MAX - 1]);
+            }
+
+            if (strtolower((string) $key) === 'invoice_reminder_send_time'
+                && $val !== null
+                && (!is_string($val)
+                    || (trim($val) !== '' && !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', trim($val))))) {
+                throw new \FOSSBilling\Core\Exception\InformationException('Reminder send time must be empty or a valid 24-hour time (HH:MM).');
             }
         }
 
@@ -513,7 +520,7 @@ class Service
     {
         try {
             return $this->di['central_alerts']->filterAlerts();
-        } catch (\FOSSBilling\Exception $e) {
+        } catch (\FOSSBilling\Core\Exception\BaseException $e) {
             return [
                 $this->createAdminAlert('warning', $e->getMessage()),
             ];
@@ -569,28 +576,38 @@ class Service
             }
         );
 
-        return BrowserHtmlSanitizer::sanitizeAdapterHtml($rendered);
+        return HtmlSanitizerFactory::sanitize($rendered, 'adapter');
     }
 
     /**
      * Render a template string using the sandboxed email Twig environment.
      * Use this for database-stored templates (email templates, mass mailer).
      *
-     * @param string      $tpl      The template string to render
-     * @param array       $vars     Variables to pass to the template
-     * @param string|null $timezone Optional IANA timezone for date formatting;
-     *                              pass the recipient's so emails render in
-     *                              their local time. Falls back to the active
-     *                              user's timezone, then the config.
+     * @param string      $tpl                   The template string to render
+     * @param array       $vars                  Variables to pass to the template
+     * @param string|null $timezone              Optional IANA timezone for date formatting;
+     *                                           pass the recipient's so emails render in
+     *                                           their local time. Falls back to the active
+     *                                           user's timezone, then the config.
+     * @param string|null $locale                Optional ICU locale for date formatting;
+     *                                           pass the recipient's language so emails
+     *                                           render in their language. Outranks browser
+     *                                           auto-detection. Falls back to the active
+     *                                           locale, then the config.
+     * @param bool        $allowMissingVariables Allow absent caller context during custom-template validation only
      *
      * @return string The rendered template
      *
-     * @throws \FOSSBilling\InformationException If template violates sandbox policy or has syntax errors
+     * @throws \FOSSBilling\Core\Exception\InformationException If template violates sandbox policy or has syntax errors
      */
-    public function renderEmailTplString(string $tpl, array $vars, ?string $timezone = null): string
+    public function renderEmailTplString(string $tpl, array $vars, ?string $timezone = null, ?string $locale = null, bool $allowMissingVariables = false, bool $protectErrors = false): string
     {
         $twigFactory = $this->di['twig_factory'];
-        $twig = $twigFactory->createEmailEnvironment($timezone);
+        $twig = $twigFactory->createEmailEnvironment($timezone, $locale);
+        if ($allowMissingVariables) {
+            // Custom-template validation has no caller context. Delivery keeps the configured strictness.
+            $twig->disableStrictVariables();
+        }
 
         return SandboxedStringRenderer::render(
             $twig,
@@ -601,7 +618,8 @@ class Service
                 $this->di['logger']->withChannel('security')->warning('Email template sandbox violation', [
                     'error' => $e->getMessage(),
                 ]);
-            }
+            },
+            $protectErrors
         );
     }
 
@@ -610,9 +628,9 @@ class Service
      * HTML-autoescaping email environment, decoding once to restore it as
      * typed. Never use this for the HTML body.
      */
-    public function renderEmailSubjectString(string $tpl, array $vars, ?string $timezone = null): string
+    public function renderEmailSubjectString(string $tpl, array $vars, ?string $timezone = null, ?string $locale = null, bool $protectErrors = false): string
     {
-        $rendered = $this->renderEmailTplString($tpl, $vars, $timezone);
+        $rendered = $this->renderEmailTplString($tpl, $vars, $timezone, $locale, protectErrors: $protectErrors);
 
         return html_entity_decode($rendered, ENT_QUOTES | ENT_HTML5, 'UTF-8');
     }
@@ -626,9 +644,9 @@ class Service
             $stream = $twig->tokenize(new \Twig\Source($tpl, '__validation__'));
             $twig->parse($stream);
         } catch (\Twig\Error\SyntaxError $e) {
-            throw new \FOSSBilling\InformationException('Email template syntax error: ' . $e->getMessage());
+            throw new \FOSSBilling\Core\Exception\InformationException('Email template syntax error: ' . $e->getMessage());
         } catch (\Twig\Sandbox\SecurityError $e) {
-            throw new \FOSSBilling\InformationException('Email template contains disallowed Twig syntax: ' . $e->getMessage());
+            throw new \FOSSBilling\Core\Exception\InformationException('Email template contains disallowed Twig syntax: ' . $e->getMessage());
         }
     }
 
@@ -660,13 +678,13 @@ class Service
     {
         if ($fetchExternalIp) {
             try {
-                return $this->di['tools']->getExternalIP();
+                return $this->di['network']->getExternalIP();
             } catch (\Exception) {
                 return '';
             }
         }
 
-        $r = new \FOSSBilling\Requirements();
+        $r = new \FOSSBilling\Core\System\Requirements();
         $data = $r->checkCompat();
         $data['last_patch'] = $this->getParamValue('last_patch');
 
@@ -677,7 +695,7 @@ class Service
     {
         $request = $this->di['request'];
 
-        return $request->getSchemeAndHttpHost() . strtok($request->getRequestUri(), '?');
+        return $request->getSchemeAndHttpHost() . explode('?', $request->getRequestUri(), 2)[0];
     }
 
     public function getPeriod($code)
@@ -705,7 +723,7 @@ class Service
     {
         $setting = $this->settingRepository->findOnePublicByParam((string) $param);
         if ($setting === null) {
-            throw new \FOSSBilling\Exception('Parameter :param does not exist', [':param' => $param]);
+            throw new \FOSSBilling\Core\Exception\BaseException('Parameter :param does not exist', [':param' => $param]);
         }
 
         return $setting->getValue();
@@ -802,7 +820,7 @@ class Service
     public function reserveNextNumericParamValue(string $param, ?int $seed = null): ?int
     {
         if (empty($param)) {
-            throw new \FOSSBilling\Exception('Parameter key is missing.');
+            throw new \FOSSBilling\Core\Exception\BaseException('Parameter key is missing.');
         }
 
         // On MySQL/PostgreSQL this only ever needs the single, unconditional retry below: two
@@ -837,7 +855,7 @@ class Service
     private function reserveNumericParamValue(string $param, ?int $seed): ?int
     {
         /** @var Connection $connection */
-        $connection = $this->di['dbal'];
+        $connection = $this->di['em']->getConnection();
 
         try {
             return $connection->transactional(fn (Connection $connection): ?int => $this->doReserveNumericParamValue($connection, $param, $seed));

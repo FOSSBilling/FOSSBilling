@@ -126,7 +126,7 @@ test('get exception', function (): void {
     ->andReturn($repositoryMock);
 
     $guestApi->setService($service);
-    $this->expectException(FOSSBilling\Exception::class);
+    $this->expectException(FOSSBilling\Core\Exception\BaseException::class);
     $result = $guestApi->get([]);
 });
 
@@ -201,3 +201,21 @@ test('format', function ($data, $formatMethod, $expectedAmount, $expectedResult)
     $result = $guestApi->format($data);
     expect($expectedResult)->toEqual($result);
 })->with('formatProvider');
+
+test('omits timestamps from the guest currency response', function (): void {
+    $currency = new Box\Mod\Currency\Entity\Currency('USD');
+    $currency->setCreatedAt(new DateTimeImmutable('2026-07-19 10:00:00'));
+    $currency->setUpdatedAt(new DateTimeImmutable('2026-07-19 10:01:00'));
+
+    $repository = Mockery::mock(Box\Mod\Currency\Repository\CurrencyRepository::class);
+    $repository->shouldReceive('findDefault')->once()->andReturn($currency);
+    $service = Mockery::mock(Box\Mod\Currency\Service::class);
+    $service->shouldReceive('getCurrencyRepository')->once()->andReturn($repository);
+
+    $api = apiEndpoint(new Box\Mod\Currency\Api\Guest());
+    $api->setService($service);
+
+    expect($api->get([]))->toHaveKey('code', 'USD')
+        ->not->toHaveKey('created_at')
+        ->not->toHaveKey('updated_at');
+});

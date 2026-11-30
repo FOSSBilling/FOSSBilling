@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
+use FOSSBilling\Core\SentryHelper;
 use FOSSBilling\Extension\ExtensionType;
-use FOSSBilling\SentryHelper;
 use Symfony\Component\Filesystem\Path;
 
 function invokeIsThirdPartyAdapter(string $path): bool

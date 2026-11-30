@@ -275,7 +275,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return strtolower((string) $result['status']) == 'success';
     }
 
-    public function registerDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    public function registerDomain(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
     {
         if ($this->_hasCompletedOrder($domain)) {
             return true;
@@ -565,7 +565,7 @@ class Resellerclub extends \FOSSBilling\Extension\Contract\Registrar\AdapterAbst
         return $this->_makeRequest('contacts/default', $params, 'POST');
     }
 
-    private function _hasCompletedOrder(\FOSSBilling\Extension\Contract\Registrar\Domain $domain)
+    private function _hasCompletedOrder(\FOSSBilling\Extension\Contract\Registrar\Domain $domain): bool
     {
         try {
             $orderid = $this->_getDomainOrderId($domain);

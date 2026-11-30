@@ -100,8 +100,8 @@ test('the Custom adapter refuses transferring an unregistered domain', function 
         ? new MockResponse('', ['http_code' => 404])
         : new MockResponse($bootstrap));
 
-    $adapter->isDomaincanBeTransferred((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com'));
-})->throws(FOSSBilling\Extension\Contract\Registrar\Exception::class, 'not registered');
+    expect($adapter->isDomaincanBeTransferred((new FOSSBilling\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com')))->toBeFalse();
+});
 
 test('the Custom adapter falls back to allowing a transfer when RDAP cannot determine availability', function (): void {
     $bootstrap = json_encode(['version' => '1.0', 'services' => [[['com'], ['https://rdap.example.com/com/v1/']]]], JSON_THROW_ON_ERROR);

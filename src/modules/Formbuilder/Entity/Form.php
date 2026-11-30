@@ -13,8 +13,8 @@ namespace Box\Mod\Formbuilder\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Formbuilder\Repository\FormRepository::class)]
 #[ORM\Table(name: 'form')]
@@ -32,8 +32,8 @@ class Form implements TimestampInterface
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $name = null;
 
-    #[ORM\Column(type: Types::TEXT, nullable: true)]
-    private ?string $style = null;
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $style = null;
 
     public function getId(): ?int
     {
@@ -52,12 +52,12 @@ class Form implements TimestampInterface
         return $this;
     }
 
-    public function getStyle(): ?string
+    public function getStyle(): ?array
     {
         return $this->style;
     }
 
-    public function setStyle(?string $style): self
+    public function setStyle(?array $style): self
     {
         $this->style = $style;
 
