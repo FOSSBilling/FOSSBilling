@@ -80,7 +80,7 @@
             {% if not is_guest_ticket %}
                 {{ include('mod_support_ticket_secrets.html.twig') }}
             {% endif %}
-            {% for i, message in ticket.messages %}
+            {% for i, message in ticket.messages|default([]) %}
                 <div class="row">
                     <div class="col-md-12">
                         <div class="card {% if message.author.role|default('') == 'admin' %}border-primary{% endif %}">
