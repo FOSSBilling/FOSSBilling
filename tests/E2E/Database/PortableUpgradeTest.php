@@ -5,7 +5,13 @@ declare(strict_types=1);
 use Box\Mod\Cart\Entity\Cart;
 use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\ServiceBalance;
+use Box\Mod\Invoice\Entity\Invoice;
+use Box\Mod\Invoice\Entity\PayGateway;
+use Box\Mod\Invoice\Event\AfterInvoiceIsDueEvent;
+use Box\Mod\Invoice\Event\BeforeInvoiceIsDueEvent;
 use Box\Mod\Staff\Entity\Admin;
+use Box\Mod\Support\Entity\Helpdesk;
+use Box\Mod\Support\Entity\SupportTicket;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\ConnectionException;
@@ -14,6 +20,7 @@ use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Schema\Index;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManager;
+use Doctrine\ORM\Tools\SchemaTool;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\InstallDatabase;
 use FOSSBilling\Core\Doctrine\InstallSeeder;
@@ -22,6 +29,8 @@ use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\Pagination\Service as Pager;
 use FOSSBilling\Core\Security\Crypt;
 use FOSSBilling\Core\Update\Patcher;
+use Psr\Log\NullLogger;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\Process\Process;
@@ -153,7 +162,7 @@ test('shared database listings preserve filters and response data', function ():
     $em = EntityManagerFactory::create($connection);
     SchemaInstaller::createSchema($em);
     $pager = new Pager();
-    $di = new Pimple\Container(['em' => $em, 'pager' => $pager, 'logger' => new Psr\Log\NullLogger()]);
+    $di = new Pimple\Container(['em' => $em, 'pager' => $pager, 'logger' => new NullLogger()]);
     $pager->setDi($di);
 
     $connection->insert('cart', ['id' => 1, 'session_id' => 'cart-one']);
@@ -219,6 +228,18 @@ test('shared database listings preserve filters and response data', function ():
     $matchingIds = $order->getPaginatedList(['ids' => [2, '1', 2]], null);
     expect($matchingIds['total'])->toBe(2)
         ->and(array_column($matchingIds['list'], 'title'))->toBe(['Addon', 'Main order']);
+    expect(array_column($order->getPaginatedList(['ids' => ['02', '1.0', '9223372036854775808']], null)['list'], 'title'))
+        ->toBe(['Addon'])
+        ->and($order->getPaginatedList(['ids' => ['1.0']], null)['total'])->toBe(0)
+        ->and($order->getPaginatedList(['id' => '1.0'], null)['total'])->toBe(0)
+        ->and($order->getPaginatedList(['search' => '1.0'], null)['total'])->toBe(0)
+        ->and($order->getPaginatedList(['search' => 1.0], null)['total'])->toBe(0)
+        ->and(array_column($order->getPaginatedList(['search' => '0001'], null)['list'], 'title'))->toBe(['Main order']);
+
+    expect(array_column($order->getPaginatedList(['search' => 'oRdEr'], null)['list'], 'title'))
+        ->toBe(['Another order', 'Main order'])
+        ->and(array_column($order->getPaginatedList(['title' => 'mAiN', 'search' => 'oRdEr'], null)['list'], 'title'))
+        ->toBe(['Main order']);
 
     $matchingRegion = $order->getPaginatedList(['meta' => ['region' => 'eu-']], null);
     expect($matchingRegion['total'])->toBe(2)
@@ -228,16 +249,27 @@ test('shared database listings preserve filters and response data', function ():
         ->and(array_column($matchingBoth['list'], 'title'))->toBe(['Addon']);
 });
 
-test('the authenticated HTTP API returns order counters and activity', function (): void {
+test('the authenticated HTTP API returns order counters, activity and the client dashboard', function (): void {
     $connection = $this->connection = InstallDatabase::connect($this->databaseConfig);
     $now = new DateTimeImmutable('2026-01-01 00:00:00');
     seedPortableDatabase($connection, $now);
-    $apiToken = bin2hex(random_bytes(32));
-    InstallSeeder::seedAdmin($connection, 'Test admin', 'admin@example.test', 'unused-password', $apiToken, $now);
-    $connection->insert('client_order', ['id' => 1, 'status' => 'active', 'group_master' => true], ['group_master' => ParameterType::BOOLEAN]);
-    $connection->insert('client_order', ['id' => 2, 'status' => 'active', 'group_master' => false], ['group_master' => ParameterType::BOOLEAN]);
-    $connection->insert('client', ['id' => 1, 'first_name' => 'Ada', 'last_name' => 'Lovelace']);
+    $adminToken = bin2hex(random_bytes(32));
+    $clientToken = bin2hex(random_bytes(32));
+    InstallSeeder::seedAdmin($connection, 'Test admin', 'admin@example.test', 'unused-password', $adminToken, $now);
+    $connection->insert('client', [
+        'id' => 1, 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'status' => Client::ACTIVE,
+        'currency' => 'USD', 'api_token' => $clientToken,
+    ]);
     $connection->insert('client', ['id' => 2, 'last_name' => 'Hopper']);
+    $dueOrder = [
+        'status' => 'active', 'period' => '1M', 'invoice_option' => 'issue-invoice',
+        'expires_at' => (new DateTimeImmutable('tomorrow noon'))->format('Y-m-d H:i:s'),
+    ];
+    foreach ([[1, 1, true], [2, 1, false], [3, 2, true]] as [$id, $owner, $groupMaster]) {
+        $connection->insert('client_order', [
+            'id' => $id, 'client_id' => $owner, 'group_master' => $groupMaster,
+        ] + $dueOrder, ['group_master' => ParameterType::BOOLEAN]);
+    }
     $connection->insert('activity_system', ['id' => 1, 'client_id' => 1, 'priority' => 6, 'message' => 'Portability activity']);
     $connection->insert('activity_system', ['id' => 2, 'client_id' => 2, 'priority' => 6, 'message' => 'Portability activity']);
 
@@ -255,12 +287,12 @@ test('the authenticated HTTP API returns order counters and activity', function 
         $filesystem->dumpFile($root . '/src/config.php', '<?php return ' . var_export($config, true) . ';');
 
         $http = HttpClient::create([
-            'auth_basic' => ['admin', $apiToken],
             'max_redirects' => 0,
             'timeout' => 15,
         ]);
-        $request = static function (string $route, array $query = []) use ($http, $port): array {
+        $request = static function (string $route, array $auth, array $query = []) use ($http, $port): array {
             $response = $http->request('GET', "http://127.0.0.1:$port/index.php", [
+                'auth_basic' => $auth,
                 'query' => ['_url' => $route] + $query,
             ]);
             $body = $response->getContent(false);
@@ -271,17 +303,72 @@ test('the authenticated HTTP API returns order counters and activity', function 
             return $data['result'];
         };
 
-        $counts = $request('/api/admin/order/get_statuses');
-        expect((int) $counts['total'])->toBe(1)->and((int) $counts['active'])->toBe(1);
-        $activity = $request('/api/admin/activity/log_get_list', [
+        $adminAuth = ['admin', $adminToken];
+        $counts = $request('/api/admin/order/get_statuses', $adminAuth);
+        expect((int) $counts['total'])->toBe(2)->and((int) $counts['active'])->toBe(2);
+        $activity = $request('/api/admin/activity/log_get_list', $adminAuth, [
             'search' => 'Portability activity', 'sort' => 'id', 'direction' => 'asc',
         ]);
         expect(array_column($activity['list'], 'client_name'))->toBe(['Ada Lovelace', 'Hopper'])
             ->and($activity['list'][0]['client']['name'])->toBe('Ada Lovelace');
+
+        $dashboard = $request('/api/client/index/get_dashboard', ['client', $clientToken]);
+        expect($dashboard['orders'])->toBe(['total' => 1, 'active' => 1, 'expiring' => 1])
+            ->and(array_map(intval(...), array_column($dashboard['recent_orders'], 'id')))->toBe([1]);
     } finally {
         $server?->stop(0);
         $filesystem->remove($root);
     }
+});
+
+test('support expiry and invoice due events preserve calendar arithmetic', function (): void {
+    $connection = $this->connection = InstallDatabase::connect($this->databaseConfig);
+    $em = EntityManagerFactory::create($connection);
+    (new SchemaTool($em))->createSchema(array_map($em->getClassMetadata(...), [Helpdesk::class, SupportTicket::class, PayGateway::class, Invoice::class]));
+
+    $now = new DateTimeImmutable('2026-01-01 12:00:00');
+    foreach ([1 => -5, 2 => 5, 3 => null] as $id => $offset) {
+        $connection->insert('support_helpdesk', ['id' => $id, 'close_after' => $offset]);
+        $connection->insert('support_ticket', [
+            'id' => $id, 'support_helpdesk_id' => $id, 'status' => SupportTicket::STATUS_ONHOLD,
+            'updated_at' => $now->format('Y-m-d H:i:s'),
+        ]);
+    }
+    $expired = $em->getRepository(SupportTicket::class)->findExpiredOnHold($now);
+    expect(array_map(intval(...), array_column($expired, 'id')))->toBe([1]);
+
+    $today = new DateTimeImmutable('today');
+    foreach ([1 => '-2 days', 2 => '+0 days', 3 => '+2 days'] as $id => $offset) {
+        $connection->insert('invoice', [
+            'id' => $id, 'status' => 'unpaid', 'issued' => true, 'due_at' => $today->modify($offset)->format('Y-m-d H:i:s'),
+        ], ['issued' => ParameterType::BOOLEAN]);
+    }
+
+    $before = $after = [];
+    $events = new EventDispatcher();
+    $events->addListener(BeforeInvoiceIsDueEvent::class, static function (BeforeInvoiceIsDueEvent $event) use (&$before): void {
+        $before[$event->invoiceId] = $event->daysLeft;
+    });
+    $events->addListener(AfterInvoiceIsDueEvent::class, static function (AfterInvoiceIsDueEvent $event) use (&$after): void {
+        $after[$event->invoiceId] = $event->daysPassed;
+    });
+    $settings = new class {
+        public function getParamValue(string $key, mixed $default = null): mixed
+        {
+            return $default;
+        }
+
+        public function setParamValue(string $key, string $value): void
+        {
+        }
+    };
+    $di = new Pimple\Container(['em' => $em, 'event_dispatcher' => $events, 'logger' => new NullLogger()]);
+    $di['mod_service'] = $di->protect(static fn () => $settings);
+    $invoice = new Box\Mod\Invoice\Service();
+    $invoice->setDi($di);
+    $invoice->doBatchInvokeDueEvent(['once_per_day' => false]);
+
+    expect($before)->toBe([3 => 2])->and($after)->toEqual([1 => 2, 2 => 0]);
 });
 
 test('upgrades and drift repair preserve customized settings and priorities', function (): void {

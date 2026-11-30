@@ -179,16 +179,33 @@ jobs:
           UPGRADE_TEST_PASSWORD: portability-test
         run: php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/E2E/Database/PortableUpgradeTest.php --ci --fail-on-skipped
 
-      - name: 'Run Previous Release Upgrade Regression'
-        if: matrix.driver == 'pdo_mysql'
+      - name: 'Configure Database Test Connection'
+        if: matrix.driver != 'pdo_sqlite'
         env:
-          UPGRADE_TEST_PORT: ${{ job.services.database.ports[format('{0}', matrix.port)] }}
-          UPGRADE_TEST_PASSWORD: portability-test
+          TEST_DB_DRIVER: ${{ matrix.driver }}
+          TEST_DB_PORT: ${{ job.services.database.ports[format('{0}', matrix.port)] }}
+          TEST_DB_ACCOUNT: ${{ matrix.driver == 'pdo_pgsql' && 'postgres' || 'root' }}
+          TEST_DB_NAME: ${{ matrix.driver == 'pdo_pgsql' && 'postgres' || 'mysql' }}
+          TEST_DB_PASSWORD: portability-test
         run: |
           # shellcheck disable=SC2016
-          ATTACHMENT_TEST_MYSQL_PARAMS="$(php -r 'echo json_encode(["driver" => "pdo_mysql", "host" => "127.0.0.1", "port" => (int) getenv("UPGRADE_TEST_PORT"), "dbname" => "mysql", "user" => "root", "password" => getenv("UPGRADE_TEST_PASSWORD")], JSON_THROW_ON_ERROR);')"
-          export ATTACHMENT_TEST_MYSQL_PARAMS
-          php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/Unit/FOSSBilling/Core/PreviousReleaseUpgradeTest.php --ci --fail-on-skipped
+          params="$(php -r 'echo json_encode(["driver" => getenv("TEST_DB_DRIVER"), "host" => "127.0.0.1", "port" => (int) getenv("TEST_DB_PORT"), "dbname" => getenv("TEST_DB_NAME"), "user" => getenv("TEST_DB_ACCOUNT"), "password" => getenv("TEST_DB_PASSWORD")], JSON_THROW_ON_ERROR);')"
+          driver="${TEST_DB_DRIVER#pdo_}"
+          printf 'ATTACHMENT_TEST_%s_PARAMS=%s\n' "${driver^^}" "$params" >> "$GITHUB_ENV"
+
+      - name: 'Run Database Concurrency Regression'
+        env:
+          TEST_DB_DRIVER: ${{ matrix.driver }}
+        run: |
+          driver="${TEST_DB_DRIVER#pdo_}"
+          php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist \
+            tests/Unit/FOSSBilling/Core/Doctrine/PaymentFenceTest.php \
+            src/modules/Support/tests/Unit/TicketMutationConcurrencyTest.php \
+            --group database-concurrency --filter "\('$driver'\)" --ci --fail-on-skipped --fail-on-empty-test-suite
+
+      - name: 'Run Previous Release Upgrade Regression'
+        if: matrix.driver == 'pdo_mysql'
+        run: php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/Unit/FOSSBilling/Core/PreviousReleaseUpgradeTest.php --ci --fail-on-skipped
 
       - name: 'Run SQLite Installer Smoke Test'
         if: matrix.driver == 'pdo_sqlite'

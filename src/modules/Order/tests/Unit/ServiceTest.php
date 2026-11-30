@@ -1693,7 +1693,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'title' => [
         ['title' => 'titleField'],
-        'co.title LIKE :title',
+        'LOWER(co.title) LIKE LOWER(:title)',
         ['title' => '%titleField%'],
     ],
     'period' => [
@@ -1728,12 +1728,8 @@ dataset('searchQueryData', fn (): array => [
     ],
     'search string' => [
         ['search' => 'John'],
-        '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR co.title LIKE :title)',
-        [
-            'first_name' => '%John%',
-            'last_name' => '%John%',
-            'title' => '%John%',
-        ],
+        '(LOWER(c.first_name) LIKE LOWER(:search) OR LOWER(c.last_name) LIKE LOWER(:search) OR LOWER(co.title) LIKE LOWER(:search))',
+        ['search' => '%John%'],
     ],
     'ids' => [
         ['ids' => [1, 2, 3]],

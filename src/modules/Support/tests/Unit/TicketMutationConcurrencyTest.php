@@ -136,7 +136,7 @@ test('ticket deletion serializes concurrent note message and history writes', fu
         }
         $cleanup();
     }
-})->with(['sqlite', 'mysql', 'pgsql'])->with(['note', 'message', 'edit']);
+})->with(['sqlite', 'mysql', 'pgsql'])->with(['note', 'message', 'edit'])->group('database-concurrency');
 
 test('failed escalation actions retain their attempt marker and leave cron usable', function (string $driver, string $failure): void {
     [$db, $params, $service, $ticket, $message, $cleanup] = supportMutationDatabase($driver, [

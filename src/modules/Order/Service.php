@@ -832,6 +832,22 @@ class Service implements InjectionAwareInterface
         return array_values(array_unique(array_map(intval(...), array_filter($ids, is_numeric(...)))));
     }
 
+    private static function normalizeSearchId(mixed $value): ?int
+    {
+        if (is_string($value)) {
+            $value = trim($value);
+            if (ctype_digit($value)) {
+                $value = ltrim($value, '0');
+            }
+        } elseif (!is_int($value)) {
+            return null;
+        }
+
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+        return $id === false ? null : $id;
+    }
+
     private function orderRowsByIds(array $rows, array $ids): array
     {
         $rowsById = [];
@@ -886,9 +902,14 @@ class Service implements InjectionAwareInterface
             $bindings['invoice_option'] = $invoice_option;
         }
 
-        if ($id) {
-            $where[] = 'co.id = :id';
-            $bindings['id'] = $id;
+        if ($id !== null && $id !== '') {
+            $orderId = self::normalizeSearchId($id);
+            if ($orderId === null) {
+                $where[] = '1 = 0';
+            } else {
+                $where[] = 'co.id = :id';
+                $bindings['id'] = $orderId;
+            }
         }
 
         if ($show_action_required) {
@@ -916,7 +937,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ($title) {
-            $where[] = 'co.title LIKE :title';
+            $where[] = 'LOWER(co.title) LIKE LOWER(:title)';
             $bindings['title'] = '%' . $title . '%';
         }
 
@@ -950,27 +971,28 @@ class Service implements InjectionAwareInterface
             $bindings['date_to'] = date('Y-m-d H:i:s', strtotime((string) $date_to));
         }
 
-        // smartSearch
-        if ($search) {
-            if (is_numeric($search)) {
+        if ($search !== false && $search !== '') {
+            $searchId = self::normalizeSearchId($search);
+            if ($searchId !== null) {
                 $where[] = 'co.id = :search';
-                $bindings['search'] = $search;
+                $bindings['search'] = $searchId;
+            } elseif (is_string($search)) {
+                $where[] = '(LOWER(c.first_name) LIKE LOWER(:search) OR LOWER(c.last_name) LIKE LOWER(:search) OR LOWER(co.title) LIKE LOWER(:search))';
+                $bindings['search'] = "%$search%";
             } else {
-                $where[] = '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR co.title LIKE :title)';
-                $bindings['first_name'] = "%$search%";
-                $bindings['last_name'] = "%$search%";
-                $bindings['title'] = "%$search%";
+                $where[] = '1 = 0';
             }
         }
 
         if ($ids) {
+            $orderIds = array_values(array_unique(array_filter(array_map(self::normalizeSearchId(...), $ids))));
             $placeholders = [];
-            foreach (array_values($ids) as $index => $orderId) {
+            foreach ($orderIds as $index => $orderId) {
                 $parameter = 'order_id_' . $index;
                 $placeholders[] = ':' . $parameter;
                 $bindings[$parameter] = $orderId;
             }
-            $where[] = 'co.id IN (' . implode(', ', $placeholders) . ')';
+            $where[] = $placeholders === [] ? '1 = 0' : 'co.id IN (' . implode(', ', $placeholders) . ')';
         }
         if ($meta) {
             $i = 1;

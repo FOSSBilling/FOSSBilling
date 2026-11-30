@@ -192,7 +192,7 @@ test('ownership revocation is atomic with settlement commit or rollback', functi
     } finally {
         $cleanup();
     }
-})->with(['sqlite', 'mysql', 'pgsql'])->with([true, false]);
+})->with(['sqlite', 'mysql', 'pgsql'])->with([true, false])->group('database-concurrency');
 
 test('a stale recovery form cannot release the replacement processing claim', function (): void {
     [$db, $config, $service, $cleanup] = paymentFenceDatabase('sqlite');
