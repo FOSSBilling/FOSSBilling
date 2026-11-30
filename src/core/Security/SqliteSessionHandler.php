@@ -25,6 +25,22 @@ final class SqliteSessionHandler extends PdoSessionHandler
         parent::__construct($pdo, ['lock_mode' => self::LOCK_NONE] + $options);
     }
 
+    public function validateId(#[\SensitiveParameter] string $sessionId): bool
+    {
+        if (parent::validateId($sessionId)) {
+            return true;
+        }
+
+        // PHP can write the replacement ID before closing the handler.
+        $name = self::lockName($sessionId);
+        if (isset($this->locks[$name])) {
+            NamedLock::release($this->connection, $name);
+            unset($this->locks[$name]);
+        }
+
+        return false;
+    }
+
     protected function doRead(#[\SensitiveParameter] string $sessionId): string
     {
         $this->lock($sessionId);
@@ -67,8 +83,7 @@ final class SqliteSessionHandler extends PdoSessionHandler
 
     private function lock(#[\SensitiveParameter] string $sessionId): void
     {
-        // Named lock files persist. Use 256 shared buckets to bound disk usage even for new IDs.
-        $name = 'session:' . substr(hash('sha256', $sessionId), 0, 2);
+        $name = self::lockName($sessionId);
         if (isset($this->locks[$name])) {
             return;
         }
@@ -77,5 +92,11 @@ final class SqliteSessionHandler extends PdoSessionHandler
             throw new \RuntimeException('Unable to acquire the SQLite session lock.');
         }
         $this->locks[$name] = true;
+    }
+
+    private static function lockName(#[\SensitiveParameter] string $sessionId): string
+    {
+        // Named lock files persist. Use 256 shared buckets to bound disk usage even for new IDs.
+        return 'session:' . substr(hash('sha256', $sessionId), 0, 2);
     }
 }

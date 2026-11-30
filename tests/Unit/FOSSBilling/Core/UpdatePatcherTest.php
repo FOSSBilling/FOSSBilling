@@ -17,6 +17,8 @@ use FOSSBilling\Core\Update\Patcher;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 
+use function Tests\Helpers\withDbDriverConfig;
+
 function patcherWithoutJsonMigration(): Patcher
 {
     return new class extends Patcher {
@@ -1654,29 +1656,6 @@ function withNonMysqlDbDriver(Closure $callback): void
 function withMysqlDbDriver(Closure $callback): void
 {
     withDbDriverConfig(['driver' => 'pdo_mysql', 'host' => '127.0.0.1', 'port' => 3306, 'name' => 'does_not_matter', 'user' => 'root', 'password' => ''], $callback);
-}
-
-function withDbDriverConfig(array $dbConfig, Closure $callback): void
-{
-    $filesystem = new Filesystem();
-    $original = $filesystem->readFile(PATH_CONFIG);
-    $config = FOSSBilling\Core\System\Config::getConfig();
-    $config['db'] = $dbConfig;
-    $filesystem->dumpFile(PATH_CONFIG, '<?php return ' . var_export($config, true) . ';');
-    clearstatcache(true, PATH_CONFIG);
-    if (function_exists('opcache_invalidate')) {
-        @opcache_invalidate(PATH_CONFIG, true);
-    }
-
-    try {
-        $callback();
-    } finally {
-        $filesystem->dumpFile(PATH_CONFIG, $original);
-        clearstatcache(true, PATH_CONFIG);
-        if (function_exists('opcache_invalidate')) {
-            @opcache_invalidate(PATH_CONFIG, true);
-        }
-    }
 }
 
 /**

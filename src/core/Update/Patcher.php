@@ -3070,7 +3070,9 @@ class Patcher implements InjectionAwareInterface
 
         $sql = 'ALTER TABLE product_category ADD COLUMN priority BIGINT DEFAULT NULL';
         if ($connection !== null) {
-            if (!DbCompat::tableHasColumn($connection, 'product_category', 'priority') && DbCompat::tableExists($connection, 'product_category')) {
+            $schemaManager = $connection->createSchemaManager();
+            if ($schemaManager->tablesExist(['product_category'])
+                && !$schemaManager->introspectTableByUnquotedName('product_category')->hasColumn('priority')) {
                 $connection->executeStatement($sql);
             }
 

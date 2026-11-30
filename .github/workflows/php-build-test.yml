@@ -181,3 +181,7 @@ jobs:
           # shellcheck disable=SC2016
           php -r '$config = require "./src/config-sample.php"; file_put_contents("./src/config.php", "<?php\nreturn " . var_export($config, true) . ";\n");'
           php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/E2E/Database/PortableUpgradeTest.php --ci --fail-on-skipped
+
+      - name: 'Run SQLite Installer Smoke Test'
+        if: matrix.driver == 'pdo_sqlite'
+        run: php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/E2E/Database/SqliteInstallerTest.php --ci --fail-on-skipped
