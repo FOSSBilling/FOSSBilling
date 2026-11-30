@@ -26,9 +26,7 @@ use FOSSBilling\Core\Exception\BaseException;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\SortOptions;
 use FOSSBilling\Extension\ExtensionType;
-use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
-use Symfony\Component\Finder\Finder;
 
 class Service implements InjectionAwareInterface
 {
@@ -332,7 +330,7 @@ class Service implements InjectionAwareInterface
             }
 
             $this->applySync($model, $adapter, $account);
-        } catch (\Server_UnsupportedOperationException) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\UnsupportedOperationException) {
             // Synchronization is optional for server managers.
         } catch (\Exception $e) {
             $this->di['logger']->warning('Skipped post-activation sync of hosting account {model_id}: {error}', ['model_id' => $model->getId(), 'error' => $e->getMessage()]);
@@ -435,7 +433,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    private function provisionAccount(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    private function provisionAccount(ServiceHosting $model, \FOSSBilling\Core\Extension\Contract\Server\Manager $adapter, \FOSSBilling\Core\Extension\Contract\Server\Account $account): void
     {
         $step = $model->getProvisioningStep();
         if ($step === null && $adapter->prepareAccountCreation($account)) {
@@ -450,7 +448,7 @@ class Service implements InjectionAwareInterface
             } elseif ($adapter->createAccount($account) === false) {
                 throw new BaseException('The server manager did not create the hosting account.');
             }
-        } catch (\Server_PartialProvisioningException $e) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException $e) {
             $model->setUsername($account->getUsername());
             $model->setProvisioningStep($e->nextStep);
             // Uncancel has no order-level failure flush, so save this checkpoint here.
@@ -599,7 +597,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    private function applySync(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    private function applySync(ServiceHosting $model, \FOSSBilling\Core\Extension\Contract\Server\Manager $adapter, \FOSSBilling\Core\Extension\Contract\Server\Account $account): void
     {
         $updated = $adapter->synchronizeAccount($account);
 
@@ -1591,9 +1589,9 @@ class Service implements InjectionAwareInterface
     {
         [$adapter, $account] = $this->_getAM($model);
 
-        // IP-bound SSO is opt-in: only adapters declaring Server_SsoClientIpInterface
+        // IP-bound SSO is opt-in: only adapters declaring SsoClientIpInterface
         // consume the visitor address, whichever flow binds its SSO session to it.
-        if ($adapter instanceof \Server_SsoClientIpInterface) {
+        if ($adapter instanceof \FOSSBilling\Core\Extension\Contract\Server\SsoClientIpInterface) {
             $adapter->setSsoClientIp($this->di['request']->getClientIp());
         }
 

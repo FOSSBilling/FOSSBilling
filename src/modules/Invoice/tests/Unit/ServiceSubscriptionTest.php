@@ -219,7 +219,7 @@ test('period-end scheduling preserves cancellation recorded during the provider 
     $em->persist($subscription);
     $em->flush();
     $db = $em->getConnection();
-    $adapter = new class($db, $subscription, $canceled) implements \FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd {
+    $adapter = new class($db, $subscription, $canceled) implements CancelsSubscriptionsAtPeriodEnd {
         public ?string $scheduled = null;
 
         public function __construct(private readonly Connection $db, private readonly Subscription $subscription, private readonly bool $canceled)
@@ -987,7 +987,7 @@ test('a local PayPal cancellation still blocks free renewals until the gateway c
     // The renewal-blocking logic is what this test exercises; the gateway
     // call itself is incidental, so stub a cancelable adapter even though
     // the row is PayPalEmail (which cannot cancel remotely in production).
-    $gatewayService->shouldReceive('getPaymentAdapter')->once()->with($gateway)->andReturn(new class implements FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptions {
+    $gatewayService->shouldReceive('getPaymentAdapter')->once()->with($gateway)->andReturn(new class implements CancelsSubscriptions {
         public function cancelSubscription(string $subscriptionId): void
         {
         }

@@ -19,18 +19,16 @@ use Box\Mod\Invoice\Repository\PayGatewayRepository;
 use Doctrine\DBAL\LockMode;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
-use FOSSBilling\Core\Sanitizer\GatewaySvgSanitizer;
 use FOSSBilling\Core\Extension\Contract\Payment\CheckoutUrls;
 use FOSSBilling\Core\Extension\Contract\Payment\ContextAware;
 use FOSSBilling\Core\Extension\Contract\Payment\Gateway;
 use FOSSBilling\Core\Extension\Contract\Payment\SupportsSubscriptions;
 use FOSSBilling\Core\Extension\Contract\Payment\ValidatesSettings;
+use FOSSBilling\Core\Sanitizer\GatewaySvgSanitizer;
 use FOSSBilling\Extension\ExtensionType;
 use FOSSBilling\Extension\Manifest;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
-use Symfony\Component\Finder\Exception\DirectoryNotFoundException;
-use Symfony\Component\Finder\Finder;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\NoPrivateNetworkHttpClient;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -185,6 +183,7 @@ class ServicePayGateway implements InjectionAwareInterface
     public function getSecretFields(PayGateway $model): array
     {
         $secrets = [];
+
         try {
             $settings = $this->manifestFor($model)->settings;
             foreach ($settings as $field) {
@@ -203,6 +202,7 @@ class ServicePayGateway implements InjectionAwareInterface
             } catch (\FOSSBilling\Core\Exception\BaseException) {
                 // Gateway adapter could not be resolved; fall back to the form's own 'secret' flags below.
             }
+
             // Legacy form secret flags
             try {
                 $form = $this->getAdapterConfig($model)['form'] ?? [];
@@ -605,7 +605,6 @@ class ServicePayGateway implements InjectionAwareInterface
         return $result;
     }
 
-
     private function getCustomLogoUrl(PayGateway $model, bool $avif = false): ?string
     {
         $filename = $model->getCustomLogo();
@@ -891,28 +890,6 @@ class ServicePayGateway implements InjectionAwareInterface
             cancel: $this->getCancelUrl($pg, $model),
             callback: $this->getCallbackRedirect($pg, $model),
         );
-    }
-
-    /**
-     * @return mixed[]
-     */
-    private function legacyUrlConfig(PayGateway $pg, ?Invoice $model, array $optional): array
-    {
-        $defaults = [];
-        $defaults['auto_redirect'] = $optional['auto_redirect'] ?? false;
-        $defaults['return_url'] = $this->getReturnUrl($pg, $model);
-        $defaults['cancel_url'] = $this->getCancelUrl($pg, $model);
-        $defaults['notify_url'] = $this->getCallbackUrl($pg, $model);
-        $defaults['redirect_url'] = $this->getCallbackRedirect($pg, $model);
-        $defaults['continue_shopping_url'] = $this->di['url']->link('/order');
-        $defaults['single_page'] = true;
-        if ($model instanceof Invoice) {
-            $defaults['thankyou_url'] = $this->getPaymentReturnUrl($model, 'thankyou');
-            $defaults['invoice_url'] = $this->di['url']->link("/invoice/{$model->getHash()}");
-        }
-        $defaults['logo'] = null;
-
-        return $defaults;
     }
 
     /**

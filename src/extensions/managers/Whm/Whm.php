@@ -356,7 +356,7 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
             if (!empty($acl)) {
                 $this->request('setacls', ['reseller' => $account->getUsername(), 'acllist' => $acl]);
             }
-        } catch (Throwable) {
+        } catch (\Throwable) {
             // createacct succeeded; preserve the pending step instead of creating the account again.
             throw new \FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException($step);
         }
@@ -476,7 +476,7 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the password of an account on the WHM server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which to change the password
-     * @param string                                         $newPassword the new password
+     * @param string                                              $newPassword the new password
      *
      * @return bool returns true if the password was successfully changed
      *
@@ -510,7 +510,7 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the username of an account on the WHM server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which to change the username
-     * @param string                                         $newUsername the new username
+     * @param string                                              $newUsername the new username
      *
      * @return bool returns true if the username was successfully changed
      *
@@ -538,7 +538,7 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the domain of an account on the WHM server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which to change the domain
-     * @param string                                         $newDomain the new domain
+     * @param string                                              $newDomain the new domain
      *
      * @return bool returns true if the domain was successfully changed
      *
@@ -566,7 +566,7 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the IP of an account on the WHM server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which to change the IP
-     * @param string                                         $newIp   the new IP
+     * @param string                                              $newIp   the new IP
      *
      * @return bool returns true if the IP was successfully changed
      *
@@ -765,7 +765,7 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Checks if a package exists on the WHM server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the package to check
-     * @param bool                                           $create  whether to create the package if it does not exist
+     * @param bool                                                $create  whether to create the package if it does not exist
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if an error occurs during the request
      */

@@ -342,7 +342,7 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Changes the password of an account on the CWP server.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password is to be changed
-     * @param string                                         $newPassword the new password
+     * @param string                                              $newPassword the new password
      *
      * @return bool returns true if the password is successfully changed
      *
@@ -371,7 +371,7 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Throws an exception because CWP does not support username changes.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username is to be changed
-     * @param string                                         $newUsername the new username
+     * @param string                                              $newUsername the new username
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception because CWP does not support username changes
      */
@@ -384,7 +384,7 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Throws an exception because CWP does not support changing the account domain.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
-     * @param string                                         $newDomain the new domain
+     * @param string                                              $newDomain the new domain
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception because CWP does not support changing the account domain
      */
@@ -397,7 +397,7 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * Throws an exception because CWP does not support changing the account IP.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP is to be changed
-     * @param string                                         $newIp   the new IP
+     * @param string                                              $newIp   the new IP
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception because CWP does not support changing the account IP
      */
@@ -455,7 +455,6 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
             throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP server returned an invalid JSON response. Check the server address, port and API configuration.');
         } catch (\Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface) {
             throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP server could not be reached. Check the server address, port and API configuration.');
-        }
         }
 
         // Get the status, result, and message from the response, with default values if they are not set

@@ -69,9 +69,19 @@ if ($extensionFailures !== []) {
 // Core tests drive bundled gateways directly (e.g. Stripe\Subscription for
 // renewal recovery), but their SDKs live in the extension's own vendor dir
 // since core no longer ships them. Register those autoloaders so the SDK
-// classes resolve in this process.
+// classes resolve in this process. Extension autoloaders prepend themselves,
+// which would let their replaced-package stubs shadow core's real install
+// paths in the shared Composer\InstalledVersions data, so they are moved
+// behind core's loader — mirroring how the runtime extension autoloader
+// appends bundle vendors last so core's copy always wins.
 foreach (glob(__DIR__ . '/../src/extensions/*/*/vendor/autoload.php') ?: [] as $extensionAutoload) {
     require_once $extensionAutoload;
+}
+foreach (Composer\Autoload\ClassLoader::getRegisteredLoaders() as $vendorDir => $loader) {
+    if (str_contains((string) $vendorDir, DIRECTORY_SEPARATOR . 'extensions' . DIRECTORY_SEPARATOR)) {
+        spl_autoload_unregister([$loader, 'loadClass']);
+        $loader->register(false);
+    }
 }
 
 // Load test helpers

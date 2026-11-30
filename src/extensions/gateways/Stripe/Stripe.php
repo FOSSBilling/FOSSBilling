@@ -19,7 +19,6 @@ use Box\Mod\Invoice\Entity\PayGatewayProduct;
 use Box\Mod\Invoice\Entity\Subscription;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Exception\RetryableCallbackException;
-use Closure;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
@@ -72,7 +71,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
      * exercising the real factory.
      */
     /** @phpstan-ignore property.unusedType (only ever set via reflection, from tests) */
-    private ?Closure $entityManagerFactory = null;
+    private ?\Closure $entityManagerFactory = null;
 
     /**
      * Memoized isolated EntityManager - see newIsolatedEntityManager().
@@ -265,6 +264,12 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     /**
      * Verify a raw webhook body against the configured signing secret.
      *
+     * Freshness is enforced at intake (`authenticateJsonWebhook` uses
+     * Stripe's default tolerance); settlement replays the stored payload,
+     * which may be arbitrarily delayed by the worker queue, so the timestamp
+     * check is skipped here the way the old adapter skipped it for
+     * intake-authenticated replays. The signature itself is always verified.
+     *
      * @throws PaymentException when the payload is missing, unsigned or forged
      */
     private function verifiedEvent(string $rawBody, array $headers): \Stripe\Event
@@ -289,7 +294,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         }
 
         try {
-            return \Stripe\Webhook::constructEvent($rawBody, $sigHeader, $webhookSecret);
+            return \Stripe\Webhook::constructEvent($rawBody, $sigHeader, $webhookSecret, 0);
         } catch (\UnexpectedValueException) {
             throw new PaymentException('Invalid Stripe webhook payload');
         } catch (\Stripe\Exception\SignatureVerificationException) {
@@ -316,6 +321,8 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             if ($intent->status !== 'succeeded') {
                 throw new PaymentException('The Stripe payment did not complete (:status).', [':status' => (string) ($intent->status ?? 'unknown')]);
             }
+
+            $this->rememberSettledCard($intent);
 
             return [new PaymentEvent(
                 kind: EventKind::Captured,
@@ -455,13 +462,20 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
      */
     private function classifyPaymentIntentSucceeded(object $paymentIntent, int $gatewayId): array
     {
-        if (!$this->stripeObjectBelongsToGateway($paymentIntent, $gatewayId)) {
+        try {
+            $belongs = $this->stripeObjectBelongsToGateway($paymentIntent, $gatewayId);
+        } catch (\Stripe\Exception\ApiErrorException $e) {
+            throw $this->asRetryableOrThrow($e);
+        }
+        if (!$belongs) {
             return [];
         }
 
         if (($paymentIntent->status ?? null) !== 'succeeded') {
             return [];
         }
+
+        $this->rememberSettledCard($paymentIntent);
 
         return [new PaymentEvent(
             kind: EventKind::Captured,
@@ -470,6 +484,37 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             currency: strtoupper((string) ($paymentIntent->currency ?? '')),
             invoiceId: $this->numericMetadata($paymentIntent, 'invoice_id'),
         )];
+    }
+
+    /**
+     * Keep a card the client chose to save while paying, without ever
+     * disturbing settlement: keeping the card must not stop the payment
+     * being recorded, so every failure here is logged and swallowed. Core
+     * dedupes replays before settling, which subsumes the legacy
+     * already-processed check this helper used to perform itself.
+     */
+    private function rememberSettledCard(object $paymentIntent): void
+    {
+        if ($this->di === null) {
+            return;
+        }
+
+        try {
+            $invoiceId = $this->numericMetadata($paymentIntent, 'invoice_id');
+            $clientId = 0;
+            if ($invoiceId !== null) {
+                $invoice = $this->di['em']->getRepository(Invoice::class)->find($invoiceId);
+                if ($invoice instanceof Invoice) {
+                    $clientId = (int) $invoice->getClientId();
+                }
+            }
+            if ($clientId <= 0) {
+                $clientId = (int) ($this->numericMetadata($paymentIntent, 'client_id') ?? 0);
+            }
+            $this->rememberPaidCard($paymentIntent, $clientId, null);
+        } catch (\Throwable $e) {
+            $this->debugLog('Stripe: the card saved with payment ' . (string) ($paymentIntent->id ?? '') . ' was not kept: ' . $e->getMessage());
+        }
     }
 
     /**
@@ -523,8 +568,18 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             return [];
         }
 
-        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
-        if (!$this->stripeObjectBelongsToGateway($subscription, $gatewayId)) {
+        try {
+            $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        } catch (\Stripe\Exception\ApiErrorException $e) {
+            throw $this->asRetryableOrThrow($e);
+        }
+
+        try {
+            $belongs = $this->stripeObjectBelongsToGateway($subscription, $gatewayId);
+        } catch (\Stripe\Exception\ApiErrorException $e) {
+            throw $this->asRetryableOrThrow($e);
+        }
+        if (!$belongs) {
             return [];
         }
 
@@ -608,7 +663,6 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
 
         return false;
     }
-
 
     public function cancelSubscription(string $subscriptionId): void
     {
@@ -996,10 +1050,32 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
                 return null;
             }
 
-            return $this->stripe->invoices->retrieve($paymentObject->invoice, []);
+            try {
+                return $this->stripe->invoices->retrieve($paymentObject->invoice, []);
+            } catch (\Stripe\Exception\ApiErrorException $e) {
+                throw $this->asRetryableOrThrow($e);
+            }
         }
 
         return $paymentObject;
+    }
+
+    /**
+     * Transient provider failures (connection, rate limit, 429, 5xx) leave the
+     * transaction queued for retry; anything else is a terminal classification
+     * failure. Mirrors the old adapter's webhook error mapping so a blip does
+     * not strand a subscription payment as an error.
+     */
+    private function asRetryableOrThrow(\Stripe\Exception\ApiErrorException $e): PaymentException|RetryableCallbackException
+    {
+        if ($e instanceof \Stripe\Exception\ApiConnectionException
+            || $e instanceof \Stripe\Exception\RateLimitException
+            || $e->getHttpStatus() === 429
+            || ($e->getHttpStatus() ?? 0) >= 500) {
+            return new RetryableCallbackException('Stripe is temporarily unavailable. Please retry the callback.');
+        }
+
+        return new PaymentException('There was an error when processing the Stripe webhook');
     }
 
     /**

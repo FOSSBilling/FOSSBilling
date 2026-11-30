@@ -606,7 +606,7 @@ $di['update_readiness'] = new FOSSBilling\Core\Update\ReadinessCheck(
 /*
  * Locates the extensions installed under PATH_EXTENSIONS.
  */
-$di['extension_locator'] = fn (): FOSSBilling\Extension\ExtensionLocator => new FOSSBilling\Extension\ExtensionLocator($di['filesystem']);
+$di['extension_locator'] = fn (): FOSSBilling\Extension\ExtensionLocator => new FOSSBilling\Extension\ExtensionLocator();
 
 /*
  * Installs an extension's own Composer dependencies into its bundle.

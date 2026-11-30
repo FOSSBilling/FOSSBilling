@@ -953,7 +953,7 @@ test('processTransaction refuses offline gateways without resolving an adapter',
     try {
         $service->processTransaction(1);
         expect(false)->toBeTrue('processTransaction must throw for offline gateways');
-    } catch (Payment_Exception $e) {
+    } catch (FOSSBilling\Core\Extension\Contract\Payment\Exception $e) {
         expect($e->getMessage())->toBe('Custom payments must be approved by an administrator.')
             ->and($e->getCode())->toBe(7002);
     }

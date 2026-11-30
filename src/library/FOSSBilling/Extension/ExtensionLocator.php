@@ -25,8 +25,18 @@ use Symfony\Component\Finder\Finder;
  */
 final readonly class ExtensionLocator
 {
-    public function __construct(private Filesystem $filesystem)
+    private Filesystem $filesystem;
+
+    /**
+     * @param ?Filesystem $filesystem Reserved for tests that simulate disk
+     *                                contents. Production always uses a real
+     *                                filesystem: extension discovery answers
+     *                                what is on the disk, never what a caller
+     *                                replaced the shared filesystem with.
+     */
+    public function __construct(?Filesystem $filesystem = null)
     {
+        $this->filesystem = $filesystem ?? new Filesystem();
     }
 
     /**

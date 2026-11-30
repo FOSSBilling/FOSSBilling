@@ -203,16 +203,9 @@ test('active gateways keep the adapter display size for custom logos', function 
     $di['http_client'] = new MockHttpClient();
     $di['filesystem'] = $filesystem;
     $service->setDi($di);
-    $service->shouldReceive('getPaymentAdapter')->once()->andReturn(new readonly class($adapterLogo) {
-        public function __construct(private array $logo)
-        {
-        }
-
-        public function getConfig(): array
-        {
-            return $this->logo === [] ? [] : ['logo' => $this->logo];
-        }
-    });
+    // Adapter display sizes now come from the extension manifest via
+    // getAdapterConfig(), not from instantiating the adapter.
+    $service->shouldReceive('getAdapterConfig')->once()->andReturn(['logo' => $adapterLogo]);
     if ($adapterLogo === []) {
         $filesystem->shouldReceive('exists')->with(Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'default.png'))->andReturn(false);
         $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'default.png'))->andReturn(true);

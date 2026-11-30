@@ -123,7 +123,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      */
     public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): never
     {
-        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('account synchronization')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\UnsupportedOperationException(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('account synchronization')]);
     }
 
     /**
@@ -192,7 +192,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      * The customer's status is set to 16, which is suspended.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be suspended
-     * @param bool                                           $suspend Whether the account should be suspended. Defaults to true.
+     * @param bool                                                $suspend Whether the account should be suspended. Defaults to true.
      *
      * @return bool the result of the API request to suspend the account
      */
@@ -275,7 +275,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      * Changes the password of a given account.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password should be changed
-     * @param string                                         $newPassword the new password
+     * @param string                                              $newPassword the new password
      *
      * @return bool the result of the API request to change the password
      */
@@ -290,7 +290,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      * This is not implemented for Plesk.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username should be changed
-     * @param string                                         $newUsername the new username
+     * @param string                                              $newUsername the new username
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception
      */
@@ -304,7 +304,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      * The domain of the account is updated and a request is sent to the Plesk API to update the domain of the account.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain should be changed
-     * @param string                                         $newDomain the new domain
+     * @param string                                              $newDomain the new domain
      *
      * @return bool the result of the API request to change the domain
      */
@@ -341,7 +341,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      * This is not implemented for Plesk.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP should be changed
-     * @param string                                         $newIp   the new IP address
+     * @param string                                              $newIp   the new IP address
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception
      */
@@ -435,7 +435,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      * @see https://docs.plesk.com/en-US/obsidian/api-rpc/reference/managing-subscriptions-webspaces/setting-subscription-parameters.33907/
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the properties should be created
-     * @param string                                         $action  the action to be performed on the subscription ('add' or 'set')
+     * @param string                                              $action  the action to be performed on the subscription ('add' or 'set')
      *
      * @return array the array of subscription properties
      */

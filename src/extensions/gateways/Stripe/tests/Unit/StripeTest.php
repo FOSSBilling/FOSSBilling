@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Box\Mod\Invoice\Entity\Invoice;
-use Box\Mod\Invoice\Entity\PayGateway;
 use Box\Mod\Invoice\Entity\PayGatewayCustomer;
 use Box\Mod\Invoice\Entity\PayGatewayProduct;
 use Box\Mod\Invoice\Entity\Transaction;
@@ -12,8 +11,8 @@ use Box\Mod\Invoice\Repository\PayGatewayProductRepository;
 use Box\Mod\Invoice\Repository\TransactionRepository;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\ORM\EntityManagerInterface;
-use Stripe\StripeClient;
 use FOSSBilling\Core\Extension\Contract\Payment\CheckoutUrls;
+use Stripe\StripeClient;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
@@ -948,7 +947,7 @@ describe('getAmountInMinorUnits charges the balance due in Stripe currency rules
 
 describe('Stripe refunds', function (): void {
     test('advertises refund support', function (): void {
-        expect(Payment_Adapter_Stripe::supportsRefunds())->toBeTrue();
+        expect(FOSSBilling\Extension\Gateway\Stripe\Stripe::supportsRefunds())->toBeTrue();
     });
 
     test('refunds a PaymentIntent with converted minor units', function (): void {
@@ -1003,8 +1002,8 @@ describe('Stripe refunds', function (): void {
     });
 
     test('rejects transaction ids that cannot be refunded', function (): void {
-        expect(fn () => $this->adapter->refundPayment('seti_123', 5.00, 'USD'))->toThrow(\FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
-        expect(fn () => $this->adapter->refundPayment('pi_123', 0, 'USD'))->toThrow(\FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
+        expect(fn () => $this->adapter->refundPayment('seti_123', 5.00, 'USD'))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
+        expect(fn () => $this->adapter->refundPayment('pi_123', 0, 'USD'))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
     });
 
     test('wraps Stripe API failures', function (): void {
@@ -1015,7 +1014,7 @@ describe('Stripe refunds', function (): void {
         $stripe->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
-        expect(fn () => $this->adapter->refundPayment('pi_123', 5.00, 'USD'))->toThrow(\FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'Stripe refund failed');
+        expect(fn () => $this->adapter->refundPayment('pi_123', 5.00, 'USD'))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'Stripe refund failed');
     });
 });
 
@@ -1172,7 +1171,7 @@ describe('resolveRefundTargetForStripeInvoice', function (): void {
         $stripe->invoices = $invoices;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
-        expect(fn (): string => $this->adapter->refundPayment('in_987', 20.00, 'USD'))->toThrow(\FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'has no refundable payment');
+        expect(fn (): string => $this->adapter->refundPayment('in_987', 20.00, 'USD'))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'has no refundable payment');
     });
 });
 
@@ -1604,7 +1603,7 @@ describe('bank debits', function (): void {
     });
 
     test('offers the bank debit of the client currency when on', function (): void {
-        $this->adapter = new Payment_Adapter_Stripe([
+        $this->adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe([
             'test_mode' => true,
             'test_api_key' => 'sk_test_dummy',
             'test_pub_key' => 'pk_test_dummy',
@@ -1626,7 +1625,7 @@ describe('bank debits', function (): void {
     });
 
     test('falls back to cards when the bank debit is not turned on at Stripe', function (): void {
-        $this->adapter = new Payment_Adapter_Stripe([
+        $this->adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe([
             'test_mode' => true,
             'test_api_key' => 'sk_test_dummy',
             'test_pub_key' => 'pk_test_dummy',
@@ -1680,7 +1679,7 @@ test('Stripe recovery inspects without confirming and validates invoice and gate
     $stripe->paymentIntents = $intents;
     setPrivateProperty($this->adapter, 'stripe', $stripe);
     if ($expected === 'reject') {
-        expect(fn () => $this->adapter->inspectPayment('pi_recovery', 21))->toThrow(\FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
+        expect(fn () => $this->adapter->inspectPayment('pi_recovery', 21))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
     } else {
         expect($this->adapter->inspectPayment('pi_recovery', 21)['state'])->toBe($expected);
     }
@@ -1742,7 +1741,6 @@ test('Stripe refuses to create a recurring price when the invoice no longer has 
     expect(fn () => invokePrivateMethod($this->adapter, 'getOrCreatePriceId', [$invoice]))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'no longer eligible for a subscription');
 });
-
 
 describe('Gateway checkout', function (): void {
     test('renders a one-time Stripe Elements form', function (): void {

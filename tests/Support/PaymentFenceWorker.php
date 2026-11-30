@@ -32,6 +32,52 @@ $service = new ServiceTransaction();
 $service->setDi($di);
 $action = (string) getenv('PAYMENT_FENCE_ACTION');
 $id = (int) (getenv('PAYMENT_FENCE_TX') ?: 1);
+$ipn = null;
+if (in_array($action, ['stripe_initial', 'stripe_initial_unpaid', 'stripe_invoice'], true)) {
+    // Settlement now runs through core: the worker stores a signed webhook
+    // payload on the transaction and lets processTransaction() classify and
+    // settle it, instead of invoking adapter internals that no longer exist.
+    require_once __DIR__ . '/../Helpers/Container.php';
+    require_once __DIR__ . '/../../src/modules/Invoice/tests/Fixtures/GatewayReceiptContext.php';
+    $billing = gatewayDepositTestService($em);
+    $workerDi = $billing->getDi();
+    $services = $workerDi['mod_service'];
+    unset($workerDi['mod_service']);
+    $secret = 'whsec_fence';
+    $isInvoice = $action === 'stripe_invoice';
+    // Both workers settle the same logical payment: the second delivery is a
+    // competing duplicate the core must acknowledge without settling again.
+    $providerId = 'pi_fence';
+    // Instantiate the bundle first: loading it registers the extension's own
+    // vendor directory, which is where the Stripe SDK the mocks below need
+    // lives.
+    $bundle = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => $secret, 'gateway_id' => 1]);
+    if ($isInvoice) {
+        $remoteSubscription = Stripe\Subscription::constructFrom(['id' => 'sub_fence', 'metadata' => ['invoice_id' => '1', 'client_id' => '1', 'gateway_id' => '1']]);
+        $subscriptions = Mockery::mock();
+        $subscriptions->shouldReceive('retrieve')->andReturn($remoteSubscription);
+        $sdk = Mockery::mock(Stripe\StripeClient::class);
+        $sdk->subscriptions = $subscriptions;
+    } else {
+        $sdk = Mockery::mock(Stripe\StripeClient::class);
+    }
+    (new ReflectionProperty($bundle, 'stripe'))->setValue($bundle, $sdk);
+    $bundle->setDi($workerDi);
+    $gateways = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
+    $gateways->shouldReceive('getPaymentAdapter')->andReturn($bundle);
+    $workerDi['mod_service'] = $workerDi->protect(fn (string $module, string $sub = ''): object => $sub === 'PayGateway' ? $gateways : $services($module, $sub));
+    $payload = json_encode(['id' => 'evt_fence', 'object' => 'event', 'type' => $isInvoice ? 'invoice.paid' : 'payment_intent.succeeded', 'data' => ['object' => $isInvoice
+        ? ['id' => $providerId, 'object' => 'invoice', 'status' => 'paid', 'subscription' => 'sub_fence', 'billing_reason' => 'subscription_cycle', 'amount_paid' => 1000, 'currency' => 'usd']
+        : ['id' => $providerId, 'object' => 'payment_intent', 'status' => 'succeeded', 'amount' => 1000, 'currency' => 'usd', 'metadata' => ['invoice_id' => '1', 'client_id' => '1', 'gateway_id' => '1']]]], JSON_THROW_ON_ERROR);
+    $timestamp = time();
+    $ipn = [
+        'http_raw_post_data' => $payload,
+        'server' => ['HTTP_STRIPE_SIGNATURE' => 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $payload, $secret)],
+        'get' => [],
+        'post' => [],
+    ];
+    $service->setDi($workerDi);
+}
 if ($action === 'release') {
     fwrite(STDOUT, "ready\n");
 
@@ -60,40 +106,15 @@ $otherEm = EntityManagerFactory::create(DriverManagerFactory::getConnection(dbCo
 $otherTx = $otherEm->find(Transaction::class, 1);
 $claim = (string) getenv('PAYMENT_FENCE_CHARGE');
 $chargeToken = $claim === '' ? null : $db->fetchOne('SELECT owner_token FROM invoice_gateway_charge_attempt WHERE id = ?', [$claim]);
-$work = function () use ($db, $em, $tx, $invoice, $client, $prepared, $clients, $invoices, $service, $otherEm, $otherTx, $action): void {
+$work = function () use ($db, $em, $tx, $invoice, $client, $prepared, $clients, $invoices, $service, $otherEm, $otherTx, $action, $ipn): void {
     fwrite(STDOUT, "ready\n");
     paymentWorkerWait();
     if (in_array($action, ['stripe_initial', 'stripe_initial_unpaid', 'stripe_invoice'], true)) {
-        $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'gateway_id' => 1]);
-        $di = new Pimple\Container();
-        $di['em'] = $em;
-        $di['logger'] = new Psr\Log\NullLogger();
-        require_once __DIR__ . '/../Helpers/Container.php';
-        require_once __DIR__ . '/../../src/modules/Invoice/tests/Fixtures/GatewayReceiptContext.php';
-        $billing = gatewayDepositTestService($em);
-        $adapter->setDi($billing->getDi());
-        $api = new stdClass();
-        $latest = Stripe\Invoice::constructFrom(['id' => 'in_initial_' . $db->getDatabase(), 'status' => 'paid', 'amount_paid' => 1000, 'currency' => 'usd']);
-        $subscription = Stripe\Subscription::constructFrom(['id' => 'sub_initial', 'latest_invoice' => $latest]);
-        if ($action === 'stripe_invoice') {
-            $latest->billing_reason = 'subscription_create';
-            $latest->subscription = 'sub_initial';
-            $remoteSubscription = Stripe\Subscription::constructFrom(['id' => 'sub_initial', 'metadata' => ['invoice_id' => '1', 'client_id' => '1', 'gateway_id' => '1']]);
-            $subscriptions = Mockery::mock();
-            $subscriptions->shouldReceive('retrieve')->andReturn($remoteSubscription);
-            $stripe = Mockery::mock(Stripe\StripeClient::class);
-            $stripe->subscriptions = $subscriptions;
-            (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $stripe);
-            $event = (object) ['data' => (object) ['object' => $latest]];
-            if (!(new ReflectionMethod($adapter, 'handleInvoicePaymentSucceeded'))->invoke($adapter, $api, $tx, $event, 1)) {
-                $tx->setAmount('0');
-            }
-        } else {
-            $amount = (new ReflectionMethod($adapter, 'processInitialSubscriptionPayment'))->invoke($adapter, $api, $tx, $invoice, $subscription);
-            $tx->setAmount((string) ($amount ?? 0));
-        }
-        $tx->setStatus(Transaction::STATUS_PROCESSED);
+        // The claim is already held by the outer flow; settle the stored
+        // webhook payload through core like any other worker would.
+        $tx->setIpn($ipn);
         $em->flush();
+        $service->processTransaction((int) $tx->getId());
         fwrite(STDOUT, "settled\n");
         paymentWorkerWait();
 

@@ -50,21 +50,21 @@ test('rejects a manifest whose id disagrees with its directory', function (): vo
     $dir = writeManifest(validManifest(['id' => 'SomethingElse']));
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects a manifest installed under the wrong type', function (): void {
     $dir = writeManifest(validManifest(['type' => 'manager']));
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects an extension built against a different API version', function (): void {
     $dir = writeManifest(validManifest(['api' => Manifest::API_VERSION + 1]));
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects a manifest missing a required key', function (): void {
@@ -73,7 +73,7 @@ test('rejects a manifest missing a required key', function (): void {
     $dir = writeManifest($data);
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects malformed JSON', function (): void {
@@ -82,7 +82,7 @@ test('rejects malformed JSON', function (): void {
     file_put_contents(Path::join($dir, Manifest::FILENAME), '{not json');
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('reports a missing manifest', function (): void {
@@ -90,7 +90,7 @@ test('reports a missing manifest', function (): void {
     (new Filesystem())->mkdir($dir);
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('reads logo, settings and embeddable', function (): void {
@@ -126,21 +126,21 @@ test('rejects a logo without a file', function (): void {
     $dir = writeManifest(validManifest(['logo' => ['width' => '10px']]));
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects a settings field missing a name', function (): void {
     $dir = writeManifest(validManifest(['settings' => [['type' => 'text']]]));
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects a settings field with an unknown key', function (): void {
     $dir = writeManifest(validManifest(['settings' => [['name' => 'a', 'type' => 'text', 'multiOptions' => []]]]));
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects duplicate settings field names', function (): void {
@@ -150,7 +150,7 @@ test('rejects duplicate settings field names', function (): void {
     ]]));
 
     expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('every bundled extension ships a manifest this version can load', function (): void {

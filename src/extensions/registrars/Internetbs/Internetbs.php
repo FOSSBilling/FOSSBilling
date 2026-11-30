@@ -108,7 +108,7 @@ class Internetbs extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterA
             $params[$contactType . '_FirstName'] = $c->getFirstName();
             $params[$contactType . '_LastName'] = $c->getLastName();
             $params[$contactType . '_Email'] = $c->getEmail();
-            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
+            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . \FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
             $params[$contactType . '_Street'] = $c->getAddress1();
             $params[$contactType . '_Street2'] = $c->getAddress2();
             $params[$contactType . '_Street3'] = $c->getAddress3();
@@ -137,7 +137,7 @@ class Internetbs extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterA
             $params[$contactType . '_FirstName'] = $c->getFirstName();
             $params[$contactType . '_LastName'] = $c->getLastName();
             $params[$contactType . '_Email'] = $c->getEmail();
-            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
+            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . \FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
             $params[$contactType . '_Street'] = $c->getAddress1();
             $params[$contactType . '_Street2'] = $c->getAddress2();
             $params[$contactType . '_Street3'] = $c->getAddress3();
@@ -202,7 +202,7 @@ class Internetbs extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterA
             $params[$contactType . '_FirstName'] = $c->getFirstName();
             $params[$contactType . '_LastName'] = $c->getLastName();
             $params[$contactType . '_Email'] = $c->getEmail();
-            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
+            $params[$contactType . '_PhoneNumber'] = '+' . $c->getTelCc() . '.' . \FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber((string) $c->getTel());
             $params[$contactType . '_Street'] = $c->getAddress1();
             $params[$contactType . '_Street2'] = $c->getAddress2();
             $params[$contactType . '_Street3'] = $c->getAddress3();

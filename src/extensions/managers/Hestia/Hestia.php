@@ -52,7 +52,7 @@ class Hestia extends \FOSSBilling\Core\Extension\Contract\Server\Manager
     public function init(): void
     {
         if (trim((string) ($this->_config['host'] ?? '')) === '') {
-            throw new Server_Exception('The HestiaCP server hostname is missing. Please configure it in the server settings.');
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The HestiaCP server hostname is missing. Please configure it in the server settings.');
         }
     }
 

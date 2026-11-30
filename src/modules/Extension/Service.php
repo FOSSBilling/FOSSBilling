@@ -24,9 +24,9 @@ use Box\Mod\Extension\Repository\ExtensionMetaRepository;
 use Box\Mod\Extension\Repository\ExtensionRepository;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Enums\ExtensionType;
+use FOSSBilling\Core\Extension\Contract\HasLifecycle;
 use FOSSBilling\Core\Filesystem\ZipExtractor;
 use FOSSBilling\Core\System\Config;
-use FOSSBilling\Core\Extension\Contract\HasLifecycle;
 use FOSSBilling\Extension\ExtensionType as BundleType;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Exception\IOException;
@@ -464,6 +464,7 @@ class Service implements InjectionAwareInterface
                 $ext->setVersion($manifest['version'] !== null ? (string) $manifest['version'] : null);
                 $result['redirect'] = $mod->hasAdminController();
                 $result['has_settings'] = $mod->hasSettingsPage();
+
                 break;
         }
 
@@ -477,13 +478,6 @@ class Service implements InjectionAwareInterface
             $ext->setVersion($manifest->version);
 
             $this->dispatchLifecycle($bundleType, (string) $ext->getName(), static fn (HasLifecycle $instance) => $instance->activated());
-        } elseif ($ext->getType() === ExtensionType::Module->value) {
-            $mod = $this->di['mod']($ext->getName());
-            $manifest = $mod->getManifest();
-            $this->installModule($ext);
-            $ext->setVersion($manifest['version'] !== null ? (string) $manifest['version'] : null);
-            $result['redirect'] = $mod->hasAdminController();
-            $result['has_settings'] = $mod->hasSettingsPage();
         }
 
         $ext->setStatus(Extension::STATUS_INSTALLED);
@@ -508,8 +502,8 @@ class Service implements InjectionAwareInterface
     {
         $this->di['mod_service']('Staff')->checkPermissionsAndThrowException('extension', 'manage_extensions');
 
-        $extensionType = ExtensionType::tryFrom((string) $ext->getType());
-        if ($extensionType instanceof ExtensionType) {
+        $extensionType = BundleType::fromCanonical((string) $ext->getType());
+        if ($extensionType instanceof BundleType) {
             $this->dispatchLifecycle($extensionType, (string) $ext->getName(), static fn (HasLifecycle $instance) => $instance->deactivated());
         }
 
@@ -941,7 +935,6 @@ class Service implements InjectionAwareInterface
             } catch (\Exception) {
                 throw new \FOSSBilling\Core\Exception\InformationException('Cannot activate the :mod module: its manifest file is missing or invalid. The extension files may be incomplete, please reinstall the extension.', [':mod' => $data['id']], 5897);
             }
-
         }
 
         $ext = $this->getExtensionRepository()->findOneByTypeAndName($data['type'], $data['id']);
@@ -1051,11 +1044,11 @@ class Service implements InjectionAwareInterface
      * whose constructor requires arguments is skipped with a log entry rather
      * than guessed at.
      */
-    private function dispatchLifecycle(ExtensionType $type, string $id, \Closure $call): void
+    private function dispatchLifecycle(BundleType $type, string $id, \Closure $call): void
     {
         try {
             $class = $this->di['extension_locator']->resolveClass($type, $id);
-        } catch (InformationException) {
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
             return;
         }
 
@@ -1080,7 +1073,7 @@ class Service implements InjectionAwareInterface
      * Extensions carry their dependencies rather than core carrying them, so an
      * install only downloads a gateway's SDK once that gateway is switched on.
      */
-    private function installExtensionDependencies(ExtensionType $type, string $id): void
+    private function installExtensionDependencies(BundleType $type, string $id): void
     {
         $installer = $this->di['extension_dependencies'];
         $directory = $type->pathFor($id);
@@ -1103,10 +1096,10 @@ class Service implements InjectionAwareInterface
      * but leaving it undiagnosed turns it into a bug report about the wrong
      * extension entirely.
      */
-    private function warnAboutDependencyConflicts(ExtensionType $type, string $id, string $directory): void
+    private function warnAboutDependencyConflicts(BundleType $type, string $id, string $directory): void
     {
         $others = [];
-        foreach (ExtensionType::cases() as $otherType) {
+        foreach (BundleType::cases() as $otherType) {
             foreach ($this->di['extension_locator']->listInstalled($otherType) as $otherId) {
                 if ($otherType === $type && $otherId === $id) {
                     continue;

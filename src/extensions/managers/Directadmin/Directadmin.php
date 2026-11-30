@@ -154,7 +154,7 @@ class Directadmin extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * This method is not supported and will always throw an exception.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account   the account for which the domain is to be changed
-     * @param string                                         $newDomain the new domain
+     * @param string                                              $newDomain the new domain
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
      */
@@ -168,7 +168,7 @@ class Directadmin extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * This method is not supported and will always throw an exception.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the IP is to be changed
-     * @param string                                         $newIp   the new IP
+     * @param string                                              $newIp   the new IP
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
      */
@@ -220,7 +220,7 @@ class Directadmin extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * This method sends a request to the server to change the password of the account.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the password is to be changed
-     * @param string                                         $newPassword the new password
+     * @param string                                              $newPassword the new password
      *
      * @return bool returns true if the password is successfully changed
      *
@@ -244,7 +244,7 @@ class Directadmin extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      * This method is not supported and will always throw an exception.
      *
      * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account     the account for which the username is to be changed
-     * @param string                                         $newUsername the new username
+     * @param string                                              $newUsername the new username
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception always throws an exception indicating that the method is not supported
      */
@@ -433,7 +433,7 @@ class Directadmin extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      */
     public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): \FOSSBilling\Core\Extension\Contract\Server\Account
     {
-        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('synchronizing the account')]);
+        throw new \FOSSBilling\Core\Extension\Contract\Server\UnsupportedOperationException(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('synchronizing the account')]);
     }
 
     /**

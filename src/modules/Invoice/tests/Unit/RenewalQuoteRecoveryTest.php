@@ -722,10 +722,12 @@ test('background Stripe recovery replays authenticated callbacks after the signa
     $provider = Mockery::mock();
     $current = Stripe\Subscription::constructFrom(['id' => 'sub_background', 'status' => 'active', 'metadata' => $metadata]);
     $providerError = match ($failure) {
-        'provider', 'connection' => new Stripe\Exception\ApiConnectionException('Provider unavailable'),
+        'connection' => new Stripe\Exception\ApiConnectionException('Provider unavailable'),
         'rate limit' => Stripe\Exception\RateLimitException::factory('Too many requests', 429),
         'server error' => Stripe\Exception\UnknownApiErrorException::factory('Provider unavailable', 503),
         'invalid request' => Stripe\Exception\InvalidRequestException::factory('Subscription missing', 404, null, ['error' => ['type' => 'invalid_request_error', 'message' => 'Subscription missing']]),
+        // The subscription-update notification carries no payment, so the
+        // bundle classifies nothing and never reaches the provider.
         default => null,
     };
     if ($providerError !== null) {
@@ -794,6 +796,18 @@ test('background Stripe recovery replays authenticated callbacks after the signa
         if ($failure === 'lock') {
             FOSSBilling\Core\Doctrine\NamedLock::release($other, $name);
         }
+    }
+    if ($failure === 'provider') {
+        // Subscription updates carry no payment: like the old adapter, core
+        // acknowledges the notification and drops its transaction instead of
+        // leaving it queued. Syncing the local subscription status from the
+        // provider is deferred (see the bundle's classification notes), so
+        // the stored link is left untouched.
+        expect($db->fetchOne("SELECT id FROM $table WHERE id = ?", [$id]))->toBeFalse()
+            ->and((int) $db->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(0)
+            ->and($db->fetchOne('SELECT status FROM subscription WHERE id = ?', [$subscription->getId()]))->toBe('pending_cancellation');
+
+        return;
     }
     if ($prebuilt) {
         $worker->processAndCatchErrors($id);
