@@ -1110,72 +1110,122 @@ class ServiceTransaction implements InjectionAwareInterface
      */
     private function settleSubscriptionCharge(Transaction $tx, int $gatewayId, PaymentEvent $event): void
     {
-        $invoiceService = $this->di['mod_service']('Invoice');
         $sourceId = $event->invoiceId;
         $stored = $tx->getInvoice();
-        $initial = false;
-        // A retry resuming its own committed receipt keeps the stored binding
-        // without re-verifying it, exactly like the legacy receipt path does.
-        $ownsReceipt = $this->subscriptionReceiptBelongsToTransaction($tx, $gatewayId, $event->reference);
-        if (!$ownsReceipt && $stored instanceof Invoice && $sourceId !== null && (int) $stored->getId() !== $sourceId) {
-            if ((int) $tx->getOriginalInvoiceId() !== $sourceId) {
-                throw new InformationException('Stripe subscription payment needs staff review because its stored invoice could not be verified.');
-            }
-        // The renewal target was selected on an earlier attempt; keep it.
-        } elseif (!$ownsReceipt) {
-            $source = $sourceId !== null ? $this->di['em']->getRepository(Invoice::class)->find($sourceId) : null;
-            if ($source instanceof Invoice && $source->getStatus() === Invoice::STATUS_UNPAID) {
-                $initial = true;
-                $tx->setInvoice($source);
-                $this->di['em']->flush();
+        if ($this->subscriptionReceiptBelongsToTransaction($tx, $gatewayId, $event->reference)) {
+            // A retry resuming its own committed receipt keeps the stored
+            // binding without re-verifying it, exactly like the legacy
+            // receipt path does.
+        } elseif ($stored instanceof Invoice && $sourceId !== null && (int) $stored->getId() !== $sourceId) {
+            $this->keepRenewalTarget($tx, $sourceId);
+        } else {
+            [$tx, $initial] = $this->bindSubscriptionSource($tx, $gatewayId, $event);
+            if ($initial === null) {
+                // No renewal could be issued (hold, exhausted quote): the
+                // money stays as unallocated credit, as the old handlers did.
+                $this->settleUnallocatedSubscriptionPayment($tx, $event);
             } else {
-                $clientId = (int) ($source?->getClientId() ?? 0);
-                if (!$source instanceof Invoice || $clientId <= 0) {
-                    throw new InformationException('Client not found');
-                }
-                $manager = $this->di['em'];
-                $target = $invoiceService->generateRenewalInvoiceForSubscriptionPayment($event->subscriptionReference ?? '', $clientId, $gatewayId, (int) $source->getId(), (int) $tx->getId());
-                if ($manager !== $this->di['em']) {
-                    // Invoice generation recovered a closed manager. Reload the
-                    // entities detached by the failed transaction before recording
-                    // the successful provider payment.
-                    $tx = $this->di['em']->getRepository(Transaction::class)->find((int) $tx->getId());
-                    if (!$tx instanceof Transaction) {
-                        throw new InformationException('Unable to reload the subscription payment.');
-                    }
-                    $tx->setTxnId($event->reference);
-                    $tx->setAmount((string) $event->amount);
-                    $tx->setCurrency($event->currency);
-                    $source = $this->di['em']->getRepository(Invoice::class)->find($sourceId);
-                    if (!$source instanceof Invoice) {
-                        throw new InformationException('Unable to reload the subscription invoice.');
-                    }
-                }
-                if (!$target instanceof Invoice) {
-                    // No renewal could be issued (hold, exhausted quote): keep
-                    // the money as unallocated credit, as the old handlers did.
-                    $tx->setOriginalInvoiceId((int) $source->getId());
-                    $this->di['em']->flush();
-                    $client = $this->di['em']->getRepository(Client::class)->find($clientId);
-                    if (!$client instanceof Client) {
-                        throw new InformationException('Client not found');
-                    }
-                    $invoiceService->recordGatewayPayment($tx, $client, $event->reference, 'Stripe subscription recurring payment ' . $event->reference, 'transaction', (string) $tx->getId());
-
-                    return;
-                }
-                if ((int) $target->getClientId() !== $clientId) {
-                    throw new InformationException('Unable to select the subscription renewal invoice.');
-                }
-                $tx->setOriginalInvoiceId((int) $source->getId());
-                $tx->setInvoice($target);
-                $this->di['em']->flush();
-                if (!$target->isIssued()) {
-                    $invoiceService->issueInvoice($target, ['use_credits' => false]);
-                }
+                $this->recordSubscriptionPayment($tx, $gatewayId, $event, $initial);
             }
+
+            return;
         }
 
+        $this->recordSubscriptionPayment($tx, $gatewayId, $event, false);
+    }
+
+    /** Keep a renewal target selected on an earlier attempt, or fail staff review. */
+    private function keepRenewalTarget(Transaction $tx, int $sourceId): void
+    {
+        if ((int) $tx->getOriginalInvoiceId() !== $sourceId) {
+            throw new InformationException('Stripe subscription payment needs staff review because its stored invoice could not be verified.');
+        }
+    }
+
+    /**
+     * Bind the transaction to its subscription target, selecting or generating
+     * a renewal invoice for recurring charges.
+     *
+     * @return array{0: Transaction, 1: bool|null} reloaded transaction plus true for an initial payment on the source invoice, false once bound to a renewal target, null when no renewal could be issued
+     */
+    private function bindSubscriptionSource(Transaction $tx, int $gatewayId, PaymentEvent $event): array
+    {
+        $source = $event->invoiceId !== null ? $this->di['em']->getRepository(Invoice::class)->find($event->invoiceId) : null;
+        if ($source instanceof Invoice && $source->getStatus() === Invoice::STATUS_UNPAID) {
+            $tx->setInvoice($source);
+            $this->di['em']->flush();
+
+            return [$tx, true];
+        }
+
+        $clientId = (int) ($source?->getClientId() ?? 0);
+        if (!$source instanceof Invoice || $clientId <= 0) {
+            throw new InformationException('Client not found');
+        }
+        $sourceId = (int) $source->getId();
+        $target = $this->di['mod_service']('Invoice')->generateRenewalInvoiceForSubscriptionPayment($event->subscriptionReference ?? '', $clientId, $gatewayId, $sourceId, (int) $tx->getId());
+        $tx = $this->refreshDetachedSubscriptionTransaction($tx, $event);
+        if (!$this->di['em']->contains($source)) {
+            $source = $this->di['em']->getRepository(Invoice::class)->find($sourceId);
+        }
+        if (!$target instanceof Invoice) {
+            return [$tx, null];
+        }
+        if ((int) $target->getClientId() !== $clientId) {
+            throw new InformationException('Unable to select the subscription renewal invoice.');
+        }
+        if (!$source instanceof Invoice) {
+            throw new InformationException('Unable to reload the subscription invoice.');
+        }
+        $tx->setOriginalInvoiceId((int) $source->getId());
+        $tx->setInvoice($target);
+        $this->di['em']->flush();
+        if (!$target->isIssued()) {
+            $this->di['mod_service']('Invoice')->issueInvoice($target, ['use_credits' => false]);
+        }
+
+        return [$tx, false];
+    }
+
+    /**
+     * Re-read entities renewal generation may have detached: it recovers a
+     * closed manager by replacing the container's entity manager, which
+     * detaches everything the caller holds.
+     */
+    private function refreshDetachedSubscriptionTransaction(Transaction $tx, PaymentEvent $event): Transaction
+    {
+        if (!$this->di['em']->contains($tx)) {
+            $reloaded = $this->di['em']->getRepository(Transaction::class)->find((int) $tx->getId());
+            if (!$reloaded instanceof Transaction) {
+                throw new InformationException('Unable to reload the subscription payment.');
+            }
+            $reloaded->setTxnId($event->reference);
+            $reloaded->setAmount((string) $event->amount);
+            $reloaded->setCurrency($event->currency);
+
+            return $reloaded;
+        }
+
+        return $tx;
+    }
+
+    /** Record unallocated subscription money without attributing it to an invoice. */
+    private function settleUnallocatedSubscriptionPayment(Transaction $tx, PaymentEvent $event): void
+    {
+        $sourceId = (int) $event->invoiceId;
+        $tx->setOriginalInvoiceId($sourceId);
+        $this->di['em']->flush();
+        $source = $this->di['em']->getRepository(Invoice::class)->find($sourceId);
+        $client = $source instanceof Invoice ? $this->di['em']->getRepository(Client::class)->find((int) $source->getClientId()) : null;
+        if (!$client instanceof Client) {
+            throw new InformationException('Client not found');
+        }
+        $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $event->reference, 'Stripe subscription recurring payment ' . $event->reference, 'transaction', (string) $tx->getId());
+    }
+
+    /** Record a bound subscription payment and complete it exactly once. */
+    private function recordSubscriptionPayment(Transaction $tx, int $gatewayId, PaymentEvent $event, bool $initial): void
+    {
         $invoice = $tx->getInvoice();
         if (!$invoice instanceof Invoice) {
             throw new \FOSSBilling\Core\Exception\BaseException('Transaction :id is not associated with an invoice.', [':id' => $tx->getId()], 702);
@@ -1185,7 +1235,7 @@ class ServiceTransaction implements InjectionAwareInterface
             throw new InformationException('Client not found');
         }
         $description = ($initial ? 'Stripe subscription initial payment ' : 'Stripe subscription recurring payment ') . $event->reference;
-        $invoiceService->recordGatewayPayment($tx, $client, $event->reference, $description, 'transaction', (string) $tx->getId());
+        $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $event->reference, $description, 'transaction', (string) $tx->getId());
     }
 
     /** Whether this transaction already owns the committed receipt for the reference. */
