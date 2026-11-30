@@ -208,7 +208,7 @@ $di['session'] = function () use ($di) {
     ];
     // Session locks must allow business queries to manage their own transactions on this connection.
     $handler = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite'
-        ? new SqliteSessionHandler($di['em']->getConnection(), $pdo, $handlerOptions)
+        ? new SqliteSessionHandler($pdo, $handlerOptions, Path::join(PATH_DATA, 'session-locks'))
         : new PdoSessionHandler($pdo, $handlerOptions + ['lock_mode' => PdoSessionHandler::LOCK_ADVISORY]);
     $currentCookieParams = session_get_cookie_params();
     $cookieParams = [

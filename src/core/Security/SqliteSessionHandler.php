@@ -11,16 +11,16 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Core\Security;
 
-use Doctrine\DBAL\Connection;
-use FOSSBilling\Core\Doctrine\NamedLock;
+use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler;
 
 final class SqliteSessionHandler extends PdoSessionHandler
 {
-    /** @var array<string, true> */
+    /** @var array<string, resource> */
     private array $locks = [];
 
-    public function __construct(private readonly Connection $connection, \PDO $pdo, array $options)
+    public function __construct(\PDO $pdo, array $options, private readonly string $lockDirectory)
     {
         parent::__construct($pdo, ['lock_mode' => self::LOCK_NONE] + $options);
     }
@@ -32,10 +32,11 @@ final class SqliteSessionHandler extends PdoSessionHandler
         }
 
         // PHP can write the replacement ID before closing the handler.
-        $name = self::lockName($sessionId);
-        if (isset($this->locks[$name])) {
-            NamedLock::release($this->connection, $name);
-            unset($this->locks[$name]);
+        $path = $this->lockPath($sessionId);
+        if (isset($this->locks[$path])) {
+            $handle = $this->locks[$path];
+            unset($this->locks[$path]);
+            $this->unlock($path, $handle);
         }
 
         return false;
@@ -74,29 +75,83 @@ final class SqliteSessionHandler extends PdoSessionHandler
         try {
             return parent::close();
         } finally {
-            foreach (array_keys($this->locks) as $name) {
-                NamedLock::release($this->connection, $name);
-            }
+            $locks = $this->locks;
             $this->locks = [];
+            foreach ($locks as $path => $handle) {
+                $this->unlock($path, $handle);
+            }
         }
     }
 
     private function lock(#[\SensitiveParameter] string $sessionId): void
     {
-        $name = self::lockName($sessionId);
-        if (isset($this->locks[$name])) {
+        $path = $this->lockPath($sessionId);
+        if (isset($this->locks[$path])) {
             return;
         }
 
-        if (!NamedLock::acquire($this->connection, $name)) {
-            throw new \RuntimeException('Unable to acquire the SQLite session lock.');
-        }
-        $this->locks[$name] = true;
+        (new Filesystem())->mkdir($this->lockDirectory, 0o700);
+        $deadline = hrtime(true) + 10_000_000_000;
+
+        do {
+            // Serialize opening and removing lock files. A waiter closes its handle before
+            // retrying, so it can never acquire a lock on a file that has been removed.
+            $guard = $this->acquireDirectoryLock();
+
+            try {
+                $handle = fopen($path, 'c');
+                if ($handle === false) {
+                    throw new \RuntimeException('Unable to open the SQLite session lock.');
+                }
+                if (flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                    $this->locks[$path] = $handle;
+
+                    return;
+                }
+                fclose($handle);
+                if (!$wouldBlock) {
+                    break;
+                }
+            } finally {
+                fclose($guard);
+            }
+            usleep(100_000);
+        } while (hrtime(true) < $deadline);
+
+        throw new \RuntimeException('Unable to acquire the SQLite session lock.');
     }
 
-    private static function lockName(#[\SensitiveParameter] string $sessionId): string
+    /** @param resource $handle */
+    private function unlock(string $path, $handle): void
     {
-        // Named lock files persist. Use 256 shared buckets to bound disk usage even for new IDs.
-        return 'session:' . substr(hash('sha256', $sessionId), 0, 2);
+        $guard = $this->acquireDirectoryLock();
+
+        try {
+            fclose($handle);
+            (new Filesystem())->remove($path);
+        } finally {
+            fclose($guard);
+        }
+    }
+
+    /** @return resource */
+    private function acquireDirectoryLock()
+    {
+        $guard = fopen(Path::join($this->lockDirectory, '.guard'), 'c');
+        if ($guard === false) {
+            throw new \RuntimeException('Unable to open the SQLite session lock directory guard.');
+        }
+        if (!flock($guard, LOCK_EX)) {
+            fclose($guard);
+
+            throw new \RuntimeException('Unable to lock the SQLite session lock directory guard.');
+        }
+
+        return $guard;
+    }
+
+    private function lockPath(#[\SensitiveParameter] string $sessionId): string
+    {
+        return Path::join($this->lockDirectory, hash('sha256', $sessionId) . '.lock');
     }
 }

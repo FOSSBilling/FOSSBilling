@@ -13,6 +13,8 @@ namespace FOSSBilling\Core\Doctrine;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\ConnectionException;
+use Doctrine\DBAL\Exception\DatabaseDoesNotExist;
 use Doctrine\DBAL\Exception\DriverException;
 use Symfony\Component\Filesystem\Exception\IOException;
 use Symfony\Component\Filesystem\Filesystem;
@@ -27,10 +29,35 @@ final class InstallDatabase
     {
         if (isset($config['path'])) {
             self::prepareSqliteDirectory($config['path']);
-        } else {
-            self::prepareServerDatabase($config);
+
+            return self::open($config);
         }
 
+        if ($config['name'] === '' || str_contains($config['name'], "\0")) {
+            throw new \InvalidArgumentException('The database name is invalid.');
+        }
+
+        try {
+            return self::open($config);
+        } catch (DriverException $failure) {
+            $mayBeMissing = match ($config['driver']) {
+                Driver::PdoMysql->value => $failure->getCode() === 1049,
+                Driver::PdoPgsql->value => $failure instanceof DatabaseDoesNotExist
+                    || ($failure instanceof ConnectionException && $failure->getSQLState() === '08006'),
+                default => false,
+            };
+            if (!$mayBeMissing) {
+                throw $failure;
+            }
+
+            self::createServerDatabase($config, $failure);
+        }
+
+        return self::open($config);
+    }
+
+    private static function open(#[\SensitiveParameter] array $config): Connection
+    {
         $connection = DriverManagerFactory::getConnection([], $config);
         $connection->fetchOne('SELECT 1');
 
@@ -38,12 +65,8 @@ final class InstallDatabase
     }
 
     /** @param array{driver: string, host: string, port: int, name: string, user: string, password: string} $config */
-    private static function prepareServerDatabase(#[\SensitiveParameter] array $config): void
+    private static function createServerDatabase(#[\SensitiveParameter] array $config, DriverException $targetFailure): void
     {
-        if ($config['name'] === '' || str_contains($config['name'], "\0")) {
-            throw new \InvalidArgumentException('The database name is invalid.');
-        }
-
         $mysql = $config['driver'] === Driver::PdoMysql->value;
         $params = [
             'driver' => $config['driver'],
@@ -56,6 +79,19 @@ final class InstallDatabase
         $maintenance = DriverManager::getConnection($params + ($mysql ? ['charset' => 'utf8mb4'] : ['dbname' => 'postgres']));
 
         try {
+            if (!$mysql) {
+                // PDO PostgreSQL reports connection failures, including a missing database,
+                // as 08006. Check the catalog before attempting to create anything.
+                try {
+                    $exists = $maintenance->fetchOne('SELECT 1 FROM pg_catalog.pg_database WHERE datname = ?', [$config['name']]) !== false;
+                } catch (DriverException) {
+                    throw $targetFailure;
+                }
+                if ($exists) {
+                    return;
+                }
+            }
+
             $name = $maintenance->quoteSingleIdentifier($config['name']);
             $sql = 'CREATE DATABASE ' . $name;
             if ($mysql) {
@@ -64,9 +100,11 @@ final class InstallDatabase
 
             try {
                 $maintenance->executeStatement($sql);
-            } catch (DriverException) {
-                // The target connection checks access even when the database already exists
-                // or the installer account lacks permission to create it.
+            } catch (DriverException $failure) {
+                // Another installer can create the database before our CREATE runs.
+                if ($mysql ? $failure->getCode() !== 1007 : $failure->getSQLState() !== '42P04') {
+                    throw $failure;
+                }
             }
         } finally {
             $maintenance->close();

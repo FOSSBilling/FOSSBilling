@@ -10,33 +10,40 @@ declare(strict_types=1);
  */
 
 use Doctrine\DBAL\DriverManager;
-use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Security\SqliteSessionHandler;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Process\Process;
 
-test('SQLite serializes access to a database session without opening a transaction', function (): void {
+beforeEach(function (): void {
+    $this->directory = sys_get_temp_dir() . '/fb-session-' . bin2hex(random_bytes(6));
+});
+
+afterEach(function (): void {
+    (new Filesystem())->remove($this->directory);
+});
+
+test('SQLite session access allows business transactions on the same connection', function (): void {
     $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
     $connection->executeStatement('CREATE TABLE sessions (sess_id TEXT PRIMARY KEY, sess_data BLOB, sess_lifetime INTEGER, sess_time INTEGER)');
     $pdo = $connection->getNativeConnection();
-    $handler = new SqliteSessionHandler($connection, $pdo, ['ttl' => 60]);
+    $handler = new SqliteSessionHandler($pdo, ['ttl' => 60], $this->directory);
     $id = bin2hex(random_bytes(16));
-    $lock = 'session:' . substr(hash('sha256', $id), 0, 2);
+    $lock = $this->directory . '/' . hash('sha256', $id) . '.lock';
+    $filesystem = new Filesystem();
 
     $handler->open('', 'test');
 
     try {
         expect($handler->read($id))->toBe('')
             ->and($pdo->inTransaction())->toBeFalse()
-            ->and(NamedLock::acquire($connection, $lock, 0))->toBeFalse();
+            ->and($filesystem->exists($lock))->toBeTrue();
 
         $connection->transactional(fn () => $handler->write($id, 'test value'));
     } finally {
         $handler->close();
     }
 
-    expect(NamedLock::acquire($connection, $lock, 0))->toBeTrue();
-    NamedLock::release($connection, $lock);
+    expect($filesystem->exists($lock))->toBeFalse();
 
     $handler->open('', 'test');
 
@@ -47,15 +54,65 @@ test('SQLite serializes access to a database session without opening a transacti
     }
 });
 
-test('native session startup releases the rejected SQLite session lock', function (): void {
-    $directory = sys_get_temp_dir() . '/fb-session-' . bin2hex(random_bytes(6));
+test('SQLite serializes the same session while unrelated sessions can proceed', function (): void {
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($this->directory);
+    $database = $this->directory . '/sessions.sqlite';
+    $lockDirectory = $this->directory . '/locks';
+    $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => $database]);
+    $connection->executeStatement('CREATE TABLE sessions (sess_id TEXT PRIMARY KEY, sess_data BLOB, sess_lifetime INTEGER, sess_time INTEGER)');
+    $handler = new SqliteSessionHandler($connection->getNativeConnection(), ['ttl' => 60], $lockDirectory);
+    $firstId = 'held-session';
+    $secondId = 'held-session-443';
+    // These IDs used to collide when only the first byte of the hash was used.
+    expect(substr(hash('sha256', $secondId), 0, 2))->toBe(substr(hash('sha256', $firstId), 0, 2));
+    $handler->open('', 'test');
+    $handler->write($firstId, 'old value');
+    $handler->write($secondId, 'different session data');
+    $handler->close();
+
     $script = <<<'PHP'
         require $argv[1];
-        define('PATH_DATA', $argv[2]);
+        $handler = new FOSSBilling\Core\Security\SqliteSessionHandler(new PDO('sqlite:' . $argv[2]), ['ttl' => 60], $argv[3]);
+        $handler->open('', 'test');
+        echo "ready\n";
+        $data = $handler->read($argv[4]);
+        $handler->close();
+        echo $data;
+        PHP;
+    $command = [PHP_BINARY, '-r', $script, PATH_VENDOR . '/autoload.php', $database, $lockDirectory];
+    $sameSession = new Process([...$command, $firstId], timeout: 5);
+    $differentSession = new Process([...$command, $secondId], timeout: 5);
+
+    $handler->open('', 'test');
+
+    try {
+        expect($handler->read($firstId))->toBe('old value');
+        $sameSession->start();
+        $sameSession->waitUntil(fn (string $type, string $output): bool => $type === Process::OUT && str_contains($output, 'ready'));
+        $differentSession->mustRun();
+        expect($differentSession->getOutput())->toBe("ready\ndifferent session data")
+            ->and($sameSession->isRunning())->toBeTrue();
+        $handler->write($firstId, 'new value');
+        $handler->close();
+
+        $sameSession->wait();
+        expect($sameSession->isSuccessful())->toBeTrue()
+            ->and($sameSession->getOutput())->toBe("ready\nnew value");
+    } finally {
+        $sameSession->stop();
+        $handler->close();
+        $connection->close();
+    }
+});
+
+test('native session startup releases the rejected SQLite session lock', function (): void {
+    $script = <<<'PHP'
+        require $argv[1];
 
         $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $connection->executeStatement('CREATE TABLE sessions (sess_id TEXT PRIMARY KEY, sess_data BLOB, sess_lifetime INTEGER, sess_time INTEGER)');
-        $handler = new FOSSBilling\Core\Security\SqliteSessionHandler($connection, $connection->getNativeConnection(), ['ttl' => 60]);
+        $handler = new FOSSBilling\Core\Security\SqliteSessionHandler($connection->getNativeConnection(), ['ttl' => 60], $argv[2]);
         session_set_save_handler($handler, true);
 
         $expiredId = 'expired-session';
@@ -63,11 +120,8 @@ test('native session startup releases the rejected SQLite session lock', functio
         session_id($expiredId);
         session_start();
         $replacementId = session_id();
-        $lock = 'session:' . substr(hash('sha256', $expiredId), 0, 2);
-        $released = FOSSBilling\Core\Doctrine\NamedLock::acquire($connection, $lock, 0);
-        if ($released) {
-            FOSSBilling\Core\Doctrine\NamedLock::release($connection, $lock);
-        }
+        $lock = $argv[2] . '/' . hash('sha256', $expiredId) . '.lock';
+        $released = !(new Symfony\Component\Filesystem\Filesystem())->exists($lock);
         $_SESSION['sample'] = 2;
         session_write_close();
 
@@ -76,13 +130,9 @@ test('native session startup releases the rejected SQLite session lock', functio
         PHP;
     $process = new Process([
         PHP_BINARY, '-d', 'session.use_cookies=0', '-d', 'session.use_strict_mode=1', '-d', 'session.serialize_handler=php',
-        '-r', $script, PATH_VENDOR . '/autoload.php', $directory,
+        '-r', $script, PATH_VENDOR . '/autoload.php', $this->directory,
     ]);
 
-    try {
-        $process->mustRun();
-        expect(json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR))->toBe([true, true, 'sample|i:2;']);
-    } finally {
-        (new Filesystem())->remove($directory);
-    }
+    $process->mustRun();
+    expect(json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR))->toBe([true, true, 'sample|i:2;']);
 });

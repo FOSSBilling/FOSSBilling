@@ -8,6 +8,7 @@ use Box\Mod\Client\ServiceBalance;
 use Box\Mod\Staff\Entity\Admin;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\ConnectionException;
 use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Schema\Index;
@@ -107,6 +108,46 @@ test('the installer prepares, seeds and reconnects to the target database', func
     }
 });
 
+if (getenv('UPGRADE_TEST_DRIVER') === 'pdo_pgsql') {
+    test('the PostgreSQL installer can use a target when its role cannot connect to the maintenance database', function (): void {
+        $config = $this->databaseConfig;
+        InstallDatabase::connect($config)->close();
+
+        $admin = $this->adminConnection;
+        $role = $config['name'] . '_installer';
+        $password = bin2hex(random_bytes(16));
+        $quotedRole = $admin->quoteSingleIdentifier($role);
+        $quotedPassword = $admin->getDatabasePlatform()->quoteStringLiteral($password);
+        $admin->executeStatement('CREATE ROLE ' . $quotedRole . ' LOGIN PASSWORD ' . $quotedPassword);
+        $hadMaintenanceAccess = false;
+
+        try {
+            $hadMaintenanceAccess = (bool) $admin->fetchOne("SELECT has_database_privilege(?, 'postgres', 'CONNECT')", [$role]);
+            if ($hadMaintenanceAccess) {
+                $admin->executeStatement('REVOKE CONNECT ON DATABASE postgres FROM PUBLIC');
+            }
+
+            $restricted = array_replace($config, ['user' => $role, 'password' => $password]);
+            $maintenance = DriverManager::getConnection($restricted + ['dbname' => 'postgres']);
+            expect(fn () => $maintenance->fetchOne('SELECT 1'))->toThrow(ConnectionException::class);
+
+            $connection = InstallDatabase::connect($restricted);
+
+            try {
+                expect($connection->fetchOne('SELECT current_database()'))->toBe($config['name'])
+                    ->and($connection->fetchOne('SELECT current_user'))->toBe($role);
+            } finally {
+                $connection->close();
+            }
+        } finally {
+            if ($hadMaintenanceAccess) {
+                $admin->executeStatement('GRANT CONNECT ON DATABASE postgres TO PUBLIC');
+            }
+            $admin->executeStatement('DROP ROLE ' . $quotedRole);
+        }
+    });
+}
+
 test('shared database listings preserve filters and response data', function (): void {
     $connection = $this->connection = InstallDatabase::connect($this->databaseConfig);
     $em = EntityManagerFactory::create($connection);
@@ -158,6 +199,33 @@ test('shared database listings preserve filters and response data', function ():
         ->and($orderPage['list'][0]['title'])->toBe('Main order')
         ->and($orderPage['list'][0])->not->toHaveKey('notes');
     expect($order->getPaginatedList(['hide_addons' => true], $em->find(Admin::class, 1))['list'][0]['notes'])->toBe('Staff only');
+
+    $connection->insert('client_order', ['id' => 3, 'title' => 'Another order']);
+    foreach ([
+        [2, 'region', 'eu-west'],
+        [2, 'region', 'eu-central'],
+        [2, 'plan', 'standard'],
+        [1, 'region', 'eu-south'],
+    ] as [$orderId, $name, $value]) {
+        $connection->insert('client_order_meta', ['client_order_id' => $orderId, 'name' => $name, 'value' => $value]);
+    }
+
+    $firstPage = $order->getPaginatedList(['per_page' => 2], null);
+    $secondPage = $order->getPaginatedList(['per_page' => 2, 'page' => 2], null);
+    expect($firstPage['total'])->toBe(3)
+        ->and(array_column($firstPage['list'], 'title'))->toBe(['Another order', 'Addon'])
+        ->and(array_column($secondPage['list'], 'title'))->toBe(['Main order']);
+
+    $matchingIds = $order->getPaginatedList(['ids' => [2, '1', 2]], null);
+    expect($matchingIds['total'])->toBe(2)
+        ->and(array_column($matchingIds['list'], 'title'))->toBe(['Addon', 'Main order']);
+
+    $matchingRegion = $order->getPaginatedList(['meta' => ['region' => 'eu-']], null);
+    expect($matchingRegion['total'])->toBe(2)
+        ->and(array_column($matchingRegion['list'], 'title'))->toBe(['Addon', 'Main order']);
+    $matchingBoth = $order->getPaginatedList(['meta' => ['region' => 'eu-', 'plan' => 'stan']], null);
+    expect($matchingBoth['total'])->toBe(1)
+        ->and(array_column($matchingBoth['list'], 'title'))->toBe(['Addon']);
 });
 
 test('the authenticated HTTP API returns order counters and activity', function (): void {

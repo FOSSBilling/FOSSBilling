@@ -1737,8 +1737,8 @@ dataset('searchQueryData', fn (): array => [
     ],
     'ids' => [
         ['ids' => [1, 2, 3]],
-        'co.id IN (:ids)',
-        ['ids' => '1, 2, 3'],
+        'co.id IN (:order_id_0, :order_id_1, :order_id_2)',
+        ['order_id_0' => 1, 'order_id_1' => 2, 'order_id_2' => 3],
     ],
     'promo_id' => [
         ['promo_id' => 9],
@@ -1747,7 +1747,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'meta' => [
         ['meta' => ['param' => 'value']],
-        '(meta.name = :meta_name1 AND meta.value LIKE :meta_value1)',
+        'WHERE meta.client_order_id = co.id AND meta.name = :meta_name1 AND meta.value LIKE :meta_value1',
         [
             'meta_name1' => 'param',
             'meta_value1' => 'value%',

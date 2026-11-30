@@ -712,8 +712,7 @@ class Service implements InjectionAwareInterface
     {
         [$sql, $params] = $expiring ? $this->getSoonExpiringActiveOrdersQuery($data) : $this->getSearchQuery($data);
         $page = $this->di['pager']->getPaginatedResultSet($sql, $params, Options::fromArray($data));
-        $ids = $this->normalizeIds(array_column($page['list'], 'id'));
-        $page['list'] = $this->formatBatchForApi($this->orderRowsByIds($page['list'], $ids), $identity);
+        $page['list'] = $this->formatBatchForApi($page['list'], $identity);
 
         return $page;
     }
@@ -853,8 +852,7 @@ class Service implements InjectionAwareInterface
     public function getSearchQuery($data): array
     {
         $query = 'SELECT co.* from client_order co
-                LEFT JOIN client c ON c.id = co.client_id
-                LEFT JOIN client_order_meta meta ON meta.client_order_id = co.id';
+                LEFT JOIN client c ON c.id = co.client_id';
 
         $search = $data['search'] ?? false;
         $hide_addons = $data['hide_addons'] ?? null;
@@ -966,13 +964,21 @@ class Service implements InjectionAwareInterface
         }
 
         if ($ids) {
-            $where[] = 'co.id IN (:ids)';
-            $bindings['ids'] = implode(', ', $ids);
+            $placeholders = [];
+            foreach (array_values($ids) as $index => $orderId) {
+                $parameter = 'order_id_' . $index;
+                $placeholders[] = ':' . $parameter;
+                $bindings[$parameter] = $orderId;
+            }
+            $where[] = 'co.id IN (' . implode(', ', $placeholders) . ')';
         }
         if ($meta) {
             $i = 1;
             foreach ($meta as $k => $v) {
-                $where[] = "(meta.name = :meta_name$i AND meta.value LIKE :meta_value$i)";
+                $where[] = "EXISTS (
+                    SELECT 1 FROM client_order_meta meta
+                    WHERE meta.client_order_id = co.id AND meta.name = :meta_name$i AND meta.value LIKE :meta_value$i
+                )";
                 $bindings['meta_name' . $i] = $k;
                 $bindings['meta_value' . $i] = $v . '%';
                 ++$i;
