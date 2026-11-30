@@ -117,7 +117,7 @@ test('the installer prepares, seeds and reconnects to the target database', func
     }
 });
 
-if (getenv('UPGRADE_TEST_DRIVER') === 'pdo_pgsql') {
+if (getenv('UPGRADE_TEST_DRIVER') === 'pdo_pgsql' && getenv('UPGRADE_TEST_RESTRICTED_POSTGRES') === '1') {
     test('the PostgreSQL installer can use a target when its role cannot connect to the maintenance database', function (): void {
         $config = $this->databaseConfig;
         InstallDatabase::connect($config)->close();
@@ -128,13 +128,9 @@ if (getenv('UPGRADE_TEST_DRIVER') === 'pdo_pgsql') {
         $quotedRole = $admin->quoteSingleIdentifier($role);
         $quotedPassword = $admin->getDatabasePlatform()->quoteStringLiteral($password);
         $admin->executeStatement('CREATE ROLE ' . $quotedRole . ' LOGIN PASSWORD ' . $quotedPassword);
-        $hadMaintenanceAccess = false;
 
         try {
-            $hadMaintenanceAccess = (bool) $admin->fetchOne("SELECT has_database_privilege(?, 'postgres', 'CONNECT')", [$role]);
-            if ($hadMaintenanceAccess) {
-                $admin->executeStatement('REVOKE CONNECT ON DATABASE postgres FROM PUBLIC');
-            }
+            $admin->executeStatement('GRANT CONNECT ON DATABASE ' . $this->quotedDatabaseName . ' TO ' . $quotedRole);
 
             $restricted = array_replace($config, ['user' => $role, 'password' => $password]);
             $maintenance = DriverManager::getConnection($restricted + ['dbname' => 'postgres']);
@@ -149,9 +145,7 @@ if (getenv('UPGRADE_TEST_DRIVER') === 'pdo_pgsql') {
                 $connection->close();
             }
         } finally {
-            if ($hadMaintenanceAccess) {
-                $admin->executeStatement('GRANT CONNECT ON DATABASE postgres TO PUBLIC');
-            }
+            $admin->executeStatement('REVOKE CONNECT ON DATABASE ' . $this->quotedDatabaseName . ' FROM ' . $quotedRole);
             $admin->executeStatement('DROP ROLE ' . $quotedRole);
         }
     });
@@ -261,14 +255,13 @@ test('the authenticated HTTP API returns order counters, activity and the client
         'currency' => 'USD', 'api_token' => $clientToken,
     ]);
     $connection->insert('client', ['id' => 2, 'last_name' => 'Hopper']);
-    $dueOrder = [
-        'status' => 'active', 'period' => '1M', 'invoice_option' => 'issue-invoice',
-        'expires_at' => (new DateTimeImmutable('tomorrow noon'))->format('Y-m-d H:i:s'),
-    ];
+    $expiresAt = (new DateTimeImmutable('tomorrow noon'))->format('Y-m-d H:i:s');
     foreach ([[1, 1, true], [2, 1, false], [3, 2, true]] as [$id, $owner, $groupMaster]) {
         $connection->insert('client_order', [
             'id' => $id, 'client_id' => $owner, 'group_master' => $groupMaster,
-        ] + $dueOrder, ['group_master' => ParameterType::BOOLEAN]);
+            'status' => 'active', 'period' => '1M', 'invoice_option' => 'issue-invoice',
+            'expires_at' => $groupMaster ? $expiresAt : null,
+        ], ['group_master' => ParameterType::BOOLEAN]);
     }
     $connection->insert('activity_system', ['id' => 1, 'client_id' => 1, 'priority' => 6, 'message' => 'Portability activity']);
     $connection->insert('activity_system', ['id' => 2, 'client_id' => 2, 'priority' => 6, 'message' => 'Portability activity']);
@@ -312,9 +305,17 @@ test('the authenticated HTTP API returns order counters, activity and the client
         expect(array_column($activity['list'], 'client_name'))->toBe(['Ada Lovelace', 'Hopper'])
             ->and($activity['list'][0]['client']['name'])->toBe('Ada Lovelace');
 
-        $dashboard = $request('/api/client/index/get_dashboard', ['client', $clientToken]);
+        $clientAuth = ['client', $clientToken];
+        $dashboard = $request('/api/client/index/get_dashboard', $clientAuth);
         expect($dashboard['orders'])->toBe(['total' => 1, 'active' => 1, 'expiring' => 1])
             ->and(array_map(intval(...), array_column($dashboard['recent_orders'], 'id')))->toBe([1]);
+
+        $orders = $request('/api/client/order/get_list', $clientAuth);
+        $expiring = $request('/api/client/order/get_list', $clientAuth, ['expiring' => 1]);
+        expect(array_map(intval(...), array_column($orders['list'], 'id')))->toBe([2, 1])
+            ->and($orders['total'])->toBe(2)
+            ->and(array_map(intval(...), array_column($expiring['list'], 'id')))->toBe([1])
+            ->and($expiring['total'])->toBe(1);
     } finally {
         $server?->stop(0);
         $filesystem->remove($root);
@@ -337,7 +338,7 @@ test('support expiry and invoice due events preserve calendar arithmetic', funct
     $expired = $em->getRepository(SupportTicket::class)->findExpiredOnHold($now);
     expect(array_map(intval(...), array_column($expired, 'id')))->toBe([1]);
 
-    $today = new DateTimeImmutable('today');
+    $today = $now->setTime(0, 0);
     foreach ([1 => '-2 days', 2 => '+0 days', 3 => '+2 days'] as $id => $offset) {
         $connection->insert('invoice', [
             'id' => $id, 'status' => 'unpaid', 'issued' => true, 'due_at' => $today->modify($offset)->format('Y-m-d H:i:s'),
@@ -366,7 +367,7 @@ test('support expiry and invoice due events preserve calendar arithmetic', funct
     $di['mod_service'] = $di->protect(static fn () => $settings);
     $invoice = new Box\Mod\Invoice\Service();
     $invoice->setDi($di);
-    $invoice->doBatchInvokeDueEvent(['once_per_day' => false]);
+    $invoice->doBatchInvokeDueEvent(['once_per_day' => false], $now);
 
     expect($before)->toBe([3 => 2])->and($after)->toEqual([1 => 2, 2 => 0]);
 });

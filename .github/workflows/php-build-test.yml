@@ -171,12 +171,21 @@ jobs:
       - name: 'Install PHP Dependencies'
         run: composer install --no-interaction --prefer-dist --no-progress
 
+      - name: 'Restrict the Disposable PostgreSQL Maintenance Database'
+        if: matrix.driver == 'pdo_pgsql'
+        env:
+          DATABASE_CONTAINER: ${{ job.services.database.id }}
+        run: |
+          docker exec "$DATABASE_CONTAINER" psql --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 \
+            --command='REVOKE CONNECT ON DATABASE postgres FROM PUBLIC'
+
       - name: 'Run Database Portability Regression'
         env:
           APP_ENV: test
           UPGRADE_TEST_DRIVER: ${{ matrix.driver }}
           UPGRADE_TEST_PORT: ${{ job.services.database.ports[format('{0}', matrix.port)] }}
           UPGRADE_TEST_PASSWORD: portability-test
+          UPGRADE_TEST_RESTRICTED_POSTGRES: ${{ matrix.driver == 'pdo_pgsql' && '1' || '' }}
         run: php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/E2E/Database/PortableUpgradeTest.php --ci --fail-on-skipped
 
       - name: 'Configure Database Test Connection'

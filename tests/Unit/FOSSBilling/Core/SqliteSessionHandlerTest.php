@@ -9,7 +9,11 @@ declare(strict_types=1);
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
 
+use Box\Mod\System\Entity\Session;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Types\Types;
+use Doctrine\ORM\Tools\SchemaTool;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Security\SqliteSessionHandler;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Process\Process;
@@ -52,6 +56,43 @@ test('SQLite session access allows business transactions on the same connection'
     } finally {
         $handler->close();
     }
+});
+
+test('SQLite session writes preserve the fingerprint and creation time', function (): void {
+    $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $em = EntityManagerFactory::create($connection);
+    (new SchemaTool($em))->createSchema([$em->getClassMetadata(Session::class)]);
+    $handler = new SqliteSessionHandler($connection->getNativeConnection(), [
+        'db_table' => 'session',
+        'db_id_col' => 'id',
+        'db_data_col' => 'content',
+        'db_lifetime_col' => 'lifetime',
+        'db_time_col' => 'modified_at',
+        'ttl' => 60,
+    ], $this->directory);
+    $id = 'existing-session';
+    $created = 1_700_000_000;
+    $fingerprint = ['agent' => 'test'];
+    $connection->insert('session', [
+        'id' => $id, 'content' => 'old value', 'lifetime' => time() + 300,
+        'modified_at' => $created, 'created_at' => $created, 'fingerprint' => $fingerprint,
+    ], ['fingerprint' => Types::JSON]);
+
+    $handler->open('', 'test');
+
+    try {
+        expect($handler->read($id))->toBe('old value');
+        expect($handler->write($id, "new\0value"))->toBeTrue();
+    } finally {
+        $handler->close();
+    }
+
+    $row = $connection->fetchAssociative('SELECT content, created_at, fingerprint, modified_at, lifetime FROM session WHERE id = ?', [$id]);
+    expect($row['content'])->toBe("new\0value")
+        ->and($row['created_at'])->toBe($created)
+        ->and(json_decode($row['fingerprint'], true, flags: JSON_THROW_ON_ERROR))->toBe($fingerprint)
+        ->and($row['modified_at'])->toBeGreaterThan($created)
+        ->and($row['lifetime'] - $row['modified_at'])->toBe(60);
 });
 
 test('SQLite serializes the same session while unrelated sessions can proceed', function (): void {

@@ -6279,21 +6279,22 @@ class Service implements InjectionAwareInterface
         return $result;
     }
 
-    public function doBatchInvokeDueEvent(array $data): bool
+    public function doBatchInvokeDueEvent(array $data, ?\DateTimeImmutable $now = null): bool
     {
+        $now ??= new \DateTimeImmutable();
         $once_per_day = isset($data['once_per_day']) ? (bool) $data['once_per_day'] : true;
         $key = 'invoice_overdue_invoked';
 
         // Read the setting directly to avoid dispatching system module events.
         $ss = $this->di['mod_service']('System');
         $last_time = $ss->getParamValue($key);
-        if ($once_per_day && $last_time && (time() - strtotime((string) $last_time)) < 86400) {
+        if ($once_per_day && $last_time && ($now->getTimestamp() - strtotime((string) $last_time)) < 86400) {
             return false;
         }
 
-        $this->fireDueReminderEvents();
+        $this->fireDueReminderEvents($now);
 
-        $ss->setParamValue($key, date('Y-m-d H:i:s'));
+        $ss->setParamValue($key, $now->format('Y-m-d H:i:s'));
         $this->di['logger']->info('Executed action to invoke invoice due event');
 
         return true;
@@ -6301,7 +6302,7 @@ class Service implements InjectionAwareInterface
 
     protected function doBatchInvokePendingReminderEvents(): bool
     {
-        $this->fireDueReminderEvents();
+        $this->fireDueReminderEvents(new \DateTimeImmutable());
 
         return true;
     }
@@ -6316,14 +6317,13 @@ class Service implements InjectionAwareInterface
      * via reminded_at before actually sending anything, which is what keeps overlapping cron
      * runs and repeated dispatch of this same event from sending duplicate reminders.
      */
-    private function fireDueReminderEvents(): void
+    private function fireDueReminderEvents(\DateTimeImmutable $now): void
     {
         $ss = $this->di['mod_service']('System');
         $beforeDueReminderIntervals = $this->parseInvoiceReminderIntervals($ss->getParamValue('invoice_reminder_before_due_days', ''));
         $afterDueReminderIntervals = $this->parseInvoiceReminderIntervals($ss->getParamValue('invoice_reminder_after_due_days', '5'));
 
         $connection = $this->di['em']->getConnection();
-        $now = new \DateTimeImmutable();
         $tomorrowStart = $now->modify('today')->modify('+1 day')->format('Y-m-d H:i:s');
         $nowFormatted = $now->format('Y-m-d H:i:s');
 
