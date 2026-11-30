@@ -17,8 +17,6 @@ use FOSSBilling\Core\Update\Patcher;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 
-use function Tests\Helpers\withDbDriverConfig;
-
 function patcherWithoutJsonMigration(): Patcher
 {
     return new class extends Patcher {
@@ -1658,6 +1656,29 @@ function withMysqlDbDriver(Closure $callback): void
     withDbDriverConfig(['driver' => 'pdo_mysql', 'host' => '127.0.0.1', 'port' => 3306, 'name' => 'does_not_matter', 'user' => 'root', 'password' => ''], $callback);
 }
 
+function withDbDriverConfig(array $dbConfig, Closure $callback): void
+{
+    $filesystem = new Filesystem();
+    $original = $filesystem->readFile(PATH_CONFIG);
+    $config = FOSSBilling\Core\System\Config::getConfig();
+    $config['db'] = $dbConfig;
+    $filesystem->dumpFile(PATH_CONFIG, '<?php return ' . var_export($config, true) . ';');
+    clearstatcache(true, PATH_CONFIG);
+    if (function_exists('opcache_invalidate')) {
+        @opcache_invalidate(PATH_CONFIG, true);
+    }
+
+    try {
+        $callback();
+    } finally {
+        $filesystem->dumpFile(PATH_CONFIG, $original);
+        clearstatcache(true, PATH_CONFIG);
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate(PATH_CONFIG, true);
+        }
+    }
+}
+
 /**
  * A PDOStatement stub whose execute() always succeeds, for tests that don't care about the
  * theme-migration calls' specific SQL/params - only that they don't blow up an otherwise
@@ -1875,36 +1896,26 @@ test('migrateInvoiceImmutabilitySetting folds legacy toggles into the single set
     });
 });
 
-test('migrateInvoiceAutoIssueSetting carries the renamed toggle over', function (): void {
-    withNonMysqlDbDriver(function (): void {
-        $pdo = new PDO('sqlite::memory:');
-        $pdo->exec('CREATE TABLE setting (param TEXT PRIMARY KEY, value TEXT, public INTEGER, created_at TEXT, updated_at TEXT)');
-        $pdo->exec("INSERT INTO setting (param, value, public, created_at, updated_at) VALUES ('invoice_auto_approval', '0', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')");
+test('the invoice auto-issue setting migrates on the shared DBAL connection', function (): void {
+    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $connection->executeStatement('CREATE TABLE setting (param TEXT PRIMARY KEY, value TEXT, public BOOLEAN, created_at TEXT, updated_at TEXT)');
+    $connection->insert('setting', ['param' => 'invoice_auto_approval', 'value' => '0']);
 
-        $di = new Pimple\Container();
-        $di['pdo'] = $pdo;
-        $di['logger'] = new Tests\Helpers\TestLogger();
+    $patcher = new Patcher();
+    $patcher->setDi(new Pimple\Container(['em' => FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection)]));
+    $migrate = fn (): mixed => (new ReflectionMethod($patcher, 'migrateInvoiceAutoIssueSetting'))->invoke($patcher);
+    $settings = static fn (): array => $connection->fetchAllKeyValue('SELECT param, value FROM setting');
 
-        $patcher = new Patcher();
-        $patcher->setDi($di);
-        $migrate = fn (): mixed => (new ReflectionMethod($patcher, 'migrateInvoiceAutoIssueSetting'))->invoke($patcher);
+    $migrate();
+    expect($settings())->toBe(['invoice_auto_issue' => '0']);
 
-        // The value carries over and the legacy row is removed.
-        $migrate();
-        expect($pdo->query("SELECT value FROM setting WHERE param = 'invoice_auto_issue'")->fetchColumn())->toBe('0')
-            ->and((int) $pdo->query("SELECT COUNT(*) FROM setting WHERE param = 'invoice_auto_approval'")->fetchColumn())->toBe(0);
+    $migrate();
+    expect($settings())->toBe(['invoice_auto_issue' => '0']);
 
-        // Idempotent: a second run keeps the migrated value.
-        $migrate();
-        expect($pdo->query("SELECT value FROM setting WHERE param = 'invoice_auto_issue'")->fetchColumn())->toBe('0');
-
-        // An already-migrated install is left alone.
-        $pdo->exec("UPDATE setting SET value = '1' WHERE param = 'invoice_auto_issue'");
-        $pdo->exec("INSERT INTO setting (param, value, public, created_at, updated_at) VALUES ('invoice_auto_approval', '0', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')");
-        $migrate();
-        expect($pdo->query("SELECT value FROM setting WHERE param = 'invoice_auto_issue'")->fetchColumn())->toBe('1')
-            ->and((int) $pdo->query("SELECT COUNT(*) FROM setting WHERE param = 'invoice_auto_approval'")->fetchColumn())->toBe(0);
-    });
+    $connection->update('setting', ['value' => null], ['param' => 'invoice_auto_issue']);
+    $connection->insert('setting', ['param' => 'invoice_auto_approval', 'value' => '1']);
+    $migrate();
+    expect($settings())->toBe(['invoice_auto_issue' => null]);
 });
 
 test('renameInvoiceApprovedColumn renames the flag while preserving values', function (): void {
@@ -2444,41 +2455,24 @@ test('applyCorePatches does resync an extension\'s table once it is marked insta
     });
 });
 
-/*
- * Regression test: scope discovery (installedExtensionModules()'s schema introspection and
- * query, plus metadata loading) has to fail inside the same try/catch as the sync call itself -
- * it can throw for the same reasons the sync can (an unreachable database above all), and this
- * method's whole contract is "errors are logged, not thrown". A connection that fails outright
- * (rather than one that's merely missing a table) reproduces exactly that: the failure happens
- * during installedExtensionModules()'s own tablesExist() call, before SchemaSynchronizer::
- * syncEntities() is ever reached.
- */
-test('applyCorePatches logs schema discovery failures and blocks the data migration when the database is unavailable', function (): void {
+test('a portable settings connection failure stops the upgrade without retrying over PDO', function (): void {
     withNonMysqlDbDriver(function (): void {
-        $brokenConnection = Doctrine\DBAL\DriverManager::getConnection([
+        $connection = Doctrine\DBAL\DriverManager::getConnection([
             'driver' => 'pdo_sqlite',
             'path' => '/definitely-not-a-real-directory-987654321/db.sqlite',
         ]);
-        $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($brokenConnection);
-
-        $pdo = mockPdoAllowingThemeMigrationCalls();
-        $pdo->shouldNotReceive('query');
-
+        $pdo = Mockery::mock(PDO::class);
+        $pdo->shouldNotReceive('prepare');
         $logger = new Tests\Helpers\TestLogger();
-        $di = new Pimple\Container();
-        $di['pdo'] = $pdo;
-        $di['em'] = $entityManager;
-        $di['crypt'] = new FOSSBilling\Core\Security\Crypt();
-        $di['logger'] = $logger;
-
         $patcher = new Patcher();
-        $patcher->setDi($di);
+        $patcher->setDi(new Pimple\Container([
+            'em' => FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection),
+            'pdo' => $pdo,
+            'logger' => $logger,
+        ]));
 
         expect(fn () => $patcher->applyCorePatches(force: true))->toThrow(Doctrine\DBAL\Exception\ConnectionException::class);
-
-        $errorCalls = array_values(array_filter($logger->calls, static fn (array $call): bool => $call['method'] === 'error'));
-        expect($errorCalls)->not->toBe([])
-            ->and($errorCalls[0]['params'][0])->toContain('Portable invoice migration failed');
+        expect(array_column($logger->calls, 'method'))->toContain('error');
     });
 });
 
@@ -4805,35 +4799,6 @@ test('patch 145 installs the durable gateway completion checkpoint once', functi
     (new FOSSBilling\Core\Update\Patch\Patch145())->apply($patcher);
 })->with([false, true]);
 
-test('core patches log and stop before additive sync when portable migration inspection cannot connect', function (): void {
-    withNonMysqlDbDriver(function (): void {
-        $brokenConnection = Doctrine\DBAL\DriverManager::getConnection([
-            'driver' => 'pdo_sqlite',
-            'path' => '/definitely-not-a-real-directory-987654321/db.sqlite',
-        ]);
-        $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($brokenConnection);
-
-        $pdo = mockPdoAllowingThemeMigrationCalls();
-        $pdo->shouldNotReceive('query');
-
-        $logger = new Tests\Helpers\TestLogger();
-        $di = new Pimple\Container();
-        $di['pdo'] = $pdo;
-        $di['em'] = $entityManager;
-        $di['crypt'] = new FOSSBilling\Core\Security\Crypt();
-        $di['logger'] = $logger;
-
-        $patcher = new Patcher();
-        $patcher->setDi($di);
-
-        expect(fn () => $patcher->applyCorePatches(force: true))->toThrow(Doctrine\DBAL\Exception\ConnectionException::class);
-
-        $errorCalls = array_values(array_filter($logger->calls, static fn (array $call): bool => $call['method'] === 'error'));
-        expect($errorCalls)->not->toBe([])
-            ->and($errorCalls[0]['params'][0])->toContain('Portable invoice migration failed');
-    });
-});
-
 test('a connection lost after schema sync cannot complete core patches', function (string $stage): void {
     withNonMysqlDbDriver(function () use ($stage): void {
         $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
@@ -4939,15 +4904,20 @@ test('a transient approval inspection failure stops additive sync and preserves 
         $proxy->shouldReceive('createSchemaManager')->andReturn($schema);
         $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($proxy);
         $patcher = patcherWithoutJsonMigration();
+        $logger = new Tests\Helpers\TestLogger();
         $patcher->setDi(new Pimple\Container([
             'em' => $em,
             'pdo' => $connection->getNativeConnection(),
-            'logger' => new Tests\Helpers\TestLogger(),
+            'logger' => $logger,
         ]));
 
         expect(fn () => $patcher->applyCorePatches(force: true))->toThrow(Doctrine\DBAL\Exception\ConnectionException::class, 'temporary inspection outage')
             ->and($realSchema->introspectTableByUnquotedName('invoice')->hasColumn('issued'))->toBeFalse()
             ->and((int) $connection->fetchOne('SELECT approved FROM invoice WHERE id = 1'))->toBe(1);
+        $errorCalls = array_values(array_filter($logger->calls, static fn (array $call): bool => $call['method'] === 'error'));
+        expect($errorCalls)->not->toBe([])
+            ->and($errorCalls[0]['params'][0])->toContain('Portable invoice migration failed');
+
         $patcher->applyCorePatches(force: true);
         expect($realSchema->introspectTableByUnquotedName('invoice')->hasColumn('approved'))->toBeFalse()
             ->and((int) $connection->fetchOne('SELECT issued FROM invoice WHERE id = 1'))->toBe(1)
