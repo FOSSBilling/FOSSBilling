@@ -38,7 +38,7 @@ test('toApiArray conditional fields remain intentional', function (): void {
             'hash' => ['if'],
         ],
         'modules/Support/Service.php' => [
-            'messages' => ['loop'],
+            'messages' => ['if', 'loop'],
             'ratings_on' => ['if'],
             'message_ratings' => ['if'],
             'rel' => ['if (with elseifs)'],
