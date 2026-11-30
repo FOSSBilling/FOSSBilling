@@ -2877,7 +2877,7 @@ test('invoice note settings seeding inserts missing rows without touching custom
         ->twice()
         ->andReturn($selectSeries, $selectNumber);
     $pdo->expects('prepare')
-        ->with('INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)')
+        ->with('INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)')
         ->once()
         ->andReturn($insert);
 
@@ -4343,15 +4343,21 @@ test('category priority heal is a no-op when the table is absent', function (): 
     });
 });
 
-test('category priority heal adds the column on a DBAL connection', function (): void {
+test('category priority heal adds the column on a DBAL connection', function (bool $explicitConnection): void {
     $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
     $connection->executeStatement('CREATE TABLE product_category (id INTEGER PRIMARY KEY, title TEXT)');
     expect($connection->createSchemaManager()->introspectTableByUnquotedName('product_category')->hasColumn('priority'))->toBeFalse();
 
-    (new Patcher())->ensureProductCategoryPriorityColumn($connection);
+    $patcher = new Patcher();
+    if ($explicitConnection) {
+        $patcher->ensureProductCategoryPriorityColumn($connection);
+    } else {
+        $patcher->setDi(new Pimple\Container(['em' => FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection)]));
+        $patcher->ensureProductCategoryPriorityColumn();
+    }
 
     expect($connection->createSchemaManager()->introspectTableByUnquotedName('product_category')->hasColumn('priority'))->toBeTrue();
-});
+})->with(['explicit connection' => true, 'shared connection' => false]);
 
 test('category priority heal patch adds the column and backfills NULLs', function (): void {
     withNonMysqlDbDriver(function (): void {

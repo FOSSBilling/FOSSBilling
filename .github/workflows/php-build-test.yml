@@ -114,3 +114,70 @@ jobs:
           | PHPStan | `${{ steps.phpstan.outcome }}` |
           | Pest | `${{ steps.pest.outcome }}` |
           EOF
+
+  database-portability:
+    name: 'Database Portability (${{ matrix.engine }})'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: MySQL
+            driver: pdo_mysql
+            image: mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
+            port: '3306'
+            health-command: mysqladmin ping -h 127.0.0.1 -uroot -pportability-test --silent
+          - engine: MariaDB
+            driver: pdo_mysql
+            image: mariadb:11.8@sha256:f16d7a344413e519dff518f27bdb221388f84b0d274c97c4fb5f2cb0dc1b34fa
+            port: '3306'
+            health-command: mariadb-admin ping -h 127.0.0.1 -uroot -pportability-test --silent
+          - engine: PostgreSQL
+            driver: pdo_pgsql
+            image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+            port: '5432'
+            health-command: pg_isready -h 127.0.0.1 -U postgres
+          - engine: SQLite
+            driver: pdo_sqlite
+            image: ''
+    services:
+      database:
+        image: ${{ matrix.image }}
+        ports:
+          - ${{ matrix.port || '3306' }}/tcp
+        env:
+          MYSQL_ROOT_PASSWORD: portability-test
+          MARIADB_ROOT_PASSWORD: portability-test
+          POSTGRES_PASSWORD: portability-test
+        options: >-
+          --health-cmd="${{ matrix.health-command }}"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - name: 'Checkout Repository'
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 'Set Up PHP'
+        uses: shivammathur/setup-php@2.40.0
+        with:
+          php-version: '8.3'
+          extensions: curl, dom, intl, mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite, xml, zip
+          tools: composer:v2
+
+      - name: 'Install PHP Dependencies'
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: 'Run Database Portability Regression'
+        env:
+          APP_ENV: test
+          UPGRADE_TEST_DRIVER: ${{ matrix.driver }}
+          UPGRADE_TEST_PORT: ${{ job.services.database.ports[format('{0}', matrix.port)] }}
+          UPGRADE_TEST_PASSWORD: portability-test
+        run: |
+          # shellcheck disable=SC2016
+          php -r '$config = require "./src/config-sample.php"; file_put_contents("./src/config.php", "<?php\nreturn " . var_export($config, true) . ";\n");'
+          php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/E2E/Database/PortableUpgradeTest.php --ci --fail-on-skipped
