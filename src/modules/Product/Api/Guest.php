@@ -41,6 +41,8 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
     {
         $data['products_only'] = true;
         $data['active_only'] = true;
+        $data['status'] = 'enabled';
+        $data['show_hidden'] = false;
         $service = $this->getService();
 
         return $service->getPairs($data);
@@ -95,6 +97,6 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
      */
     public function category_get_pairs($data)
     {
-        return $this->getService()->getProductCategoryPairs($data);
+        return $this->getService()->getEnabledVisibleProductCategoryPairs();
     }
 }

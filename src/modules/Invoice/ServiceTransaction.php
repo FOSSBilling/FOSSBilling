@@ -21,6 +21,7 @@ use Box\Mod\Invoice\Event\AfterAdminTransactionUpdateEvent;
 use Box\Mod\Invoice\Event\BeforeAdminTransactionCreateEvent;
 use Box\Mod\Invoice\Event\BeforeAdminTransactionUpdateEvent;
 use Box\Mod\Invoice\Repository\TransactionRepository;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
@@ -612,8 +613,8 @@ class ServiceTransaction implements InjectionAwareInterface
             'error' => $model->getError(),
             'error_code' => $model->getErrorCode(),
             'note' => $model->getNote(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
         if ($deep) {
             $result['ipn'] = $this->getIpnPayload($model);
@@ -655,8 +656,8 @@ class ServiceTransaction implements InjectionAwareInterface
             'error' => $transaction->getError(),
             'error_code' => $transaction->getErrorCode(),
             'note' => $transaction->getNote(),
-            'created_at' => $transaction->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $transaction->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($transaction->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($transaction->getUpdatedAt()),
         ];
     }
 

@@ -37,6 +37,7 @@ use Box\Mod\Support\Repository\SupportTicketMessageHistoryRepository;
 use Box\Mod\Support\Repository\SupportTicketMessageRepository;
 use Box\Mod\Support\Repository\SupportTicketNoteRepository;
 use Box\Mod\Support\Repository\SupportTicketRepository;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Doctrine\SqlExpr;
@@ -590,6 +591,8 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
      */
     private function ticketToApiArray(array $data, \Box\Mod\Staff\Entity\Admin|Client|null $identity = null): array
     {
+        $data = DateTimeFormat::formatFields($data, 'created_at', 'updated_at');
+
         if (!empty($data['access_hash'])) {
             $data['hash'] = $data['access_hash'];
         }
@@ -954,8 +957,8 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             'support_ticket_id' => $model->getSupportTicket()?->getId(),
             'admin_id' => $model->getAdminId(),
             'note' => $model->getNote(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
         $data['author'] = $this->noteGetAuthorDetails($model);
 

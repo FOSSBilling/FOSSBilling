@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 use Box\Mod\Product\Api\Guest;
 use Box\Mod\Product\Entity\Product;
+use Box\Mod\Product\Entity\ProductPayment;
 use Box\Mod\Product\Service;
 
 use function Tests\Helpers\container;
@@ -86,6 +87,19 @@ test('gets paginated product list', function (): void {
     expect($result)->toBeArray();
 });
 
+test('gets product pairs', function (): void {
+    $api = apiEndpoint(new Guest());
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('getPairs')
+        ->once()
+        ->with(['products_only' => true, 'active_only' => true, 'status' => 'enabled', 'show_hidden' => false])
+        ->andReturn([]);
+
+    $api->setService($serviceMock);
+    $result = $api->get_pairs([]);
+    expect($result)->toBeArray();
+});
+
 test('gets category list', function (): void {
     $api = apiEndpoint(new Guest());
     $serviceMock = Mockery::mock(Service::class);
@@ -102,9 +116,27 @@ test('gets category list', function (): void {
 test('gets category pairs', function (): void {
     $api = apiEndpoint(new Guest());
     $serviceMock = Mockery::mock(Service::class);
-    $serviceMock->shouldReceive('getProductCategoryPairs')->atLeast()->once()->andReturn([]);
+    $serviceMock->shouldReceive('getEnabledVisibleProductCategoryPairs')->atLeast()->once()->andReturn([]);
 
     $api->setService($serviceMock);
     $result = $api->category_get_pairs([]);
     expect($result)->toBeArray();
+});
+
+test('returns legacy timestamps from the guest product serializer', function (): void {
+    $product = new Product();
+    $product->setProductPayment(new ProductPayment());
+    $product->setCreatedAt(new DateTimeImmutable('2026-07-19T10:00:00+05:30'));
+    $product->setUpdatedAt(null);
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('findOneActiveById')->once()->with(1)->andReturn($product);
+
+    $api = apiEndpoint(new Guest());
+    $api->setService($service);
+
+    expect($api->get(['id' => 1]))->toMatchArray([
+        'created_at' => '2026-07-19 10:00:00',
+        'updated_at' => null,
+    ]);
 });

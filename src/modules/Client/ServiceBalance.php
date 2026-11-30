@@ -8,6 +8,7 @@ use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Client\Repository\ClientBalanceRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\SortOptions;
 
@@ -82,7 +83,7 @@ class ServiceBalance implements InjectionAwareInterface
             'description' => $model->getDescription(),
             'amount' => $model->getAmount(),
             'currency' => $client->getCurrency(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
         ];
     }
 
