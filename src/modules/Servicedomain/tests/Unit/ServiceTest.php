@@ -1006,7 +1006,9 @@ test('throws exception when checking transfer not allowed', function (): void {
     $tldModel->setAllowTransfer(false);
 
     expect(fn () => $service->canBeTransferred($tldModel, 'example'))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+        ->toThrow(function (FOSSBilling\Core\Exception\InformationException $e): void {
+            expect($e->getCode())->toBe(403);
+        });
 });
 
 test('throws registrar not found when checking transfer without registrar', function (): void {
@@ -1094,12 +1096,14 @@ test('throws exception when checking availability not allowed to register', func
     $model->setAllowRegister(false);
 
     expect(fn () => $service->isDomainAvailable($model, 'example'))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+        ->toThrow(function (FOSSBilling\Core\Exception\InformationException $e): void {
+            expect($e->getCode())->toBe(403);
+        });
 });
 
-test('syncs expiration date from the registrar', function (): void {
+test('serializes the registrar expiration in the legacy format', function (int|string $timestamp): void {
     $whois = new Registrar_Domain();
-    $whois->setExpirationTime((new DateTimeImmutable('2030-06-15 00:00:00', new DateTimeZone('UTC')))->getTimestamp());
+    $whois->setExpirationTime($timestamp);
 
     $adapter = Mockery::mock(Registrar_Adapter_Custom::class);
     $adapter->shouldReceive('getDomainDetails')
@@ -1118,8 +1122,16 @@ test('syncs expiration date from the registrar', function (): void {
 
     $service->syncExpirationDate($model);
 
-    expect($model->getExpiresAt()?->format('Y-m-d H:i:s'))->toBe('2030-06-15 00:00:00');
-});
+    expect($model->getExpiresAt()?->getTimestamp())->toBe((int) $timestamp)
+        ->and($service->toApiArray($model))->toMatchArray([
+            'registered_at' => null,
+            'expires_at' => '2030-06-15 00:00:00',
+            'synced_at' => null,
+        ]);
+})->with([
+    'Unix seconds' => [(new DateTimeImmutable('2030-06-15T00:00:00Z'))->getTimestamp()],
+    'numeric string from registrar' => [(string) (new DateTimeImmutable('2030-06-15T00:00:00Z'))->getTimestamp()],
+]);
 
 test('preserves the existing expiration date when the registrar has none', function (): void {
     $whois = new Registrar_Domain();

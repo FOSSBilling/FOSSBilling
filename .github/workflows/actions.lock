@@ -5,7 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/codeql.yml':
         - 'actions/checkout@v7.0.1'
-        - 'github/codeql-action@v4.39.3'
+        - 'github/codeql-action@v4.39.5'
     '.github/workflows/create-release.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
@@ -50,7 +50,7 @@ workflows:
     '.github/workflows/release-sentry.yml':
         - '1password/load-secrets-action@v5.0.1'
         - 'actions/checkout@v7.0.1'
-        - 'getsentry/action-release@v3.8.0'
+        - 'getsentry/action-release@v3.9.1'
     '.github/workflows/validate-manifests.yml':
         - 'actions/checkout@v7.0.1'
         - 'shivammathur/setup-php@2.40.0'
@@ -120,16 +120,16 @@ dependencies:
         commit: 'sha1-54042514f505b273907334ae2b9cdbb9a0213c1a'
         owner_id: 5429470
         repo_id: 919443384
-    'getsentry/action-release@v3.8.0':
-        ref: 'v3.8.0'
-        commit: 'sha1-d55c8c3b7375607e972b710f12926b676d89d7d2'
+    'getsentry/action-release@v3.9.1':
+        ref: 'v3.9.1'
+        commit: 'sha1-2e505a70ff06dac263413242aa3617fec90134e5'
         owner_id: 1396951
         repo_id: 273043452
         uses:
             - 'actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f'
-    'github/codeql-action@v4.39.3':
-        ref: 'v4.39.3'
-        commit: 'sha1-33d7b85da1a04171e211befe2c739303b9a4c066'
+    'github/codeql-action@v4.39.5':
+        ref: 'v4.39.5'
+        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
         owner_id: 9919
         repo_id: 259445878
     'shivammathur/setup-php@2.40.0':

@@ -41,6 +41,7 @@ use Box\Mod\Support\Event\AfterTicketOpenedEvent;
 use Box\Mod\Support\Event\AfterTicketRepliedEvent;
 use Box\Mod\Support\Event\TicketActorRole;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\I18n\I18n;
 use FOSSBilling\Core\Pagination\Options;
@@ -555,8 +556,8 @@ class Service implements InjectionAwareInterface
             'status' => $model->getStatus(),
             'signature' => $model->getSignature(),
             'timezone' => $model->getTimezone(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
 
         $data['groups'] = array_map(
@@ -1010,7 +1011,7 @@ class Service implements InjectionAwareInterface
         $result = [
             'id' => (int) $row['id'],
             'ip' => $row['ip'],
-            'created_at' => $row['created_at'],
+            'created_at' => DateTimeFormat::format($row['created_at']),
         ];
 
         if ($row['staff_id'] !== null) {
@@ -1029,7 +1030,7 @@ class Service implements InjectionAwareInterface
         $result = [
             'id' => $model->getId(),
             'ip' => $model->getIp(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
         ];
         $adminId = $model->getAdminId();
         if ($adminId !== null) {

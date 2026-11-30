@@ -29,6 +29,7 @@ use Box\Mod\Product\Repository\PromoRepository;
 use Box\Mod\Servicedomain\Entity\Tld;
 use Box\Mod\Staff\Entity\Admin;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\Period;
@@ -194,7 +195,7 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'priority' => $model->getPriority(),
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
             'addons' => $addons,
 
             'price_starting_from' => $starting_from,
@@ -208,8 +209,8 @@ class Service implements InjectionAwareInterface
 
             // Exposed publicly so the XML sitemap can render accurate <lastmod>
             // values without falling back to the current date.
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
 
         if ($isAdmin) {
@@ -244,6 +245,15 @@ class Service implements InjectionAwareInterface
         ];
 
         return array_intersect_key($config, array_flip($publicConfigKeys));
+    }
+
+    /**
+     * Serializes a product config for API output, encoding an empty config
+     * as a JSON object (`{}`) instead of an array (`[]`).
+     */
+    private function formatConfigForApi(array $config): array|object
+    {
+        return $config === [] ? (object) $config : $config;
     }
 
     private function getPublicPricing(array $pricing): array
@@ -661,6 +671,17 @@ class Service implements InjectionAwareInterface
         return $this->getProductCategoryRepository()->getPairs();
     }
 
+    /**
+     * Category pairs for the public catalog: only categories that contain at
+     * least one enabled, visible, non-addon product.
+     *
+     * @return array<int, string|null>
+     */
+    public function getEnabledVisibleProductCategoryPairs(): array
+    {
+        return $this->getProductCategoryRepository()->getEnabledVisiblePairs();
+    }
+
     public function updateCategory(ProductCategory $productCategory, $title = null, $description = null, $icon_url = null, $priority = null): bool
     {
         $this->validateIconUrl($icon_url);
@@ -787,8 +808,8 @@ class Service implements InjectionAwareInterface
             'description' => $model->getDescription(),
             'icon_url' => $model->getIconUrl(),
             'priority' => $model->getPriority(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'price_starting_from' => $min_price,
             'type' => $type,
             'products' => $products,
@@ -1308,12 +1329,12 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'plugin' => $model->getPlugin(),
             'allow_quantity_select' => $model->isAllowQuantitySelect(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'icon_url' => $model->getIconUrl(),
 
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
         ];
 
         if (!$isAdmin) {
@@ -2648,15 +2669,6 @@ class Service implements InjectionAwareInterface
             'plugin' => $product->getPlugin(),
             'type' => $product->getType(),
         ];
-    }
-
-    private function formatDateTimeValue(mixed $value): ?string
-    {
-        if ($value instanceof \DateTimeInterface) {
-            return $value->format('Y-m-d H:i:s');
-        }
-
-        return $value !== null ? (string) $value : null;
     }
 
     public function isPromoApplicableToProduct(Promo $promo, Product $product, ?array $config = null): bool

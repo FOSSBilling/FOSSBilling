@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Formbuilder;
 
 use Doctrine\DBAL\Connection;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 
 class Service implements InjectionAwareInterface
@@ -265,7 +266,7 @@ class Service implements InjectionAwareInterface
         }
         $result['fields'] = $this->getFormFields($result['id']);
 
-        return $result;
+        return DateTimeFormat::formatFields($result, 'created_at', 'updated_at');
     }
 
     public function getFormFields($formId)
@@ -281,6 +282,7 @@ class Service implements InjectionAwareInterface
         foreach ($fields as &$row) {
             $row['options'] = json_decode($row['options'] ?? 'null', true, 512, JSON_THROW_ON_ERROR) ?? [];
             $row['default_value'] = json_decode($row['default_value'] ?? 'null', true, 512, JSON_THROW_ON_ERROR);
+            $row = DateTimeFormat::formatFields($row, 'created_at', 'updated_at');
         }
 
         return $fields;
@@ -327,7 +329,7 @@ class Service implements InjectionAwareInterface
         $result['options'] = json_decode($result['options'] ?? 'null', true, 512, JSON_THROW_ON_ERROR) ?? [];
         $result['default_value'] = json_decode($result['default_value'] ?? 'null', true, 512, JSON_THROW_ON_ERROR);
 
-        return $result;
+        return DateTimeFormat::formatFields($result, 'created_at', 'updated_at');
     }
 
     public function removeForm($form_id): bool

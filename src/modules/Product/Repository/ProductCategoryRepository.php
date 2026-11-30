@@ -47,7 +47,45 @@ class ProductCategoryRepository extends EntityRepository
         return $pairs;
     }
 
+    /**
+     * Categories that contain at least one enabled, visible, non-addon product.
+     *
+     * @return array<int, string|null>
+     */
+    public function getEnabledVisiblePairs(): array
+    {
+        $rows = $this->createEnabledVisibleQueryBuilder()
+            ->select('c.id, c.title')
+            ->orderBy('c.priority', \SortDirection::Ascending)
+            ->addOrderBy('c.id', \SortDirection::Ascending)
+            ->getQuery()
+            ->getArrayResult();
+
+        $pairs = [];
+        foreach ($rows as $row) {
+            $pairs[(int) $row['id']] = $row['title'];
+        }
+
+        return $pairs;
+    }
+
     public function getEnabledVisibleSearchQueryBuilder(): QueryBuilder
+    {
+        $maximumPriority = $this->applyEnabledVisibleProductFilters(
+            $this->getEntityManager()->createQueryBuilder()
+                ->select('MAX(priorityProduct.priority)')
+                ->from(Product::class, 'priorityProduct'),
+            'priorityProduct',
+        );
+
+        return $this->createEnabledVisibleQueryBuilder()
+            ->addSelect(sprintf('(%s) AS HIDDEN maxPriority', $maximumPriority->getDQL()))
+            ->orderBy('c.priority', \SortDirection::Ascending)
+            ->addOrderBy('maxPriority', \SortDirection::Ascending)
+            ->addOrderBy('c.id', \SortDirection::Ascending);
+    }
+
+    private function createEnabledVisibleQueryBuilder(): QueryBuilder
     {
         // Arbitrary joins are treated as additional roots by Doctrine's paginator, which adds
         // their identifiers to the SELECT and breaks this aggregate under ONLY_FULL_GROUP_BY.
@@ -58,24 +96,13 @@ class ProductCategoryRepository extends EntityRepository
             'p',
         );
 
-        $maximumPriority = $this->applyEnabledVisibleProductFilters(
-            $this->getEntityManager()->createQueryBuilder()
-                ->select('MAX(priorityProduct.priority)')
-                ->from(Product::class, 'priorityProduct'),
-            'priorityProduct',
-        );
-
         $queryBuilder = $this->createQueryBuilder('c');
 
         return $queryBuilder
             ->andWhere($queryBuilder->expr()->exists($productFilter->getDQL()))
             ->setParameter('status', 'enabled')
             ->setParameter('hidden', false)
-            ->setParameter('isAddon', false)
-            ->addSelect(sprintf('(%s) AS HIDDEN maxPriority', $maximumPriority->getDQL()))
-            ->orderBy('c.priority', \SortDirection::Ascending)
-            ->addOrderBy('maxPriority', \SortDirection::Ascending)
-            ->addOrderBy('c.id', \SortDirection::Ascending);
+            ->setParameter('isAddon', false);
     }
 
     public function getAdminSearchQueryBuilder(array $data = []): QueryBuilder

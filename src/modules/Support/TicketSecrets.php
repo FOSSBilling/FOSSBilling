@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Support;
 
 use Doctrine\DBAL\Connection;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Utils\Normalizer;
 
@@ -164,13 +165,13 @@ final class TicketSecrets
                 'id' => (int) $row['id'],
                 'kind' => (string) $row['kind'],
                 'label' => (string) $row['label'],
-                'created_at' => (string) $row['created_at'],
+                'created_at' => DateTimeFormat::format((string) $row['created_at']),
             ], $secrets),
             'events' => array_map(static fn (array $row): array => [
                 'action' => (string) $row['action'],
                 'label' => (string) $row['secret_label'],
                 'staff_name' => $row['staff_name'] !== null ? (string) $row['staff_name'] : null,
-                'created_at' => (string) $row['created_at'],
+                'created_at' => DateTimeFormat::format((string) $row['created_at']),
             ], $events),
         ];
     }

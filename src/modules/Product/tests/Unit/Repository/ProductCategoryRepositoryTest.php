@@ -16,8 +16,9 @@ use Box\Mod\Product\Repository\ProductCategoryRepository;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMSetup;
+use Doctrine\ORM\Tools\SchemaTool;
 
-function productCategoryRepositoryCreateRepository(): ProductCategoryRepository
+function productCategoryRepositoryCreateEntityManager(): EntityManager
 {
     $config = ORMSetup::createAttributeMetadataConfig(
         paths: [dirname(__DIR__, 3) . '/Entity'],
@@ -27,7 +28,13 @@ function productCategoryRepositoryCreateRepository(): ProductCategoryRepository
     $config->setProxyNamespace('FOSSBillingTestProxies');
 
     $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $entityManager = new EntityManager($connection, $config);
+
+    return new EntityManager($connection, $config);
+}
+
+function productCategoryRepositoryCreateRepository(?EntityManager $entityManager = null): ProductCategoryRepository
+{
+    $entityManager ??= productCategoryRepositoryCreateEntityManager();
 
     return new ProductCategoryRepository($entityManager, $entityManager->getClassMetadata(ProductCategory::class));
 }
@@ -58,4 +65,33 @@ test('enabled visible category query avoids a joined product paginator root', fu
     expect($queryBuilder->getQuery()->getSQL())
         ->toBeString()
         ->not->toBeEmpty();
+});
+
+test('enabled visible category pairs exclude categories without a visible product', function (): void {
+    $entityManager = productCategoryRepositoryCreateEntityManager();
+    (new SchemaTool($entityManager))->createSchema([
+        $entityManager->getClassMetadata(ProductCategory::class),
+        $entityManager->getClassMetadata(Product::class),
+    ]);
+
+    $visible = (new ProductCategory())->setTitle('Visible')->setPriority(1);
+    $empty = (new ProductCategory())->setTitle('Empty')->setPriority(2);
+    $hiddenOnly = (new ProductCategory())->setTitle('Hidden only')->setPriority(3);
+    $disabledOnly = (new ProductCategory())->setTitle('Disabled only')->setPriority(4);
+    $addonOnly = (new ProductCategory())->setTitle('Addon only')->setPriority(5);
+
+    foreach ([$visible, $empty, $hiddenOnly, $disabledOnly, $addonOnly] as $category) {
+        $entityManager->persist($category);
+    }
+
+    $entityManager->persist((new Product())->setTitle('Shown')->setProductCategory($visible));
+    $entityManager->persist((new Product())->setTitle('Hidden')->setProductCategory($hiddenOnly)->setHidden(true));
+    $entityManager->persist((new Product())->setTitle('Disabled')->setProductCategory($disabledOnly)->setStatus('disabled'));
+    $entityManager->persist((new Product())->setTitle('Addon')->setProductCategory($addonOnly)->setIsAddon(true));
+    $entityManager->flush();
+
+    $visibleId = (int) $visible->getId();
+    $repository = productCategoryRepositoryCreateRepository($entityManager);
+    expect($repository->getEnabledVisiblePairs())->toBe([$visibleId => 'Visible']);
+    expect($repository->getPairs())->toHaveCount(5);
 });
