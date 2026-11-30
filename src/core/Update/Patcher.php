@@ -2212,13 +2212,7 @@ class Patcher implements InjectionAwareInterface
             return;
         }
 
-        try {
-            $connection->executeStatement($sql, $params);
-        } catch (\Doctrine\DBAL\Exception $e) {
-            $this->logUpdate('error', $e->getMessage());
-
-            throw $e;
-        }
+        $connection->executeStatement($sql, $params);
     }
 
     private function insertPrivateSetting(string $param, ?string $value, ?\Doctrine\DBAL\Connection $connection = null): void

@@ -2463,16 +2463,13 @@ test('a portable settings connection failure stops the upgrade without retrying 
         ]);
         $pdo = Mockery::mock(PDO::class);
         $pdo->shouldNotReceive('prepare');
-        $logger = new Tests\Helpers\TestLogger();
         $patcher = new Patcher();
         $patcher->setDi(new Pimple\Container([
             'em' => FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection),
             'pdo' => $pdo,
-            'logger' => $logger,
         ]));
 
         expect(fn () => $patcher->applyCorePatches(force: true))->toThrow(Doctrine\DBAL\Exception\ConnectionException::class);
-        expect(array_column($logger->calls, 'method'))->toContain('error');
     });
 });
 
