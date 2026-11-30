@@ -1385,7 +1385,7 @@ class Patcher implements InjectionAwareInterface
             if ($existing === false) {
                 $now = date('Y-m-d H:i:s');
                 $this->executeSql(
-                    'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
+                    'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)',
                     [
                         'param' => self::SCHEMA_METADATA_HASH_FAILED_PARAM,
                         'value' => $currentHash,
@@ -1429,7 +1429,7 @@ class Patcher implements InjectionAwareInterface
 
             $now = date('Y-m-d H:i:s');
             $this->executeSql(
-                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
+                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)',
                 [
                     'param' => $param,
                     'value' => $value,
@@ -1645,7 +1645,7 @@ class Patcher implements InjectionAwareInterface
             if ($edit !== false || $delete !== false) {
                 $now = date('Y-m-d H:i:s');
                 $this->executeSql(
-                    'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
+                    'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)',
                     [
                         'param' => 'invoice_immutability',
                         'value' => ($edit === '1' || $delete === '1') ? 'relaxed' : 'strict',
@@ -1681,7 +1681,7 @@ class Patcher implements InjectionAwareInterface
         if ($autoIssue === false) {
             $now = date('Y-m-d H:i:s');
             $this->executeSql(
-                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
+                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)',
                 [
                     'param' => 'invoice_auto_issue',
                     'value' => $autoApproval,
@@ -2265,7 +2265,7 @@ class Patcher implements InjectionAwareInterface
         if ($existing === false) {
             $now = date('Y-m-d H:i:s');
             $this->executeSql(
-                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
+                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)',
                 [
                     'param' => self::SCHEMA_METADATA_HASH_PARAM,
                     'value' => $hash,
@@ -2866,6 +2866,7 @@ class Patcher implements InjectionAwareInterface
             'invoice_gateway_charge_attempt' => [],
             'invoice_gateway_refund_attempt' => [],
             'invoice_item' => ['title', 'unit'],
+            'job_message' => [],
             'json_migration_record' => [],
             'json_quarantine' => [],
             'mod_massmailer' => ['from_email', 'from_name', 'subject', 'content'],

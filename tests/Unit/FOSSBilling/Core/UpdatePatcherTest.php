@@ -2877,7 +2877,7 @@ test('invoice note settings seeding inserts missing rows without touching custom
         ->twice()
         ->andReturn($selectSeries, $selectNumber);
     $pdo->expects('prepare')
-        ->with('INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)')
+        ->with('INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)')
         ->once()
         ->andReturn($insert);
 
