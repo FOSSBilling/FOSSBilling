@@ -291,7 +291,7 @@ class Service implements InjectionAwareInterface
         $sql = '
         SELECT status, COUNT(id) as counter
         FROM client_order
-        WHERE group_master = 1
+        WHERE group_master = TRUE
         GROUP BY status
         ';
 

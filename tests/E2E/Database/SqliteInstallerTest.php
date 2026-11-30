@@ -4,32 +4,19 @@ declare(strict_types=1);
 
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\HttpClient\HttpClient;
-use Symfony\Component\Process\Process;
 
 use function Tests\Helpers\copyDatabaseTestApp;
+use function Tests\Helpers\startDatabaseTestServer;
 
 test('the SQLite installer completes a real HTTP submission', function (): void {
     $root = sys_get_temp_dir() . '/fb-installer-test-' . bin2hex(random_bytes(6));
     $app = $root . '/src';
     $filesystem = new Filesystem();
-    $server = new Process([
-        PHP_BINARY, '-d', 'session.save_path=' . $app . '/data', '-d', 'sys_temp_dir=' . $root, '-S', '127.0.0.1:0', '-t', $app,
-    ], $app, ['APP_ENV' => 'test'], timeout: 20);
+    $server = null;
 
     try {
         copyDatabaseTestApp($root);
-
-        $port = null;
-        $server->start();
-        $ready = $server->waitUntil(static function (string $type, string $output) use (&$port): bool {
-            if (!preg_match('/127\.0\.0\.1:(\d+)\) started/', $output, $match)) {
-                return false;
-            }
-            $port = $match[1];
-
-            return true;
-        });
-        expect($ready)->toBeTrue($server->getErrorOutput());
+        [$server, $port] = startDatabaseTestServer($root);
 
         $databasePath = $app . '/data/database/billing.sqlite';
         $response = HttpClient::create()->request('POST', "http://127.0.0.1:$port/install/install.php?a=install", [
@@ -56,7 +43,7 @@ test('the SQLite installer completes a real HTTP submission', function (): void 
             ->and($state['status'])->toBe('complete')
             ->and($filesystem->exists($app . '/install/install.php'))->toBeFalse();
     } finally {
-        $server->stop(0);
+        $server?->stop(0);
         $filesystem->remove($root);
     }
 });

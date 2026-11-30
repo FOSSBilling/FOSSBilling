@@ -177,10 +177,18 @@ jobs:
           UPGRADE_TEST_DRIVER: ${{ matrix.driver }}
           UPGRADE_TEST_PORT: ${{ job.services.database.ports[format('{0}', matrix.port)] }}
           UPGRADE_TEST_PASSWORD: portability-test
+        run: php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/E2E/Database/PortableUpgradeTest.php --ci --fail-on-skipped
+
+      - name: 'Run Previous Release Upgrade Regression'
+        if: matrix.driver == 'pdo_mysql'
+        env:
+          UPGRADE_TEST_PORT: ${{ job.services.database.ports[format('{0}', matrix.port)] }}
+          UPGRADE_TEST_PASSWORD: portability-test
         run: |
           # shellcheck disable=SC2016
-          php -r '$config = require "./src/config-sample.php"; file_put_contents("./src/config.php", "<?php\nreturn " . var_export($config, true) . ";\n");'
-          php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/E2E/Database/PortableUpgradeTest.php --ci --fail-on-skipped
+          ATTACHMENT_TEST_MYSQL_PARAMS="$(php -r 'echo json_encode(["driver" => "pdo_mysql", "host" => "127.0.0.1", "port" => (int) getenv("UPGRADE_TEST_PORT"), "dbname" => "mysql", "user" => "root", "password" => getenv("UPGRADE_TEST_PASSWORD")], JSON_THROW_ON_ERROR);')"
+          export ATTACHMENT_TEST_MYSQL_PARAMS
+          php src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/Unit/FOSSBilling/Core/PreviousReleaseUpgradeTest.php --ci --fail-on-skipped
 
       - name: 'Run SQLite Installer Smoke Test'
         if: matrix.driver == 'pdo_sqlite'

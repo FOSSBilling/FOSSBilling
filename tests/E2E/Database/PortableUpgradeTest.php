@@ -22,9 +22,11 @@ use FOSSBilling\Core\Pagination\Service as Pager;
 use FOSSBilling\Core\Security\Crypt;
 use FOSSBilling\Core\Update\Patcher;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\Process\Process;
 
 use function Tests\Helpers\copyDatabaseTestApp;
+use function Tests\Helpers\startDatabaseTestServer;
 
 function seedPortableDatabase(Connection $connection, DateTimeImmutable $now): EntityManager
 {
@@ -156,6 +158,62 @@ test('shared database listings preserve filters and response data', function ():
         ->and($orderPage['list'][0]['title'])->toBe('Main order')
         ->and($orderPage['list'][0])->not->toHaveKey('notes');
     expect($order->getPaginatedList(['hide_addons' => true], $em->find(Admin::class, 1))['list'][0]['notes'])->toBe('Staff only');
+});
+
+test('the authenticated HTTP API returns order counters and activity', function (): void {
+    $connection = $this->connection = InstallDatabase::connect($this->databaseConfig);
+    $now = new DateTimeImmutable('2026-01-01 00:00:00');
+    seedPortableDatabase($connection, $now);
+    $apiToken = bin2hex(random_bytes(32));
+    InstallSeeder::seedAdmin($connection, 'Test admin', 'admin@example.test', 'unused-password', $apiToken, $now);
+    $connection->insert('client_order', ['id' => 1, 'status' => 'active', 'group_master' => true], ['group_master' => ParameterType::BOOLEAN]);
+    $connection->insert('client_order', ['id' => 2, 'status' => 'active', 'group_master' => false], ['group_master' => ParameterType::BOOLEAN]);
+    $connection->insert('client', ['id' => 1, 'first_name' => 'Ada', 'last_name' => 'Lovelace']);
+    $connection->insert('client', ['id' => 2, 'last_name' => 'Hopper']);
+    $connection->insert('activity_system', ['id' => 1, 'client_id' => 1, 'priority' => 6, 'message' => 'Portability activity']);
+    $connection->insert('activity_system', ['id' => 2, 'client_id' => 2, 'priority' => 6, 'message' => 'Portability activity']);
+
+    $filesystem = new Filesystem();
+    $root = sys_get_temp_dir() . '/fb-api-test-' . bin2hex(random_bytes(6));
+    $server = null;
+
+    try {
+        copyDatabaseTestApp($root);
+        [$server, $port] = startDatabaseTestServer($root);
+        $config = require $root . '/src/config-sample.php';
+        $config['db'] = $this->databaseConfig;
+        $config['url'] = "127.0.0.1:$port/";
+        $config['security']['force_https'] = false;
+        $filesystem->dumpFile($root . '/src/config.php', '<?php return ' . var_export($config, true) . ';');
+
+        $http = HttpClient::create([
+            'auth_basic' => ['admin', $apiToken],
+            'max_redirects' => 0,
+            'timeout' => 15,
+        ]);
+        $request = static function (string $route, array $query = []) use ($http, $port): array {
+            $response = $http->request('GET', "http://127.0.0.1:$port/index.php", [
+                'query' => ['_url' => $route] + $query,
+            ]);
+            $body = $response->getContent(false);
+            expect($response->getStatusCode())->toBe(200, $body);
+            $data = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+            expect($data['error'] ?? null)->toBeNull($body);
+
+            return $data['result'];
+        };
+
+        $counts = $request('/api/admin/order/get_statuses');
+        expect((int) $counts['total'])->toBe(1)->and((int) $counts['active'])->toBe(1);
+        $activity = $request('/api/admin/activity/log_get_list', [
+            'search' => 'Portability activity', 'sort' => 'id', 'direction' => 'asc',
+        ]);
+        expect(array_column($activity['list'], 'client_name'))->toBe(['Ada Lovelace', 'Hopper'])
+            ->and($activity['list'][0]['client']['name'])->toBe('Ada Lovelace');
+    } finally {
+        $server?->stop(0);
+        $filesystem->remove($root);
+    }
 });
 
 test('upgrades and drift repair preserve customized settings and priorities', function (): void {
