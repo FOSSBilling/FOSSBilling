@@ -355,6 +355,21 @@ class Service implements InjectionAwareInterface
         ];
     }
 
+    public function isWhmAccountCreation(Order $order): bool
+    {
+        $config = $order->getConfig() ?? [];
+        if (!empty($config['import'])) {
+            return false;
+        }
+
+        $model = $this->di['mod_service']('order')->getOrderService($order);
+        $server = $model instanceof ServiceHosting
+            ? $model->getServiceHostingServer()
+            : $this->getServiceHostingServerRepository()->find((int) ($config['server_id'] ?? 0));
+
+        return $server?->getManager() === 'Whm';
+    }
+
     /**
      * @throws BaseException
      *
