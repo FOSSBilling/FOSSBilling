@@ -324,6 +324,9 @@ class Service implements InjectionAwareInterface
             // prepareCartProductConfig() so the client-input filter can
             // neither strip it nor be bypassed with a forged value.
             $productFromListConfig[self::CART_FAMILY_KEY] = $familyToken;
+            if (!$isMainRow && $productFromList->isAddon()) {
+                $productFromListConfig['parent_id'] = $product->getId();
+            }
             // Staff price overrides apply to the main product row only;
             // bundled domains and addons stay on catalog pricing. Strip a
             // forged value from every row first: addon configs pass through
@@ -1294,10 +1297,11 @@ class Service implements InjectionAwareInterface
                 // Staff checkouts can leave orders pending setup.
                 $orderService = $this->di['mod_service']('Order');
                 $ids = [];
-                $inlineActivations = [];
+                $activations = [];
+                $hostingAddons = [];
                 foreach ($orders as $order) {
                     $ids[] = $order->getId();
-                    if (!$activate) {
+                    if (!$activate && !$order->isGroupAddon()) {
                         continue;
                     }
                     $product = $this->getProductService()->findProductById((int) $order->getProductId());
@@ -1313,14 +1317,41 @@ class Service implements InjectionAwareInterface
                         continue;
                     }
 
-                    if ($order->getServiceType() === ProductService::HOSTING && $orderService->queueHostingActivation($order)) {
-                        continue;
+                    if ($order->isGroupAddon()) {
+                        $parent = $orderService->getAddonParent($order);
+                        if (!$parent instanceof Order) {
+                            if ($activate) {
+                                $orderService->flagAddonForReview($order, 'Identify the parent order before activating this add-on.');
+                            }
+
+                            continue;
+                        }
+                        if ($orderService->supportsQueuedHostingActivation($parent)) {
+                            $parentId = $parent->getId();
+                            $hostingAddons[$parentId]['parent'] = $parent;
+                            $hostingAddons[$parentId]['orderIds'][] = (int) $order->getId();
+
+                            continue;
+                        }
                     }
 
-                    $inlineActivations[] = $order;
+                    if ($activate) {
+                        $activations[] = $order;
+                    }
                 }
 
                 // Finish writing jobs before any synchronous activation can call a provider.
+                foreach ($hostingAddons as $group) {
+                    $orderService->deferHostingAddons($group['parent'], $group['orderIds']);
+                }
+                $inlineActivations = [];
+                foreach ($activations as $order) {
+                    if ($order->getServiceType() === ProductService::HOSTING
+                        && $orderService->queueHostingActivation($order, $hostingAddons[$order->getId()]['orderIds'] ?? [])) {
+                        continue;
+                    }
+                    $inlineActivations[] = $order;
+                }
                 foreach ($inlineActivations as $order) {
                     try {
                         $orderService->activateOrder($order);

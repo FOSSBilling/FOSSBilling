@@ -2643,6 +2643,9 @@ test('activateOrder activates pending order', function (): void {
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldAllowMockingProtectedMethods();
+    $metadata = Mockery::mock(OrderMetaRepository::class);
+    $metadata->shouldReceive('getPairsForOrder')->with(1)->andReturn([]);
+    $serviceMock->shouldReceive('getOrderMetaRepository')->andReturn($metadata);
     $serviceMock->shouldReceive('createFromOrder')->atLeast()->once()->andReturn([]);
     $serviceMock->shouldReceive('activateOrderAddons')->atLeast()->once();
 
@@ -2744,19 +2747,17 @@ test('activateOrder force re-activates an already active order', function (): vo
 });
 
 test('activateOrderAddons activates addons', function (): void {
-    $order = createEntity(Order::class);
+    $parent = createEntity(Order::class, ['id' => 1, 'group_id' => 'group', 'group_master' => true]);
+    $addon = createEntity(Order::class, ['id' => 2, 'group_id' => 'group', 'status' => Order::STATUS_PENDING_SETUP]);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldAllowMockingProtectedMethods();
-    $serviceMock->shouldReceive('createFromOrder')->atLeast()->once()->andReturn([]);
-
-    $clientOrderModel = createEntity(Order::class);
-    $clientOrderModel->status = Order::STATUS_PENDING_SETUP;
-    $clientOrderModel->group_master = 1;
-
-    $serviceMock->shouldReceive('getOrderAddonsList')
-        ->atLeast()->once()
-        ->andReturn([$clientOrderModel]);
+    $serviceMock->shouldReceive('createFromOrder')->once()->with($addon)->andReturn([]);
+    $serviceMock->shouldReceive('getOrderAddonsList')->with($parent)->andReturn([$addon]);
+    $serviceMock->shouldReceive('getAddonParent')->with($addon)->andReturn($parent);
+    $metadata = Mockery::mock(OrderMetaRepository::class);
+    $metadata->shouldReceive('getPairsForOrder')->with(2)->andReturn([]);
+    $serviceMock->shouldReceive('getOrderMetaRepository')->andReturn($metadata);
 
     $eventDispatcher = new OrderServiceTestEventRecorder();
 
@@ -2765,7 +2766,7 @@ test('activateOrderAddons activates addons', function (): void {
 
     $serviceMock->setDi($di);
 
-    $result = $serviceMock->activateOrderAddons($clientOrderModel);
+    $result = $serviceMock->activateOrderAddons($parent);
 
     expect($result)->toBeTrue()
         ->and($eventDispatcher->events)->toHaveCount(2)

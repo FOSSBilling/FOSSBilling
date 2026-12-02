@@ -153,6 +153,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * Activate order depending on current status.
      *
      * @optional bool $force - Skip order status checking. Force activate even active order
+     * @optional bool $confirm_addon_activation - Staff verified that an uncertain add-on activation did not succeed
      *
      * @return bool
      */
@@ -163,6 +164,14 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $order = $this->_getOrder($data);
 
         return $this->getService()->activateOrder($order, $data);
+    }
+
+    /** Confirm that the provider already activated an add-on whose outcome was uncertain. */
+    public function confirm_addon_activation($data): bool
+    {
+        $this->checkPermissions('order', 'manage');
+
+        return $this->getService()->confirmAddonActivation($this->_getOrder($data));
     }
 
     /**

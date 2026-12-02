@@ -52,6 +52,57 @@ class InvoiceItemRepository extends EntityRepository
         return $this->findBy(['invoice' => $this->getEntityManager()->getReference(Invoice::class, $invoiceId)]);
     }
 
+    /**
+     * @param list<int> $orderIds
+     *
+     * @return list<int>
+     */
+    public function findQueuedPaidActivationOrderIds(array $orderIds): array
+    {
+        $ids = $this->getEntityManager()->getConnection()->fetchFirstColumn(
+            'SELECT DISTINCT ii.order_id FROM invoice_item ii JOIN invoice i ON i.id = ii.invoice_id
+             WHERE ii.order_id IN (:orderIds) AND ii.type = :type AND ii.task = :task
+               AND ii.status = :queued AND i.status = :paid',
+            [
+                'orderIds' => $orderIds,
+                'type' => InvoiceItem::TYPE_ORDER,
+                'task' => InvoiceItem::TASK_ACTIVATE,
+                'queued' => InvoiceItem::STATUS_QUEUED,
+                'paid' => Invoice::STATUS_PAID,
+            ],
+            ['orderIds' => \Doctrine\DBAL\ArrayParameterType::INTEGER],
+        );
+
+        return array_map(intval(...), $ids);
+    }
+
+    public function completePaidActivationItems(int $orderId): void
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $legacyReference = self::normalizedLegacyPaidOrderReference($connection, 'rel_id');
+        $reference = self::orderIdAsReference($connection, ':reference');
+        $connection->executeStatement(
+            "UPDATE invoice_item SET status = :executed, updated_at = :updated
+             WHERE type = :type AND task = :task
+               AND (order_id = :orderId OR (order_id IS NULL AND $legacyReference = $reference))
+               AND status IN (:payment, :setup, :queued, :failed)
+               AND invoice_id IN (SELECT id FROM invoice WHERE status = :paid)",
+            [
+                'executed' => InvoiceItem::STATUS_EXECUTED,
+                'updated' => date('Y-m-d H:i:s'),
+                'type' => InvoiceItem::TYPE_ORDER,
+                'task' => InvoiceItem::TASK_ACTIVATE,
+                'orderId' => $orderId,
+                'reference' => (string) $orderId,
+                'payment' => InvoiceItem::STATUS_PENDING_PAYMENT,
+                'setup' => InvoiceItem::STATUS_PENDING_SETUP,
+                'queued' => InvoiceItem::STATUS_QUEUED,
+                'failed' => InvoiceItem::STATUS_FAILED,
+                'paid' => Invoice::STATUS_PAID,
+            ],
+        );
+    }
+
     public function findPaidPendingRenewal(int $orderId): ?InvoiceItem
     {
         $connection = $this->getEntityManager()->getConnection();

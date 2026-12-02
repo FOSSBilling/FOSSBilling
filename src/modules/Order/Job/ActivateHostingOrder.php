@@ -10,7 +10,8 @@ namespace Box\Mod\Order\Job;
 
 final readonly class ActivateHostingOrder
 {
-    public function __construct(public int $orderId)
+    /** @param list<int> $addonOrderIds */
+    public function __construct(public int $orderId, public array $addonOrderIds = [])
     {
     }
 }

@@ -110,7 +110,7 @@ $di['job_handlers'] = [
         $di['mod_service']('Invoice', 'InvoiceItem')->activateQueuedHostingOrder($job);
     },
     ActivateHostingOrder::class => static function (ActivateHostingOrder $job) use ($di): void {
-        $di['mod_service']('Order')->activateQueuedHostingOrder($job->orderId);
+        $di['mod_service']('Order')->activateQueuedHostingOrder($job->orderId, $job->addonOrderIds);
     },
 ];
 $di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(

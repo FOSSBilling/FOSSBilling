@@ -42,8 +42,16 @@ class OrderMetaRepository extends EntityRepository
     public function getLifecycleCheckpointRows(int $orderId): array
     {
         $service = \Box\Mod\Order\Service::class;
-        $conditions = ['name IN (:cancel, :claim, :phase, :options)'];
-        $parameters = ['order_id' => $orderId, 'cancel' => $service::META_CANCEL_AT_PERIOD_END, 'claim' => $service::META_SCHEDULED_CANCEL_CLAIM, 'phase' => $service::META_SCHEDULED_CANCEL_PHASE, 'options' => $service::META_SCHEDULED_CANCEL_OPTIONS];
+        $conditions = ['name IN (:cancel, :claim, :phase, :options, :addon, :deferredAddons)'];
+        $parameters = [
+            'order_id' => $orderId,
+            'cancel' => $service::META_CANCEL_AT_PERIOD_END,
+            'claim' => $service::META_SCHEDULED_CANCEL_CLAIM,
+            'phase' => $service::META_SCHEDULED_CANCEL_PHASE,
+            'options' => $service::META_SCHEDULED_CANCEL_OPTIONS,
+            'addon' => $service::META_ADDON_ACTIVATION_PENDING,
+            'deferredAddons' => $service::META_DEFERRED_HOSTING_ADDONS,
+        ];
         foreach ([$service::META_PAID_RENEWAL_OUTCOME_PREFIX, $service::META_FREE_RENEWAL_CLAIM_PREFIX, $service::META_FREE_RENEWAL_RETRY_PREFIX] as $i => $prefix) {
             $conditions[] = 'SUBSTRING(name, 1, ' . strlen($prefix) . ') = :prefix' . $i;
             $parameters['prefix' . $i] = $prefix;
@@ -66,8 +74,13 @@ class OrderMetaRepository extends EntityRepository
     public function deleteEditableByOrderId(int $orderId): int
     {
         return $this->getEntityManager()->getConnection()->executeStatement(
-            'DELETE FROM client_order_meta WHERE client_order_id = :order_id AND (name IS NULL OR name <> :reserved)',
-            ['order_id' => $orderId, 'reserved' => \Box\Mod\Order\Service::META_DELETION_STATE],
+            'DELETE FROM client_order_meta WHERE client_order_id = :order_id AND (name IS NULL OR name NOT IN (:reserved, :addon, :deferredAddons))',
+            [
+                'order_id' => $orderId,
+                'reserved' => \Box\Mod\Order\Service::META_DELETION_STATE,
+                'addon' => \Box\Mod\Order\Service::META_ADDON_ACTIVATION_PENDING,
+                'deferredAddons' => \Box\Mod\Order\Service::META_DEFERRED_HOSTING_ADDONS,
+            ],
         );
     }
 
