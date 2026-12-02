@@ -11,12 +11,12 @@ use Box\Mod\Currency\Entity\Currency;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Box\Mod\Invoice\Entity\PayGateway;
+use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Job\ActivatePaidHostingOrder;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Servicehosting\Entity\ServiceHostingHp;
 use Box\Mod\Servicehosting\Entity\ServiceHostingServer;
-use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DriverException;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\SchemaInstaller;
@@ -32,6 +32,8 @@ use Symfony\Component\HttpFoundation\Session\Session as SymfonySession;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\Messenger\Exception\TransportException as MessengerTransportException;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+
+use function Tests\Helpers\fencedConnection;
 
 function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientInterface $http): Pimple\Container
 {
@@ -64,10 +66,47 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
     return $di;
 }
 
+function paidWhmStripeCallback(Pimple\Container $di, Invoice $invoice): array
+{
+    $secret = 'whsec_whm_test';
+    $gateway = $invoice->getGateway();
+    $gateway->setGateway('Stripe')->setTestMode(true)->setConfig([
+        'test_api_key' => 'sk_test_dummy',
+        'test_pub_key' => 'pk_test_dummy',
+        'test_webhook_secret' => $secret,
+    ]);
+    $di['em']->flush();
+    $body = json_encode([
+        'id' => 'evt_whm_test',
+        'object' => 'event',
+        'type' => 'payment_intent.succeeded',
+        'data' => ['object' => [
+            'id' => 'pi_whm_test',
+            'object' => 'payment_intent',
+            'status' => 'succeeded',
+            'amount' => 1000,
+            'currency' => 'usd',
+            'metadata' => ['invoice_id' => (string) $invoice->getId(), 'gateway_id' => (string) $gateway->getId()],
+        ]],
+    ], JSON_THROW_ON_ERROR);
+    $timestamp = time();
+
+    return [
+        'gateway_id' => $gateway->getId(),
+        'skip_validation' => true,
+        'http_raw_post_data' => $body,
+        'server' => [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $body, $secret),
+            'REQUEST_TIME_FLOAT' => (float) $timestamp,
+        ],
+    ];
+}
+
 beforeEach(function (): void {
     $this->database = (new Filesystem())->tempnam(sys_get_temp_dir(), 'fossbilling-whm-');
     $this->parameters = ['driver' => 'pdo_sqlite', 'path' => $this->database];
-    $this->connection = DriverManager::getConnection($this->parameters);
+    $this->connection = fencedConnection($this->parameters);
     $this->remoteAccount = null;
     $this->calls = [];
     $this->failure = null;
@@ -145,6 +184,50 @@ test('admin payment queues WHM activation atomically and ignores a duplicate pay
         ->and($this->calls)->toBe([]);
 })->with(['Custom', 'Stripe']);
 
+test('a replayed Stripe payment callback leaves one receipt and one WHM activation job', function (): void {
+    $callback = paidWhmStripeCallback($this->di, $this->invoice);
+    $transactions = $this->di['mod_service']('Invoice', 'Transaction');
+    $id = $transactions->createAndProcess($callback);
+    $transaction = $this->di['em']->find(Transaction::class, $id);
+    expect($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_COMPLETION_DONE)
+        ->and($this->invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($this->order->getStatus())->toBe(Order::STATUS_PENDING_SETUP)
+        ->and($this->calls)->toBe([]);
+
+    // Simulate a second HTTP delivery so the adapter sees the same PaymentIntent again.
+    ++$callback['server']['REQUEST_TIME_FLOAT'];
+    expect($transactions->createAndProcess($callback))->toBeInt()->not->toBe($id)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_receipt_key IS NOT NULL'))->toBe(1)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
+        ->and($this->calls)->toBe([]);
+
+    $queue = $this->di['job_queue'];
+    expect($queue->run(10, 60))->toBeTrue()
+        ->and($queue->run(10, 60))->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM client_order'))->toBe(Order::STATUS_ACTIVE)
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_EXECUTED)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0)
+        ->and(array_count_values($this->calls)['createacct'] ?? 0)->toBe(1);
+});
+
+test('an interrupted Stripe settlement rolls back the invoice, receipt and WHM job', function (): void {
+    $callback = paidWhmStripeCallback($this->di, $this->invoice);
+    $this->connection->executeStatement("CREATE TRIGGER reject_queue_handoff BEFORE UPDATE OF status ON invoice_item
+        WHEN NEW.status = 'queued' AND EXISTS (SELECT 1 FROM job_message WHERE queue_name = 'jobs')
+        AND EXISTS (SELECT 1 FROM client_balance WHERE gateway_receipt_key IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT, 'interrupted handoff'); END");
+
+    expect(fn () => $this->di['mod_service']('Invoice', 'Transaction')->createAndProcess($callback))
+        ->toThrow(DriverException::class, 'interrupted handoff');
+    expect($this->connection->fetchOne('SELECT status FROM invoice'))->toBe(Invoice::STATUS_UNPAID)
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_PENDING_PAYMENT)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(0)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0)
+        ->and($this->calls)->toBe([]);
+});
+
 test('an adapter without resumable account creation still activates inline', function (): void {
     $this->server->setManager('Custom');
     $this->di['em']->flush();
@@ -185,7 +268,7 @@ test('a fresh worker recovers a lost WHM response without creating the account a
         ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_QUEUED);
 
     $this->connection->close();
-    $this->connection = DriverManager::getConnection($this->parameters);
+    $this->connection = fencedConnection($this->parameters);
     $worker = paidWhmTestContainer($this->connection, $this->http);
     $worker['session'] = static function (): never {
         throw new LogicException('A provisioning worker must be able to run without a browser session.');

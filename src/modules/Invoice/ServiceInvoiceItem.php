@@ -157,7 +157,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         return $this->executeTaskLocked($item);
     }
 
-    /** Called while recording a new admin payment. The status and job share its transaction. */
+    /** The invoice item and job commit with the payment. */
     public function queuePaidHostingActivation(InvoiceItem $item): void
     {
         if ($item->getStatus() === InvoiceItem::STATUS_PENDING_SETUP) {
