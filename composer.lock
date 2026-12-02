@@ -243,16 +243,16 @@
         },
         {
             "name": "dicebear/styles",
-            "version": "v11.1.0",
+            "version": "v11.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/dicebear/styles.git",
-                "reference": "5e0ecf9b325c3bbfaae192451232aa491bdff454"
+                "reference": "a6038f12093516fceb975e099f26eccfedcbcbf7"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/dicebear/styles/zipball/5e0ecf9b325c3bbfaae192451232aa491bdff454",
-                "reference": "5e0ecf9b325c3bbfaae192451232aa491bdff454",
+                "url": "https://api.github.com/repos/dicebear/styles/zipball/a6038f12093516fceb975e099f26eccfedcbcbf7",
+                "reference": "a6038f12093516fceb975e099f26eccfedcbcbf7",
                 "shasum": ""
             },
             "type": "library",
@@ -260,10 +260,10 @@
             "description": "Official DiceBear avatar styles.",
             "support": {
                 "issues": "https://github.com/dicebear/styles/issues",
-                "source": "https://github.com/dicebear/styles/tree/v11.1.0"
+                "source": "https://github.com/dicebear/styles/tree/v11.2.0"
             },
-            "time": "2026-12-01T07:37:13+00:00",
-            "published-time": "2026-12-01T07:38:36+00:00"
+            "time": "2026-12-02T22:05:21+00:00",
+            "published-time": "2026-12-02T22:05:33+00:00"
         },
         {
             "name": "doctrine/collections",
