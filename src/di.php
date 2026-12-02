@@ -9,13 +9,12 @@ declare(strict_types=1);
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
 
-use Box\Mod\Invoice\Job\ActivatePaidHostingOrder;
-use Box\Mod\Order\Job\ActivateHostingOrder;
 use Doctrine\ORM\EntityManager;
 use FOSSBilling\Core\Cache\CacheFactory;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Http\RequestFactory;
+use FOSSBilling\Core\Jobs\JobHandlers;
 use FOSSBilling\Core\Jobs\JobQueue;
 use FOSSBilling\Core\Logging\Factory as LogFactory;
 use FOSSBilling\Core\Logging\Logger;
@@ -104,27 +103,15 @@ $di['crypt'] = function () use ($di) {
  */
 $di['em'] = (fn (): EntityManager => EntityManagerFactory::create());
 
-// Register one handler per message class. Resolve the queue against the current EntityManager.
-$di['job_handlers'] = [
-    ActivatePaidHostingOrder::class => static function (ActivatePaidHostingOrder $job) use ($di): void {
-        $di['mod_service']('Invoice', 'InvoiceItem')->activateQueuedHostingOrder($job);
-    },
-    ActivateHostingOrder::class => static function (ActivateHostingOrder $job) use ($di): void {
-        $di['mod_service']('Order')->activateQueuedHostingOrder($job->orderId, $job->addonOrderIds);
-    },
-];
+$di['job_handlers'] = $di->factory(static fn (Pimple\Container $container): array => JobHandlers::discover(
+    $container['mod_service']('extension')->getCoreAndActiveModules(),
+    $container['mod'],
+    $container['mod_service'],
+));
 $di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(
     $container['em'],
     $container['job_handlers'],
     (new Logger())->addWriter(new LogFactory())->withChannel('cron'),
-    failureHandlers: [
-        ActivatePaidHostingOrder::class => static function (ActivatePaidHostingOrder $job, int $attempts) use ($container): void {
-            $container['mod_service']('Invoice', 'InvoiceItem')->failQueuedHostingActivation($job, $attempts);
-        },
-        ActivateHostingOrder::class => static function (ActivateHostingOrder $job) use ($container): void {
-            $container['mod_service']('Order')->failQueuedHostingActivation($job->orderId);
-        },
-    ],
 ));
 
 /*
