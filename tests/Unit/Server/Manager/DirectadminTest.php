@@ -6,6 +6,8 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
+// cspell:words usertype
+
 function invokeDirectadminParseResponse(Server_Manager_Directadmin $manager, string $data): array
 {
     $reflection = new ReflectionClass($manager);
@@ -404,7 +406,7 @@ test('DirectAdmin brackets IPv6 literals in panel and API URLs', function (strin
         parse_str($options['body'], $fields);
         expect($fields['redirect-url'])->toBe('https://[2001:db8::10]:2222');
 
-        return new MockResponse('error=0&details=https%3A%2F%2Flogin.example.com');
+        return new MockResponse(http_build_query(['error' => '0', 'details' => 'https://login.example.com']));
     }), ['host' => $host, 'secure' => true]);
 
     expect($manager->getLoginUrl())->toBe('https://[2001:db8::10]:2222')
