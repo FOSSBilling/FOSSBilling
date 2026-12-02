@@ -334,11 +334,8 @@ class ServiceInvoiceItem implements InjectionAwareInterface
                 throw new \FOSSBilling\Core\Exception\InformationException('The queued hosting order no longer exists.');
             }
             $em->refresh($order);
-            $remaining = $job->parentOrderId !== null || $addons !== []
-                ? $this->di['mod_service']('Invoice')->getLineRemainingQuantities($invoice)
-                : [];
             if ($job->parentOrderId !== null) {
-                $this->activateQueuedAddonItem($item, $invoiceId, $order, $remaining[$item->getId()] ?? 0);
+                $this->activateQueuedAddonItem($item, $invoiceId, $order);
 
                 return;
             }
@@ -359,7 +356,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
                 $em->refresh($addonItem);
 
                 try {
-                    $this->activateQueuedAddonItem($addonItem, $invoiceId, $order, $remaining[$addonItem->getId()] ?? 0);
+                    $this->activateQueuedAddonItem($addonItem, $invoiceId, $order);
                 } catch (\Throwable $error) {
                     if (!$em->isOpen() || $em->getConnection()->getTransactionNestingLevel() > 0) {
                         throw $error;
@@ -373,18 +370,19 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         });
     }
 
-    private function activateQueuedAddonItem(InvoiceItem $item, int $invoiceId, Order $parent, int $remainingQuantity): void
+    private function activateQueuedAddonItem(InvoiceItem $item, int $invoiceId, Order $parent): void
     {
         if ($item->getStatus() !== InvoiceItem::STATUS_QUEUED || $item->getInvoice()?->getId() !== $invoiceId
             || $item->getTask() !== InvoiceItem::TASK_ACTIVATE || $item->getType() !== InvoiceItem::TYPE_ORDER) {
             return;
         }
-        // The caller holds the invoice's refund lock through the provider call.
+        // A listener on this connection can refund a line even while the worker holds the refund lock.
+        $canProvision = fn (): bool => $this->invoiceItemRepository->hasRemainingPaidActivationQuantity($invoiceId, (int) $item->getId());
         $status = InvoiceItem::STATUS_FAILED;
-        if ($remainingQuantity > 0) {
+        if ($canProvision()) {
             if (in_array($parent->getStatus(), [Order::STATUS_SUSPENDED, Order::STATUS_CANCELED], true)) {
                 $status = InvoiceItem::STATUS_PENDING_SETUP;
-            } elseif ($this->di['mod_service']('Order')->activateQueuedHostingAddon($parent, $this->getOrderId($item))) {
+            } elseif ($this->di['mod_service']('Order')->activateQueuedHostingAddon($parent, $this->getOrderId($item), canProvision: $canProvision)) {
                 $this->markAsExecuted($item);
 
                 return;

@@ -100,6 +100,25 @@ class InvoiceItemRepository extends EntityRepository
         return array_map(intval(...), $ids);
     }
 
+    public function hasRemainingPaidActivationQuantity(int $invoiceId, int $itemId): bool
+    {
+        return $this->getEntityManager()->getConnection()->fetchOne(
+            'SELECT 1 FROM invoice_item item JOIN invoice i ON i.id = item.invoice_id
+             WHERE i.id = :invoiceId AND i.status = :paid AND item.id = :itemId AND item.status = :queued
+               AND COALESCE(item.quantity, 1) > (
+                   SELECT COALESCE(SUM(credit.quantity), 0)
+                   FROM invoice note JOIN invoice_item credit ON credit.invoice_id = note.id
+                   WHERE note.credit_note_for_invoice_id = i.id AND credit.refunded_item_id = item.id
+               )',
+            [
+                'invoiceId' => $invoiceId,
+                'itemId' => $itemId,
+                'paid' => Invoice::STATUS_PAID,
+                'queued' => InvoiceItem::STATUS_QUEUED,
+            ],
+        ) !== false;
+    }
+
     public function completePaidActivationItems(int $orderId): void
     {
         $connection = $this->getEntityManager()->getConnection();

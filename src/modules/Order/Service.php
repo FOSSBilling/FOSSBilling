@@ -1545,7 +1545,7 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    public function activateQueuedHostingAddon(Order $parent, int $addonOrderId, bool $allowManualSetup = false): bool
+    public function activateQueuedHostingAddon(Order $parent, int $addonOrderId, bool $allowManualSetup = false, ?\Closure $canProvision = null): bool
     {
         if ($this->di['em']->getConnection()->isTransactionActive()) {
             throw new \LogicException('Add-on activation requires a committed order before provisioning.');
@@ -1555,7 +1555,7 @@ class Service implements InjectionAwareInterface
         }
         $this->assertOrderNotDeleting($parent);
 
-        return $this->withLifecycleLock($addonOrderId, function () use ($parent, $addonOrderId, $allowManualSetup): bool {
+        return $this->withLifecycleLock($addonOrderId, function () use ($parent, $addonOrderId, $allowManualSetup, $canProvision): bool {
             $addon = $this->getOrderRepository()->find($addonOrderId);
             if (!$addon instanceof Order) {
                 return false;
@@ -1590,12 +1590,12 @@ class Service implements InjectionAwareInterface
                 $this->startAddonActivationAttempt($addon);
             }
 
-            $this->activateOrderLocked($addon, [], []);
+            $activated = $this->activateOrderLocked($addon, [], [], $canProvision);
             if (!$resumable) {
                 $this->getOrderMetaRepository()->deleteByOrderIdAndName($addonOrderId, self::META_ADDON_ACTIVATION_PENDING);
             }
 
-            return true;
+            return $activated;
         });
     }
 
@@ -1725,7 +1725,7 @@ class Service implements InjectionAwareInterface
     }
 
     /** @param list<int>|null $queuedAddonOrderIds The add-ons owned by this job, or null for inline activation. */
-    private function activateOrderLocked(Order $order, $data, ?array $queuedAddonOrderIds = null): bool
+    private function activateOrderLocked(Order $order, $data, ?array $queuedAddonOrderIds = null, ?\Closure $canProvision = null): bool
     {
         $orderId = $this->orderId($order);
         $order = $this->getOrderRepository()->find($orderId);
@@ -1764,6 +1764,9 @@ class Service implements InjectionAwareInterface
         }
 
         $this->di['event_dispatcher']->dispatch(new BeforeAdminOrderActivateEvent($orderId));
+        if ($canProvision !== null && !$canProvision()) {
+            return false;
+        }
         $result = $this->createFromOrder($order, $queuedAddonOrderIds ?? []);
         $this->di['event_dispatcher']->dispatch(new AfterAdminOrderActivateEvent($orderId, is_array($result) ? $result : []));
 

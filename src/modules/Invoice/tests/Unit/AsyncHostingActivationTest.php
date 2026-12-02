@@ -311,14 +311,34 @@ test('a refunded queued activation makes no provider calls', function (): void {
         ->and($addon->getStatus())->toBe(Order::STATUS_PENDING_SETUP);
 });
 
-test('a line refund skips only the fully refunded add-on', function (): void {
+test('a line refund skips only the fully refunded add-on', function (?string $eventClass): void {
     [$refunded, $refundedItem] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);
     [$sibling, $siblingItem] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);
     $siblingItem->setQuantity(2);
     $this->di['em']->flush();
     $billing = $this->di['mod_service']('Invoice');
+    if ($eventClass !== null) {
+        // Simulate a database session that can take its own refund lock again.
+        $billing = Mockery::mock(Box\Mod\Invoice\Service::class)->makePartial();
+        $billing->setDi($this->di);
+        $billing->shouldReceive('withInvoiceRefundLock')->twice()->andReturnUsing(static fn (Invoice $invoice, callable $callback): mixed => $callback());
+        $resolveService = $this->di['mod_service'];
+        $this->di['mod_service'] = $this->di->protect(static fn (string $name, string $sub = '') => $name === 'Invoice' && $sub === '' ? $billing : $resolveService($name, $sub));
+    }
     $billing->markAsPaidByAdmin($this->invoice, $this->payment);
-    $billing->refundInvoice($this->invoice, items: [$refundedItem->getId() => 1, $siblingItem->getId() => 1], options: ['gateway_refund' => false]);
+    $refund = fn () => $billing->refundInvoice($this->invoice, items: [$refundedItem->getId() => 1, $siblingItem->getId() => 1], options: ['gateway_refund' => false]);
+    if ($eventClass === null) {
+        $refund();
+    } else {
+        $orderId = $eventClass === BeforeAdminOrderActivateEvent::class ? $refunded->getId() : $this->order->getId();
+        $events = new SymfonyEventDispatcher();
+        $events->addListener($eventClass, static function (BeforeAdminOrderActivateEvent|AfterAdminOrderActivateEvent $event) use ($orderId, $refund): void {
+            if ($event->orderId === $orderId) {
+                $refund();
+            }
+        });
+        $this->di['event_dispatcher'] = $events;
+    }
 
     expect($this->invoice->getStatus())->toBe(Invoice::STATUS_PAID)
         ->and($this->di['job_queue']->run(1, 60))->toBeTrue()
@@ -326,7 +346,11 @@ test('a line refund skips only the fully refunded add-on', function (): void {
         ->and($this->connection->fetchOne('SELECT service_id FROM client_order WHERE id = ?', [$refunded->getId()]))->toBeNull()
         ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$sibling->getId()]))->toBe(Order::STATUS_ACTIVE)
         ->and(array_count_values($this->calls)['createacct'])->toBe(1);
-});
+})->with([
+    'before the worker starts' => [null],
+    'after the parent activates' => [AfterAdminOrderActivateEvent::class],
+    'before the add-on provider call' => [BeforeAdminOrderActivateEvent::class],
+]);
 
 test('a separately billed add-on waits for its own payment and an active parent', function (): void {
     $em = $this->di['em'];
