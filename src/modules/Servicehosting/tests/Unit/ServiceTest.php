@@ -452,6 +452,23 @@ test('action suspend order without active service', function (): void {
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Order %d has no active service', $orderModel->id));
 });
 
+test('deleting an unfinished hosting order cannot delete an unverified remote account', function (): void {
+    $order = createEntity(Order::class, ['status' => Order::STATUS_FAILED_SETUP]);
+    $model = (new ServiceHosting())->setUsername('example')->setProvisioningStep('create');
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->andReturn($model);
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $di['em']->shouldReceive('remove')->once()->with($model);
+    $di['em']->shouldReceive('flush')->once();
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldNotReceive('_getAM');
+    $service->setDi($di);
+
+    expect(fn () => $service->action_delete($order))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'unfinished setup');
+    $service->action_delete($order, forceDelete: true);
+});
+
 test('action unsuspend', function (): void {
     $service = new Service();
     $orderModel = createEntity(Order::class);
