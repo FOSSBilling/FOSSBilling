@@ -179,6 +179,13 @@
                     </a>
                     {% endif %}
 
+                    {% if order.status == 'active' and order.meta.deferred_hosting_addons|default(false) %}
+                    <a class="btn btn-outline-primary"
+                        {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id}), modal: {type: 'confirm'}, reload: true}) }}>
+                        {{ 'Queue pending add-ons'|trans }}
+                    </a>
+                    {% endif %}
+
                     {% if order.status == 'active' or order.status == 'failed_renew' %}
                     {% set params = admin.extension_config_get({ 'ext': 'mod_order' }) %}
                     <a class="btn btn-primary"

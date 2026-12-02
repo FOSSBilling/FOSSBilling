@@ -13,6 +13,8 @@ namespace Box\Mod\Invoice\Repository;
 
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
+use Box\Mod\Invoice\ServiceInvoiceItem;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -76,23 +78,34 @@ class InvoiceItemRepository extends EntityRepository
      *
      * @return list<int>
      */
-    public function findQueuedPaidActivationOrderIds(array $orderIds): array
+    public function findQueuedActivationOrderIds(array $orderIds): array
     {
-        $ids = $this->getEntityManager()->getConnection()->fetchFirstColumn(
-            'SELECT DISTINCT ii.order_id FROM invoice_item ii JOIN invoice i ON i.id = ii.invoice_id
-             WHERE ii.order_id IN (:orderIds) AND ii.type = :type AND ii.task = :task
-               AND ii.status = :queued AND i.status = :paid',
+        $connection = $this->getEntityManager()->getConnection();
+        $legacy = self::normalizedLegacyOrderReference($connection, 'ii.rel_id');
+        // A queued invoice job owns the item even if a refund has since changed the invoice's status.
+        $rows = $connection->fetchAllAssociative(
+            "SELECT ii.order_id, ii.rel_id FROM invoice_item ii JOIN invoice i ON i.id = ii.invoice_id
+             WHERE ii.type = :type AND ii.task = :task AND ii.status = :queued
+               AND (ii.order_id IN (:orderIds) OR (ii.order_id IS NULL AND $legacy IN (:references)))",
             [
                 'orderIds' => $orderIds,
+                'references' => array_map(strval(...), $orderIds),
                 'type' => InvoiceItem::TYPE_ORDER,
                 'task' => InvoiceItem::TASK_ACTIVATE,
                 'queued' => InvoiceItem::STATUS_QUEUED,
-                'paid' => Invoice::STATUS_PAID,
             ],
-            ['orderIds' => \Doctrine\DBAL\ArrayParameterType::INTEGER],
+            ['orderIds' => ArrayParameterType::INTEGER, 'references' => ArrayParameterType::STRING],
         );
 
-        return array_map(intval(...), $ids);
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = $row['order_id'] !== null ? (int) $row['order_id'] : ServiceInvoiceItem::resolveOrderReference(InvoiceItem::TYPE_ORDER, null, $row['rel_id']);
+            if ($id !== null) {
+                $ids[$id] = $id;
+            }
+        }
+
+        return array_values($ids);
     }
 
     public function completePaidActivationItems(int $orderId): void

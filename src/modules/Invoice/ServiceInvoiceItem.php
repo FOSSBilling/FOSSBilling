@@ -333,8 +333,11 @@ class ServiceInvoiceItem implements InjectionAwareInterface
                 throw new \FOSSBilling\Core\Exception\InformationException('The queued hosting order no longer exists.');
             }
             $em->refresh($order);
+            $remaining = $job->parentOrderId !== null || $addons !== []
+                ? $this->di['mod_service']('Invoice')->getLineRemainingQuantities($invoice)
+                : [];
             if ($job->parentOrderId !== null) {
-                $this->activateQueuedAddonItem($item, $invoice, $order);
+                $this->activateQueuedAddonItem($item, $invoice, $order, $remaining[$item->getId()] ?? 0);
 
                 return;
             }
@@ -355,7 +358,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
                 $em->refresh($addonItem);
 
                 try {
-                    $this->activateQueuedAddonItem($addonItem, $invoice, $order);
+                    $this->activateQueuedAddonItem($addonItem, $invoice, $order, $remaining[$addonItem->getId()] ?? 0);
                 } catch (\Throwable $error) {
                     if (!$em->isOpen() || $em->getConnection()->getTransactionNestingLevel() > 0) {
                         throw $error;
@@ -369,7 +372,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         });
     }
 
-    private function activateQueuedAddonItem(InvoiceItem $item, Invoice $invoice, Order $parent): void
+    private function activateQueuedAddonItem(InvoiceItem $item, Invoice $invoice, Order $parent, int $remainingQuantity): void
     {
         if ($item->getStatus() !== InvoiceItem::STATUS_QUEUED || $item->getInvoice()?->getId() !== $invoice->getId()
             || $item->getTask() !== InvoiceItem::TASK_ACTIVATE || $item->getType() !== InvoiceItem::TYPE_ORDER) {
@@ -377,8 +380,8 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         }
         $em = $this->di['em'];
         $em->refresh($invoice);
-        if ($invoice->getStatus() === Invoice::STATUS_PAID) {
-            if ($parent->getStatus() === Order::STATUS_SUSPENDED) {
+        if ($invoice->getStatus() === Invoice::STATUS_PAID && $remainingQuantity > 0) {
+            if (in_array($parent->getStatus(), [Order::STATUS_SUSPENDED, Order::STATUS_CANCELED], true)) {
                 $item->setStatus(InvoiceItem::STATUS_PENDING_SETUP);
                 $em->flush();
 

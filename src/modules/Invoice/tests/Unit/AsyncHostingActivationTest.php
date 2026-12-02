@@ -185,6 +185,9 @@ beforeEach(function (): void {
                 throw new TransportException('WHM committed the account before the response was lost');
             }
         }
+        if ($action === 'removeacct') { // cspell:ignore removeacct
+            $this->remoteAccount = null;
+        }
 
         return new MockResponse(json_encode(match ($action) {
             'listaccts' => $this->remoteAccount === null
@@ -192,7 +195,7 @@ beforeEach(function (): void {
                 : ['metadata' => ['result' => 1], 'data' => ['acct' => [$this->remoteAccount]]],
             'listpkgs' => ['package' => [['name' => 'admin_basic']]],
             'createacct' => ['result' => [['status' => 1]]],
-            'suspendacct', 'unsuspendacct' => ['metadata' => ['result' => 1]], // cspell:ignore suspendacct unsuspendacct
+            'removeacct', 'suspendacct', 'unsuspendacct' => ['metadata' => ['result' => 1]], // cspell:ignore removeacct suspendacct unsuspendacct
             'accountsummary' => ['acct' => [$this->remoteAccount + ['suspended' => 0, 'ip' => '203.0.113.10']]],
             default => throw new LogicException('Unexpected WHM call: ' . $action),
         }, JSON_THROW_ON_ERROR));
@@ -306,6 +309,23 @@ test('a refunded queued activation makes no provider calls', function (): void {
         ->and($addon->getStatus())->toBe(Order::STATUS_PENDING_SETUP);
 });
 
+test('a line refund skips only the fully refunded add-on', function (): void {
+    [$refunded, $refundedItem] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);
+    [$sibling, $siblingItem] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);
+    $siblingItem->setQuantity(2);
+    $this->di['em']->flush();
+    $billing = $this->di['mod_service']('Invoice');
+    $billing->markAsPaidByAdmin($this->invoice, $this->payment);
+    $billing->refundInvoice($this->invoice, items: [$refundedItem->getId() => 1, $siblingItem->getId() => 1], options: ['gateway_refund' => false]);
+
+    expect($this->invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($this->di['job_queue']->run(1, 60))->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$refundedItem->getId()]))->toBe(InvoiceItem::STATUS_FAILED)
+        ->and($this->connection->fetchOne('SELECT service_id FROM client_order WHERE id = ?', [$refunded->getId()]))->toBeNull()
+        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$sibling->getId()]))->toBe(Order::STATUS_ACTIVE)
+        ->and(array_count_values($this->calls)['createacct'])->toBe(1);
+});
+
 test('a separately billed add-on waits for its own payment and an active parent', function (): void {
     $em = $this->di['em'];
     $addonInvoice = (new Invoice())->setClientId($this->invoice->getClientId())->setGateway($this->invoice->getGateway())
@@ -399,6 +419,11 @@ test('an uncertain add-on attempt requires staff review and leaves its parent ac
     $addon = $this->di['em']->find(Order::class, $addon->getId());
     $readAttempt = fn () => $orders->getOrderMetaRepository()->getPairsForOrder($addon->getId())['addon_activation_pending'];
     $firstAttempt = $readAttempt();
+    $parent = $this->di['em']->find(Order::class, $this->order->getId());
+    expect($orders->suspendFromOrder($parent))->toBeTrue();
+    expect(fn () => $orders->activateOrder($addon, ['addon_activation_attempt' => $firstAttempt]))->toThrow(InformationException::class, 'Activate the parent order');
+    expect($readAttempt())->toBe($firstAttempt)
+        ->and($orders->unsuspendFromOrder($parent))->toBeTrue();
     expect(fn () => $orders->activateOrder($addon, ['addon_activation_attempt' => $firstAttempt]))->toThrow(RuntimeException::class, 'Add-on provider response was lost');
     $retryAttempt = $readAttempt();
     expect($retryAttempt)->not->toBe($firstAttempt);
@@ -546,10 +571,19 @@ test('checkout retains a due add-on until its WHM parent activates', function (s
         }
         expect($orders->activateOrder($parentOrder))->toBeTrue()
             ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$addonOrderId]))->toBe(Order::STATUS_PENDING_SETUP)
-            ->and($orders->getOrderMetaRepository()->getPairsForOrder($parentOrderId))->not->toHaveKey('deferred_hosting_addons');
+            ->and($orders->getOrderMetaRepository()->getPairsForOrder($parentOrderId))->toHaveKey('deferred_hosting_addons');
     } elseif ($invoice instanceof Invoice) {
+        $items = $em->getRepository(InvoiceItem::class);
+        $unrelatedId = $addonOrderId + 100;
+        $parentItem = $items->findOneBy(['invoice' => $invoice, 'orderId' => $parentOrderId, 'task' => InvoiceItem::TASK_ACTIVATE]);
+        $parentItem->setRelId((string) $unrelatedId)->setOrderId($parentOrderId);
+        $addonItem = $items->findOneBy(['invoice' => $invoice, 'orderId' => $addonOrderId, 'task' => InvoiceItem::TASK_ACTIVATE]);
+        $addonItem->setRelId('000' . $addonOrderId)->setOrderId(null);
+        $em->flush();
         $payment = ['gateway_id' => $this->invoice->getGateway()->getId()] + $this->payment;
         expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($invoice, $payment))->toBeTrue();
+        expect($items->findQueuedActivationOrderIds([$addonOrderId, $parentOrderId, $unrelatedId]))
+            ->toContain($addonOrderId, $parentOrderId)->not->toContain($unrelatedId);
     }
     expect($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs']);
     expect($this->di['job_queue']->run(1, 60))->toBeTrue()
@@ -561,10 +595,10 @@ test('checkout retains a due add-on until its WHM parent activates', function (s
     'free with manual parent' => [ProductService::SETUP_MANUAL, 0, ProductService::SETUP_AFTER_PAYMENT],
     'legacy free checkout with manual parent' => [ProductService::SETUP_MANUAL, 0, ProductService::SETUP_AFTER_PAYMENT, true],
     'provision on order with unpaid basket and manual parent' => [ProductService::SETUP_MANUAL, 10, ProductService::SETUP_AFTER_ORDER],
-    'payment claims an already-due add-on' => [ProductService::SETUP_AFTER_PAYMENT, 10, ProductService::SETUP_AFTER_ORDER],
+    'payment claims an already-due add-on with a padded legacy reference' => [ProductService::SETUP_AFTER_PAYMENT, 10, ProductService::SETUP_AFTER_ORDER],
 ]);
 
-test('unfinished free checkout add-ons resume when the WHM parent is unsuspended', function (): void {
+test('unfinished free checkout add-ons resume when the WHM parent is restored', function (bool $cancel): void {
     $em = $this->di['em'];
     $client = $em->find(Client::class, $this->order->getClientId());
     $cart = whmCheckoutCart($em, $this->order, ProductService::SETUP_AFTER_PAYMENT, 0, ProductService::SETUP_AFTER_PAYMENT);
@@ -580,40 +614,55 @@ test('unfinished free checkout add-ons resume when the WHM parent is unsuspended
     $queue = $this->di['job_queue'];
     expect($queue->run(1, 60))->toBeFalse()
         ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$parentId]))->toBe(Order::STATUS_ACTIVE);
-    expect($orders->suspendFromOrder($em->find(Order::class, $parentId)))->toBeTrue();
+    $parent = $em->find(Order::class, $parentId);
+    expect($cancel ? $orders->cancelFromOrder($parent) : $orders->suspendFromOrder($parent))->toBeTrue();
     $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
 
     expect($queue->run(1, 60))->toBeTrue()
         ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$addonId]))->toBe(Order::STATUS_PENDING_SETUP)
         ->and($orders->getOrderMetaRepository()->getPairsForOrder($parentId))->toHaveKey('deferred_hosting_addons');
-    expect($orders->unsuspendFromOrder($em->find(Order::class, $parentId)))->toBeTrue()
+    $parent = $em->find(Order::class, $parentId);
+    expect($cancel ? $orders->uncancelFromOrder($parent) : $orders->unsuspendFromOrder($parent))->toBeTrue()
         ->and($queue->run(1, 60))->toBeTrue()
         ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$addonId]))->toBe(Order::STATUS_ACTIVE)
         ->and($orders->getOrderMetaRepository()->getPairsForOrder($parentId))->not->toHaveKey('deferred_hosting_addons')
-        ->and(array_count_values($this->calls)['createacct'])->toBe(1);
-});
+        ->and(array_count_values($this->calls)['createacct'])->toBe($cancel ? 2 : 1);
+})->with(['restore suspended parent' => [false], 'restore canceled parent' => [true]]);
 
-test('an exhausted checkout job preserves add-on work for manual parent recovery', function (): void {
+test('an exhausted checkout job preserves add-on work for manual parent recovery', function (bool $parentActivated): void {
     $em = $this->di['em'];
     $client = $em->find(Client::class, $this->order->getClientId());
     $cart = whmCheckoutCart($em, $this->order, ProductService::SETUP_AFTER_PAYMENT, 0, ProductService::SETUP_AFTER_PAYMENT);
     [, , [$parentId, $addonId]] = $this->di['mod_service']('Cart')->createOrdersFromCart($cart, $client);
     $queue = $this->di['job_queue'];
     $this->failure = 'offline';
+    if ($parentActivated) {
+        $events = new SymfonyEventDispatcher();
+        $events->addListener(AfterAdminOrderActivateEvent::class, static function (AfterAdminOrderActivateEvent $event) use ($parentId): void {
+            if ($event->orderId === $parentId) {
+                throw new RuntimeException('Worker stopped after WHM activation');
+            }
+        });
+        $this->di['event_dispatcher'] = $events;
+    }
     for ($attempt = 0; $attempt < 4; ++$attempt) {
+        if ($parentActivated && $attempt === 3) {
+            $this->failure = null;
+        }
         expect($queue->run(1, 60))->toBeFalse();
         $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00' WHERE queue_name = 'jobs'");
     }
 
     expect($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['failed'])
-        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$parentId]))->toBe(Order::STATUS_FAILED_SETUP);
+        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$parentId]))->toBe($parentActivated ? Order::STATUS_ACTIVE : Order::STATUS_FAILED_SETUP)
+        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$addonId]))->toBe(Order::STATUS_PENDING_SETUP);
     $this->failure = null;
     $orders = $this->di['mod_service']('Order');
     expect($orders->activateOrder($em->find(Order::class, $parentId)))->toBeTrue()
         ->and($queue->run(1, 60))->toBeTrue()
         ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$addonId]))->toBe(Order::STATUS_ACTIVE)
         ->and(array_count_values($this->calls)['createacct'])->toBe(1);
-});
+})->with(['provider never reached' => [false], 'last delivery stops after parent activation' => [true]]);
 
 test('staff create and activate queues WHM and its explicit add-ons without an invoice', function (): void {
     $em = $this->di['em'];
