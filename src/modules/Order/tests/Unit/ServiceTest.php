@@ -1693,7 +1693,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'title' => [
         ['title' => 'titleField'],
-        'co.title LIKE :title',
+        'LOWER(co.title) LIKE LOWER(:title)',
         ['title' => '%titleField%'],
     ],
     'period' => [
@@ -1703,7 +1703,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'hide_addons' => [
         ['hide_addons' => true],
-        'co.group_master = 1',
+        'co.group_master = TRUE',
         [],
     ],
     'created_at' => [
@@ -1728,17 +1728,13 @@ dataset('searchQueryData', fn (): array => [
     ],
     'search string' => [
         ['search' => 'John'],
-        '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR co.title LIKE :title)',
-        [
-            'first_name' => '%John%',
-            'last_name' => '%John%',
-            'title' => '%John%',
-        ],
+        '(LOWER(c.first_name) LIKE LOWER(:search) OR LOWER(c.last_name) LIKE LOWER(:search) OR LOWER(co.title) LIKE LOWER(:search))',
+        ['search' => '%John%'],
     ],
     'ids' => [
         ['ids' => [1, 2, 3]],
-        'co.id IN (:ids)',
-        ['ids' => '1, 2, 3'],
+        'co.id IN (:order_id_0, :order_id_1, :order_id_2)',
+        ['order_id_0' => 1, 'order_id_1' => 2, 'order_id_2' => 3],
     ],
     'promo_id' => [
         ['promo_id' => 9],
@@ -1747,7 +1743,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'meta' => [
         ['meta' => ['param' => 'value']],
-        '(meta.name = :meta_name1 AND meta.value LIKE :meta_value1)',
+        'WHERE meta.client_order_id = co.id AND meta.name = :meta_name1 AND meta.value LIKE :meta_value1',
         [
             'meta_name1' => 'param',
             'meta_value1' => 'value%',

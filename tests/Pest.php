@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
+use Symfony\Component\Filesystem\Filesystem;
 
 /*
 |--------------------------------------------------------------------------
@@ -48,9 +49,28 @@ if (!function_exists('__pluralTrans')) {
     }
 }
 
-// Load application bootstrap
-require_once __DIR__ . '/../src/load.php';
+// Give each Pest process its own config and runtime state.
 require_once __DIR__ . '/../src/vendor/autoload.php';
+$testFilesystem = new Filesystem();
+$testRuntime = sys_get_temp_dir() . '/fossbilling-test-' . bin2hex(random_bytes(8));
+$testFilesystem->mkdir($testRuntime, 0o700);
+// Forked workers inherit shutdown callbacks.
+$testProcessId = getmypid();
+register_shutdown_function(static function () use ($testFilesystem, $testRuntime, $testProcessId): void {
+    if (getmypid() === $testProcessId) {
+        $testFilesystem->remove($testRuntime);
+    }
+});
+define('PATH_TEST_RUNTIME', $testRuntime);
+
+$testConfigFile = __DIR__ . '/../src/config.php';
+if (!$testFilesystem->exists($testConfigFile)) {
+    $testConfigFile = __DIR__ . '/../src/config-sample.php';
+}
+$testConfig = require $testConfigFile;
+$testFilesystem->dumpFile($testRuntime . '/config.php', '<?php return ' . var_export($testConfig, true) . ';');
+
+require_once __DIR__ . '/../src/load.php';
 
 // Extensions vendor their own dependencies when an administrator activates
 // them, so a checkout has none until something asks. The suite exercises the

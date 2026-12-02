@@ -62,6 +62,7 @@ use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Logging\Logger;
+use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\SortOptions;
 use FOSSBilling\Core\Validation\NonNegativeIntegerValidator;
 use FOSSBilling\Core\Validation\PriceValidator;
@@ -290,7 +291,7 @@ class Service implements InjectionAwareInterface
         $sql = '
         SELECT status, COUNT(id) as counter
         FROM client_order
-        WHERE group_master = 1
+        WHERE group_master = TRUE
         GROUP BY status
         ';
 
@@ -707,6 +708,15 @@ class Service implements InjectionAwareInterface
         return $data;
     }
 
+    public function getPaginatedList(array $data, mixed $identity, bool $expiring = false): array
+    {
+        [$sql, $params] = $expiring ? $this->getSoonExpiringActiveOrdersQuery($data) : $this->getSearchQuery($data);
+        $page = $this->di['pager']->getPaginatedResultSet($sql, $params, Options::fromArray($data));
+        $page['list'] = $this->formatBatchForApi($page['list'], $identity);
+
+        return $page;
+    }
+
     /**
      * Get multiple orders in a batch for API response.
      *
@@ -724,11 +734,12 @@ class Service implements InjectionAwareInterface
 
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $orders = $this->di['em']->getConnection()->fetchAllAssociative("SELECT * FROM client_order WHERE id IN ($placeholders)", $ids);
-        if (empty($orders)) {
-            return [];
-        }
-        $orders = $this->orderRowsByIds($orders, $ids);
 
+        return $this->formatBatchForApi($this->orderRowsByIds($orders, $ids), $identity);
+    }
+
+    private function formatBatchForApi(array $orders, mixed $identity): array
+    {
         $orderIds = array_column($orders, 'id');
         $clientIds = $this->normalizeIds(array_column($orders, 'client_id'));
         $productIds = $this->normalizeIds(array_column($orders, 'product_id'));
@@ -789,6 +800,7 @@ class Service implements InjectionAwareInterface
                 'created_at',
                 'updated_at',
             );
+            unset($data['renewal_cutoff']);
             $data['config'] = json_decode($order['config'] ?? 'null', true, 512, JSON_THROW_ON_ERROR) ?? [];
             $data['total'] = $this->calculateTotal($order['price'], $order['quantity']);
             $data['title'] = $order['title'];
@@ -820,6 +832,22 @@ class Service implements InjectionAwareInterface
         return array_values(array_unique(array_map(intval(...), array_filter($ids, is_numeric(...)))));
     }
 
+    private static function normalizeSearchId(mixed $value): ?int
+    {
+        if (is_string($value)) {
+            $value = trim($value);
+            if (ctype_digit($value)) {
+                $value = ltrim($value, '0');
+            }
+        } elseif (!is_int($value)) {
+            return null;
+        }
+
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+        return $id === false ? null : $id;
+    }
+
     private function orderRowsByIds(array $rows, array $ids): array
     {
         $rowsById = [];
@@ -840,8 +868,7 @@ class Service implements InjectionAwareInterface
     public function getSearchQuery($data): array
     {
         $query = 'SELECT co.* from client_order co
-                LEFT JOIN client c ON c.id = co.client_id
-                LEFT JOIN client_order_meta meta ON meta.client_order_id = co.id';
+                LEFT JOIN client c ON c.id = co.client_id';
 
         $search = $data['search'] ?? false;
         $hide_addons = $data['hide_addons'] ?? null;
@@ -875,9 +902,14 @@ class Service implements InjectionAwareInterface
             $bindings['invoice_option'] = $invoice_option;
         }
 
-        if ($id) {
-            $where[] = 'co.id = :id';
-            $bindings['id'] = $id;
+        if ($id !== null && $id !== '') {
+            $orderId = self::normalizeSearchId($id);
+            if ($orderId === null) {
+                $where[] = '1 = 0';
+            } else {
+                $where[] = 'co.id = :id';
+                $bindings['id'] = $orderId;
+            }
         }
 
         if ($show_action_required) {
@@ -905,7 +937,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ($title) {
-            $where[] = 'co.title LIKE :title';
+            $where[] = 'LOWER(co.title) LIKE LOWER(:title)';
             $bindings['title'] = '%' . $title . '%';
         }
 
@@ -915,7 +947,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ($hide_addons) {
-            $where[] = 'co.group_master = 1';
+            $where[] = 'co.group_master = TRUE';
         }
 
         if ($created_at) {
@@ -939,27 +971,36 @@ class Service implements InjectionAwareInterface
             $bindings['date_to'] = date('Y-m-d H:i:s', strtotime((string) $date_to));
         }
 
-        // smartSearch
-        if ($search) {
-            if (is_numeric($search)) {
+        if ($search !== false && $search !== '') {
+            $searchId = self::normalizeSearchId($search);
+            if ($searchId !== null) {
                 $where[] = 'co.id = :search';
-                $bindings['search'] = $search;
+                $bindings['search'] = $searchId;
+            } elseif (is_string($search)) {
+                $where[] = '(LOWER(c.first_name) LIKE LOWER(:search) OR LOWER(c.last_name) LIKE LOWER(:search) OR LOWER(co.title) LIKE LOWER(:search))';
+                $bindings['search'] = "%$search%";
             } else {
-                $where[] = '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR co.title LIKE :title)';
-                $bindings['first_name'] = "%$search%";
-                $bindings['last_name'] = "%$search%";
-                $bindings['title'] = "%$search%";
+                $where[] = '1 = 0';
             }
         }
 
         if ($ids) {
-            $where[] = 'co.id IN (:ids)';
-            $bindings['ids'] = implode(', ', $ids);
+            $orderIds = array_values(array_unique(array_filter(array_map(self::normalizeSearchId(...), $ids))));
+            $placeholders = [];
+            foreach ($orderIds as $index => $orderId) {
+                $parameter = 'order_id_' . $index;
+                $placeholders[] = ':' . $parameter;
+                $bindings[$parameter] = $orderId;
+            }
+            $where[] = $placeholders === [] ? '1 = 0' : 'co.id IN (' . implode(', ', $placeholders) . ')';
         }
         if ($meta) {
             $i = 1;
             foreach ($meta as $k => $v) {
-                $where[] = "(meta.name = :meta_name$i AND meta.value LIKE :meta_value$i)";
+                $where[] = "EXISTS (
+                    SELECT 1 FROM client_order_meta meta
+                    WHERE meta.client_order_id = co.id AND meta.name = :meta_name$i AND meta.value LIKE :meta_value$i
+                )";
                 $bindings['meta_name' . $i] = $k;
                 $bindings['meta_value' . $i] = $v . '%';
                 ++$i;

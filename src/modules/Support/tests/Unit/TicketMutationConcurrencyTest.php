@@ -111,7 +111,7 @@ test('ticket deletion serializes concurrent note message and history writes', fu
         $db->beginTransaction();
         $db->executeStatement('UPDATE support_ticket SET status = status WHERE id = 1');
         $env = array_merge(getenv(), ['SUPPORT_MUTATION_DB' => json_encode($params, JSON_THROW_ON_ERROR), 'SUPPORT_MUTATION_ACTION' => $action]);
-        $process = proc_open([PHP_BINARY, PATH_TESTS . '/Support/SupportMutationWorker.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
+        $process = proc_open([PHP_BINARY, PATH_TESTS . '/Support/SupportMutationWorker.php', PATH_TEST_RUNTIME], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
         stream_set_timeout($pipes[1], 15);
         expect(trim((string) fgets($pipes[1])))->toBe('ready');
         fwrite($pipes[0], "go\n");
@@ -136,7 +136,7 @@ test('ticket deletion serializes concurrent note message and history writes', fu
         }
         $cleanup();
     }
-})->with(['sqlite', 'mysql', 'pgsql'])->with(['note', 'message', 'edit']);
+})->with(['sqlite', 'mysql', 'pgsql'])->with(['note', 'message', 'edit'])->group('database-concurrency');
 
 test('failed escalation actions retain their attempt marker and leave cron usable', function (string $driver, string $failure): void {
     [$db, $params, $service, $ticket, $message, $cleanup] = supportMutationDatabase($driver, [

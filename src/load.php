@@ -330,13 +330,16 @@ function preInit(): void
     define('PATH_MODS', Path::join(PATH_ROOT, 'modules'));
     define('PATH_EXTENSIONS', Path::join(PATH_ROOT, 'extensions'));
     define('PATH_LANGS', Path::join(PATH_ROOT, 'locale'));
+    $testRuntime = PHP_SAPI === 'cli' && getenv('APP_ENV') === 'test' && defined('PATH_TEST_RUNTIME')
+        ? PATH_TEST_RUNTIME
+        : null;
     $pathUploads = Path::join(PATH_ROOT, 'data', 'uploads');
     if (getenv('APP_ENV') === 'test') {
-        $pathUploads = Path::join(sys_get_temp_dir(), 'fossbilling_test_data', 'uploads');
+        $pathUploads = Path::join($testRuntime ?? Path::join(sys_get_temp_dir(), 'fossbilling_test_data'), 'uploads');
         (new Filesystem())->mkdir($pathUploads, 0o755);
     }
     define('PATH_UPLOADS', $pathUploads);
-    define('PATH_CONFIG', Path::join(PATH_ROOT, 'config.php'));
+    define('PATH_CONFIG', Path::join($testRuntime ?? PATH_ROOT, 'config.php'));
 
     // Load required FOSSBilling libraries.
     require Path::join(PATH_CORE, 'Http', 'ErrorPage.php');
@@ -398,10 +401,8 @@ function init(): void
     }
     $pathData = Path::normalize(Config::getProperty('path_data'));
     if (Environment::isTesting()) {
-        $pathData = Path::join(sys_get_temp_dir(), 'fossbilling_test_data');
-        @mkdir(Path::join($pathData, 'cache'), 0o755, true);
-        @mkdir(Path::join($pathData, 'log'), 0o755, true);
-        @mkdir($pathData, 0o755, true);
+        $pathData = Path::getDirectory(PATH_UPLOADS);
+        $filesystem->mkdir([Path::join($pathData, 'cache'), Path::join($pathData, 'log')], 0o755);
     }
     define('PATH_DATA', $pathData);
     define('PATH_CACHE', Path::join(PATH_DATA, 'cache'));
