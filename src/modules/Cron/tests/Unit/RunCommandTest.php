@@ -94,7 +94,7 @@ test('CLI cron runs both phases even if either leaves a failed database transact
         });
         $finalization = new Finalization();
         $di = new Container();
-        $di['job_handlers'] = [stdClass::class => static function (): void {}];
+        $di['job_handlers'] = [stdClass::class => ['handle' => static function (): void {}]];
         $di['mod_service'] = $di->protect(static fn (): Service => $cron);
         $di['update_finalization'] = $finalization;
         $command = new class($worker) extends Run {

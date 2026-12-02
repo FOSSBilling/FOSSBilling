@@ -46,14 +46,12 @@ final readonly class JobQueue
     private DoctrineTransport $transport;
 
     /**
-     * @param array<class-string, callable> $handlers
-     * @param array<class-string, callable> $failureHandlers run with the failure transport write in the same transaction
+     * @param array<class-string, array{handle: callable, onFailure?: callable}> $handlers
      */
     public function __construct(
         private EntityManagerInterface $entityManager,
         private array $handlers,
         private LoggerInterface $logger,
-        private array $failureHandlers = [],
     ) {
         $this->serializer = new JobSerializer();
         $this->transport = $this->createTransport(self::READY);
@@ -101,8 +99,9 @@ final readonly class JobQueue
                 $sendFailed->onMessageFailed($event);
                 $envelope = $event->getEnvelope();
                 $message = $envelope->getMessage();
-                if (isset($this->failureHandlers[$message::class])) {
-                    ($this->failureHandlers[$message::class])($message, RedeliveryStamp::getRetryCountFromEnvelope($envelope) + 1);
+                $onFailure = $this->handlers[$message::class]['onFailure'] ?? null;
+                if ($onFailure !== null) {
+                    $onFailure($message, RedeliveryStamp::getRetryCountFromEnvelope($envelope) + 1);
                     // Retire the original before the failure becomes visible to staff. Messenger's later reject is a no-op.
                     $this->transport->reject($envelope);
                 }
@@ -130,7 +129,7 @@ final readonly class JobQueue
             throw new UnrecoverableMessageHandlingException($message->reason);
         }
 
-        $handler = $this->handlers[$message::class] ?? throw new NoHandlerForMessageException(sprintf('No job handler is registered for %s.', $message::class));
+        $handler = $this->handlers[$message::class]['handle'] ?? throw new NoHandlerForMessageException(sprintf('No job handler is registered for %s.', $message::class));
         $handler($message);
         $this->assertWorkerState();
     }

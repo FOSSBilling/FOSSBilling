@@ -240,6 +240,11 @@ class Order implements TimestampInterface
         return (bool) $this->groupMaster;
     }
 
+    public function isGroupAddon(): bool
+    {
+        return !empty($this->groupId) && !$this->isGroupMaster();
+    }
+
     public function setGroupMaster(?bool $groupMaster): self
     {
         $this->groupMaster = $groupMaster;

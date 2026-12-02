@@ -68,13 +68,13 @@ class Run extends Command implements InjectionAwareInterface
 
     private function runBackgroundJobs(OutputInterface $output): bool
     {
-        if ($this->di['job_handlers'] === []) {
-            return true;
-        }
-
         $errorOutput = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
 
         try {
+            if ($this->di['job_handlers'] === []) {
+                return true;
+            }
+
             $process = $this->createWorkerProcess();
             // The worker may need the exclusive finalization lock to heal the schema.
             $exitCode = $this->di['update_finalization']->withoutRuntimeLock(fn (): int => $process->run(

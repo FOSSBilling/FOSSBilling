@@ -10,7 +10,12 @@ namespace Box\Mod\Invoice\Job;
 
 final readonly class ActivatePaidHostingOrder
 {
-    public function __construct(public int $invoiceItemId, public int $orderId)
-    {
+    /** @param list<int> $addonItemIds */
+    public function __construct(
+        public int $invoiceItemId,
+        public int $orderId,
+        public array $addonItemIds = [],
+        public ?int $parentOrderId = null,
+    ) {
     }
 }

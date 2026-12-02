@@ -11,13 +11,16 @@ declare(strict_types=1);
 
 use Box\Mod\Cron\Commands\RunJobs;
 use Box\Mod\Cron\Entity\JobMessage;
+use Box\Mod\Extension\Entity\Extension;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\ORM\Tools\SchemaTool;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\SchemaInstaller;
+use FOSSBilling\Core\Enums\ExtensionType;
 use FOSSBilling\Core\Jobs\JobQueue;
 use FOSSBilling\Core\Jobs\UnreadableJob;
+use FOSSBilling\Core\Module;
 use FOSSBilling\Core\Update\Finalization;
 use FOSSBilling\Core\Update\Patcher;
 use Pimple\Container;
@@ -58,9 +61,11 @@ beforeEach(function (): void {
     $di['pdo'] = $this->connection->getNativeConnection();
     $di['logger'] = new TestLogger();
     $di['job_handlers'] = [
-        RecordJobResult::class => function (RecordJobResult $message): void {
-            $this->connection->insert('job_probe', ['id' => $message->id]);
-        },
+        RecordJobResult::class => [
+            'handle' => function (RecordJobResult $message): void {
+                $this->connection->insert('job_probe', ['id' => $message->id]);
+            },
+        ],
     ];
     $finalization = Mockery::mock(Finalization::class);
     $finalization->shouldReceive('isRequired')->andReturn(false)->byDefault();
@@ -72,6 +77,36 @@ beforeEach(function (): void {
 afterEach(function (): void {
     $this->connection->close();
     (new Filesystem())->remove($this->databaseFile);
+});
+
+test('production discovery registers jobs only while the owning extension is active', function (): void {
+    $di = require PATH_ROOT . '/di.php';
+    $di['em'] = $this->entityManager;
+    $registeredHandlers = $this->di['job_handlers'];
+    $provider = Mockery::mock(stdClass::class);
+    $provider->shouldReceive('getJobHandlers')->once()->andReturn($registeredHandlers);
+    $module = Mockery::mock(Module::class);
+    $module->shouldReceive('hasService')->once()->with('Jobs')->andReturn(true);
+    $module->shouldReceive('getService')->once()->with('Jobs')->andReturn($provider);
+    $resolveModule = $di['mod'];
+    $di['mod'] = $di->protect(static fn (string $name): Module => $name === 'probe' ? $module : $resolveModule($name));
+
+    $extension = (new Extension())->setName('probe')->setType(ExtensionType::Module->value)->setStatus(Extension::STATUS_DEACTIVATED);
+    $this->entityManager->persist($extension);
+    $this->entityManager->flush();
+    expect(fn () => $di['job_queue']->enqueue(new RecordJobResult(1)))->toThrow(InvalidArgumentException::class);
+
+    $extension->setStatus(Extension::STATUS_INSTALLED);
+    $this->entityManager->flush();
+    $queue = $di['job_queue'];
+    $queue->enqueue(new RecordJobResult(1));
+    expect($queue->run(1, 60))->toBeTrue()
+        ->and((int) $this->connection->fetchOne('SELECT id FROM job_probe'))->toBe(1);
+
+    $extension = $this->entityManager->find(Extension::class, $extension->getId());
+    $extension->setStatus(Extension::STATUS_DEACTIVATED);
+    $this->entityManager->flush();
+    expect(fn () => $di['job_queue']->enqueue(new RecordJobResult(2)))->toThrow(InvalidArgumentException::class);
 });
 
 test('the mapped queue table matches the schema defined by Messenger', function (): void {
@@ -147,12 +182,14 @@ test('enqueued work shares the producer transaction and the CLI handles committe
 
 test('the worker finishes the current job and leaves the next queued when its time limit expires', function (): void {
     $this->di['job_handlers'] = [
-        RecordJobResult::class => function (RecordJobResult $message): void {
-            $this->connection->insert('job_probe', ['id' => $message->id]);
-            if ($message->id === 1) {
-                usleep(1_050_000);
-            }
-        },
+        RecordJobResult::class => [
+            'handle' => function (RecordJobResult $message): void {
+                $this->connection->insert('job_probe', ['id' => $message->id]);
+                if ($message->id === 1) {
+                    usleep(1_050_000);
+                }
+            },
+        ],
     ];
     $queue = $this->di['job_queue'];
     $queue->enqueue(new RecordJobResult(1));
@@ -178,9 +215,11 @@ test('the consumer leaves a live claim alone and redelivers it after expiry', fu
 
 test('the consumer preserves failures and uses Messenger for bounded retries', function (): void {
     $this->di['job_handlers'] = [
-        RecordJobResult::class => static function (): void {
-            throw new RuntimeException('Synthetic handler failure');
-        },
+        RecordJobResult::class => [
+            'handle' => static function (): void {
+                throw new RuntimeException('Synthetic handler failure');
+            },
+        ],
     ];
     $this->di['job_queue']->enqueue(new RecordJobResult(1));
 
@@ -199,19 +238,21 @@ test('the consumer preserves failures and uses Messenger for bounded retries', f
 
 test('unsafe handler database state uses the same retry limit and stops the batch', function (string $state): void {
     $this->di['job_handlers'] = [
-        RecordJobResult::class => function () use ($state): void {
-            if ($state === 'closed') {
-                $this->entityManager->wrapInTransaction(function (): void {
+        RecordJobResult::class => [
+            'handle' => function () use ($state): void {
+                if ($state === 'closed') {
+                    $this->entityManager->wrapInTransaction(function (): void {
+                        $this->connection->insert('job_probe', ['id' => 1]);
+                        $this->connection->insert('job_probe', ['id' => 1]);
+                    });
+                } else {
+                    $this->connection->beginTransaction();
                     $this->connection->insert('job_probe', ['id' => 1]);
-                    $this->connection->insert('job_probe', ['id' => 1]);
-                });
-            } else {
-                $this->connection->beginTransaction();
-                $this->connection->insert('job_probe', ['id' => 1]);
-                $this->connection->beginTransaction();
-                $this->connection->insert('job_probe', ['id' => 2]);
-            }
-        },
+                    $this->connection->beginTransaction();
+                    $this->connection->insert('job_probe', ['id' => 2]);
+                }
+            },
+        ],
     ];
     $this->di['job_queue']->enqueue(new RecordJobResult(1));
     $this->di['job_queue']->enqueue(new RecordJobResult(2));

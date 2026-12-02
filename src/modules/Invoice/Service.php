@@ -3226,7 +3226,7 @@ class Service implements InjectionAwareInterface
      * moved. Split out so tests can simulate a busy lock without a real
      * database lock manager.
      */
-    protected function withInvoiceRefundLock(Invoice $invoice, callable $callback): Invoice
+    public function withInvoiceRefundLock(Invoice $invoice, callable $callback): mixed
     {
         $lockName = 'fb:invoice-refund:' . (int) $invoice->getId();
         if (!NamedLock::acquire($this->di['em']->getConnection(), $lockName, 30)) {

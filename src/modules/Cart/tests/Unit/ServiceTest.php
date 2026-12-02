@@ -346,7 +346,7 @@ test('removeProduct throws exception when cart product not found', function (): 
     expect(fn (): bool => $service->removeProduct($cart, 1))->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('removeProduct removes matching addons', function (): void {
+test('removeProduct removes matching addons', function (array $mainConfig, array $addonConfig, array $unrelatedConfig): void {
     $cartId = 10;
     $cart = new Cart();
     $cartReflection = new ReflectionProperty($cart, 'id');
@@ -355,13 +355,13 @@ test('removeProduct removes matching addons', function (): void {
     $mainProductId = 7;
     $main = new CartProduct();
     $main->setProductId($mainProductId);
-    $main->setConfig(['domain_name' => 'example.com']);
+    $main->setConfig($mainConfig);
 
     $addon = new CartProduct();
-    $addon->setConfig(['parent_id' => $mainProductId, 'domain_name' => 'example.com']);
+    $addon->setConfig(['parent_id' => $mainProductId] + $addonConfig);
 
     $unrelated = new CartProduct();
-    $unrelated->setConfig(['parent_id' => 999, 'domain_name' => 'other.com']);
+    $unrelated->setConfig(['parent_id' => $mainProductId] + $unrelatedConfig);
 
     $cartProductRepo = Mockery::mock(CartProductRepository::class);
     $cartProductRepo->shouldReceive('findOneByCartAndId')->once()->with($cartId, 1)->andReturn($main);
@@ -380,7 +380,10 @@ test('removeProduct removes matching addons', function (): void {
     $service->setDi($di);
 
     expect($service->removeProduct($cart, 1))->toBeTrue();
-});
+})->with([
+    'legacy domain matching' => [['domain_name' => 'example.com'], ['domain_name' => 'example.com'], ['domain_name' => 'other.com']],
+    'cart families without domains' => [[Service::CART_FAMILY_KEY => 'one'], [Service::CART_FAMILY_KEY => 'one'], [Service::CART_FAMILY_KEY => 'two']],
+]);
 
 test('changeCartCurrency returns true', function (): void {
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
