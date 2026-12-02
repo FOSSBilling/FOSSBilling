@@ -345,6 +345,33 @@ class Service implements InjectionAwareInterface
         ];
     }
 
+    public function supportsResumableAccountCreation(Order $order): bool
+    {
+        $config = $order->getConfig() ?? [];
+        if (!empty($config['import'])) {
+            return false;
+        }
+
+        $model = $this->di['mod_service']('order')->getOrderService($order);
+        $server = $model instanceof ServiceHosting
+            ? $model->getServiceHostingServer()
+            : $this->getServiceHostingServerRepository()->find((int) ($config['server_id'] ?? 0));
+
+        $manager = $server?->getManager();
+        if ($manager === null) {
+            return false;
+        }
+
+        try {
+            $class = $this->di['server_manager_class']($manager);
+
+            return $class !== null && $class::supportsResumableAccountCreation();
+        } catch (\Throwable) {
+            // A broken adapter is reported at activation, after the payment is recorded.
+            return false;
+        }
+    }
+
     /**
      * @throws BaseException
      *
@@ -1619,6 +1646,18 @@ class Service implements InjectionAwareInterface
     {
         $c = $product->getConfig() ?? [];
 
+        // Nested domain config is client-settable as a whole, so drop any
+        // admin-only free-domain offer keys smuggled inside it before merging.
+        if (isset($data['domain']) && is_array($data['domain'])) {
+            unset(
+                $data['domain']['free_domain'],
+                $data['domain']['free_transfer'],
+                $data['domain']['free_tlds'],
+                $data['domain']['free_domain_periods'],
+                $data['domain']['free_domain_renewals']
+            );
+        }
+
         $data = array_merge($c, $data);
         if (($data['domain']['action'] ?? null) === 'subdomain' && array_key_exists('subdomain_base_domain', $c)) {
             $data['subdomain_base_domain'] = $c['subdomain_base_domain'];
@@ -1690,6 +1729,18 @@ class Service implements InjectionAwareInterface
         if ($action == 'owndomain') {
             return false;
         }
+
+        // Defense in depth mirroring assertAdminControlledValuesMatch(): the
+        // nested input was already stripped in attachOrderConfig(), but the
+        // bundled copy must never carry client-supplied offer keys even if
+        // that filter regresses. Only the product config below may grant one.
+        unset(
+            $dc['free_domain'],
+            $dc['free_transfer'],
+            $dc['free_tlds'],
+            $dc['free_domain_periods'],
+            $dc['free_domain_renewals']
+        );
 
         if (isset($c['free_domain']) && $c['free_domain']) {
             $dc['free_domain'] = true;

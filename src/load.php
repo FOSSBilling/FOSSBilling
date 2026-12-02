@@ -23,7 +23,7 @@ use Symfony\Component\HttpFoundation\Response;
 function emitResponse(Response $response): never
 {
     sendResponse($response);
-    exit;
+    exit(PHP_SAPI === 'cli' && !$response->isSuccessful() ? 1 : 0);
 }
 
 function sendResponse(Response $response): void

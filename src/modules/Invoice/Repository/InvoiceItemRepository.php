@@ -13,6 +13,7 @@ namespace Box\Mod\Invoice\Repository;
 
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -50,6 +51,99 @@ class InvoiceItemRepository extends EntityRepository
     public function findByInvoiceId(int $invoiceId): array
     {
         return $this->findBy(['invoice' => $this->getEntityManager()->getReference(Invoice::class, $invoiceId)]);
+    }
+
+    public function hasActivationInvoice(int $orderId): bool
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $legacy = self::normalizedLegacyPaidOrderReference($connection, 'rel_id');
+        $reference = self::orderIdAsReference($connection, ':reference');
+
+        return $connection->fetchOne(
+            "SELECT 1 FROM invoice_item
+             WHERE invoice_id IS NOT NULL AND type = :type AND task = :task
+               AND (order_id = :orderId OR (order_id IS NULL AND $legacy = $reference)) LIMIT 1",
+            [
+                'type' => InvoiceItem::TYPE_ORDER,
+                'task' => InvoiceItem::TASK_ACTIVATE,
+                'orderId' => $orderId,
+                'reference' => (string) $orderId,
+            ],
+        ) !== false;
+    }
+
+    /**
+     * @param list<int> $orderIds
+     *
+     * @return list<int>
+     */
+    public function findQueuedActivationOrderIds(array $orderIds): array
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $typed = self::orderIdAsReference($connection, 'ii.order_id');
+        $legacy = self::normalizedLegacyOrderReference($connection, 'ii.rel_id');
+        // A queued invoice job owns the item even if a refund has since changed the invoice's status.
+        $ids = $connection->fetchFirstColumn(
+            "SELECT DISTINCT COALESCE($typed, $legacy) FROM invoice_item ii JOIN invoice i ON i.id = ii.invoice_id
+             WHERE ii.type = :type AND ii.task = :task AND ii.status = :queued
+               AND (ii.order_id IN (:orderIds) OR (ii.order_id IS NULL AND $legacy IN (:references)))",
+            [
+                'orderIds' => $orderIds,
+                'references' => array_map(strval(...), $orderIds),
+                'type' => InvoiceItem::TYPE_ORDER,
+                'task' => InvoiceItem::TASK_ACTIVATE,
+                'queued' => InvoiceItem::STATUS_QUEUED,
+            ],
+            ['orderIds' => ArrayParameterType::INTEGER, 'references' => ArrayParameterType::STRING],
+        );
+
+        return array_map(intval(...), $ids);
+    }
+
+    public function hasRemainingPaidActivationQuantity(int $invoiceId, int $itemId): bool
+    {
+        return $this->getEntityManager()->getConnection()->fetchOne(
+            'SELECT 1 FROM invoice_item item JOIN invoice i ON i.id = item.invoice_id
+             WHERE i.id = :invoiceId AND i.status = :paid AND item.id = :itemId AND item.status = :queued
+               AND COALESCE(item.quantity, 1) > (
+                   SELECT COALESCE(SUM(credit.quantity), 0)
+                   FROM invoice note JOIN invoice_item credit ON credit.invoice_id = note.id
+                   WHERE note.credit_note_for_invoice_id = i.id AND credit.refunded_item_id = item.id
+               )',
+            [
+                'invoiceId' => $invoiceId,
+                'itemId' => $itemId,
+                'paid' => Invoice::STATUS_PAID,
+                'queued' => InvoiceItem::STATUS_QUEUED,
+            ],
+        ) !== false;
+    }
+
+    public function completePaidActivationItems(int $orderId): void
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $legacyReference = self::normalizedLegacyPaidOrderReference($connection, 'rel_id');
+        $reference = self::orderIdAsReference($connection, ':reference');
+        $connection->executeStatement(
+            "UPDATE invoice_item SET status = :executed, updated_at = :updated
+             WHERE type = :type AND task = :task
+               AND (order_id = :orderId OR (order_id IS NULL AND $legacyReference = $reference))
+               AND status IN (:payment, :setup, :queued, :failed)
+               AND invoice_id IN (SELECT id FROM invoice WHERE status = :paid)",
+            [
+                'executed' => InvoiceItem::STATUS_EXECUTED,
+                'updated' => date('Y-m-d H:i:s'),
+                'type' => InvoiceItem::TYPE_ORDER,
+                'task' => InvoiceItem::TASK_ACTIVATE,
+                'orderId' => $orderId,
+                'reference' => (string) $orderId,
+                'payment' => InvoiceItem::STATUS_PENDING_PAYMENT,
+                'setup' => InvoiceItem::STATUS_PENDING_SETUP,
+                'queued' => InvoiceItem::STATUS_QUEUED,
+                'failed' => InvoiceItem::STATUS_FAILED,
+                'paid' => Invoice::STATUS_PAID,
+            ],
+        );
     }
 
     public function findPaidPendingRenewal(int $orderId): ?InvoiceItem

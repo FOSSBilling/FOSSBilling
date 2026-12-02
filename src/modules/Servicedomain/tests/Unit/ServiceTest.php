@@ -2750,3 +2750,25 @@ test('deferred registrar retry stops cron after unexpected persistence or adapte
     'adapter contract' => [new TypeError('Broken adapter contract')],
     'closed entity manager' => [Doctrine\ORM\Exception\EntityManagerClosed::create()],
 ]);
+
+test('clientSettableConfigKeys allows domain fields but not free domain offer', function (): void {
+    $service = new Service();
+    $allowed = $service->clientSettableConfigKeys();
+
+    expect($allowed)->toContain('action');
+    expect($allowed)->toContain('register_sld');
+    expect($allowed)->toContain('register_tld');
+    expect($allowed)->toContain('register_years');
+    expect($allowed)->toContain('transfer_sld');
+    expect($allowed)->toContain('transfer_tld');
+    expect($allowed)->toContain('owndomain_sld');
+    expect($allowed)->toContain('owndomain_tld');
+    expect($allowed)->toContain('ns1');
+    expect($allowed)->toContain('ns2');
+    expect($allowed)->toContain('ns3');
+    expect($allowed)->toContain('ns4');
+    expect($allowed)->not->toContain('free_domain');
+    expect($allowed)->not->toContain('free_transfer');
+    expect($allowed)->not->toContain('free_tlds');
+    expect($allowed)->not->toContain('free_domain_periods');
+});

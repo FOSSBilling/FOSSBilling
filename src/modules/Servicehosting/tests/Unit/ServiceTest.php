@@ -2339,3 +2339,78 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
     expect($em->find(ServiceHosting::class, $id)->getProvisioningStep())->toBe('setacls');
     $em->close();
 });
+
+test('attachOrderConfig strips nested free domain keys from client input', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
+    $service->setDi($di);
+
+    $product = createEntity(Product::class, [
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 2],
+    ]);
+
+    $data = [
+        'period' => '1Y',
+        'domain' => [
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+            'free_domain' => true,
+            'free_transfer' => true,
+            'free_tlds' => [],
+            'free_domain_periods' => ['1Y'],
+        ],
+    ];
+
+    $result = $service->attachOrderConfig($product, $data);
+
+    expect($result['domain'])->not->toHaveKey('free_domain');
+    expect($result['domain'])->not->toHaveKey('free_transfer');
+    expect($result['domain'])->not->toHaveKey('free_tlds');
+    expect($result['domain'])->not->toHaveKey('free_domain_periods');
+    expect($result['domain'])->toHaveKey('action', 'register');
+});
+
+test('getDomainProductFromConfig drops client offer keys without product offer', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
+
+    $domainProduct = createEntity(Product::class, ['type' => Box\Mod\Product\Service::DOMAIN]);
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('getMainDomainProduct')->once()->andReturn($domainProduct);
+    $domainService = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $domainService->shouldReceive('validateOrderData')->once()->andReturnNull();
+
+    $di['mod_service'] = $di->protect(fn (string $name): object => match ($name) {
+        'servicedomain' => $domainService,
+        'product' => $productService,
+        default => throw new RuntimeException('Unexpected service request ' . $name),
+    });
+    $service->setDi($di);
+
+    $product = createEntity(Product::class, [
+        'title' => 'Hosting',
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 2],
+    ]);
+
+    $data = [
+        'period' => '1Y',
+        'domain' => [
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+            'register_years' => 1,
+            'free_domain' => true,
+            'free_domain_periods' => ['1Y'],
+            'free_tlds' => [],
+        ],
+    ];
+
+    $result = $service->getDomainProductFromConfig($product, $data);
+
+    expect($result)->toBeArray();
+    expect($result['config'])->not->toHaveKey('free_domain');
+    expect($result['config'])->not->toHaveKey('free_domain_periods');
+});

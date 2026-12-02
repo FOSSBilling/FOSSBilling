@@ -7,10 +7,9 @@ declare(strict_types=1);
  * an entity column merged without a MySQL migration, so existing installs crash
  * with "Unknown column ..." until the ambient schema sync happens to heal them.
  *
- * For any column added since the snapshot, the test requires a table-specific
- * CREATE TABLE or ADD COLUMN operation in the update patches (i.e. a hand-written
- * MySQL patch like Patch119/Patch120): the portable schema sync covers
- * PostgreSQL/SQLite on its own, but MySQL upgrades must not depend on sync timing.
+ * For columns added since the snapshot, the test requires a table-specific
+ * CREATE TABLE or ADD COLUMN operation in the update patches. Tables covered
+ * by dedicated portable schema setup tests can use that path on MySQL as well.
  *
  * After adding the migration, regenerate the snapshot:
  * UPDATE_SNAPSHOT=1 ./src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/Unit/FOSSBilling/EntityMigrationCoverageTest.php
@@ -18,6 +17,7 @@ declare(strict_types=1);
 
 use Doctrine\ORM\Mapping as ORM;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Jobs\JobQueue;
 use Symfony\Component\Filesystem\Path;
 
 function entityMigrationCoverageSnapshotPath(): string
@@ -96,7 +96,7 @@ function entityMigrationCoverageHasTableColumnMigration(string $patcher, string 
     return false;
 }
 
-test('new entity columns ship with a MySQL migration', function (): void {
+test('new entity columns have MySQL upgrade coverage', function (): void {
     $current = entityMigrationCoverageCurrentColumns();
     expect($current)->not->toBe([]);
 
@@ -120,9 +120,10 @@ test('new entity columns ship with a MySQL migration', function (): void {
             static function (string $tableColumn) use ($patcher): bool {
                 [$table, $column] = explode('.', $tableColumn, 2);
 
-                // Both quarantine storage and the migration journal are created
-                // portably through SchemaSynchronizer before use.
-                return $table !== 'json_migration_record' && $table !== 'json_quarantine' && !entityMigrationCoverageHasTableColumnMigration($patcher, $table, $column);
+                // Quarantine storage, the migration journal, and the job queue
+                // have tested portable schema setup before their first use.
+                return !in_array($table, ['json_migration_record', 'json_quarantine', JobQueue::TABLE], true)
+                    && !entityMigrationCoverageHasTableColumnMigration($patcher, $table, $column);
             }
         ));
 

@@ -14,6 +14,10 @@ use FOSSBilling\Core\Cache\CacheFactory;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Http\RequestFactory;
+use FOSSBilling\Core\Jobs\JobHandlers;
+use FOSSBilling\Core\Jobs\JobQueue;
+use FOSSBilling\Core\Logging\Factory as LogFactory;
+use FOSSBilling\Core\Logging\Logger;
 use FOSSBilling\Core\Security\AuthenticationRequiredException;
 use FOSSBilling\Core\Security\EmailValidationRequiredException;
 use FOSSBilling\Core\Security\SqliteSessionHandler;
@@ -46,7 +50,7 @@ if (!$request instanceof Request) {
  * @return FOSSBilling\Core\Logging\Logger A new logger instance
  */
 $di['logger'] = function () use ($di) {
-    $log = new FOSSBilling\Core\Logging\Logger();
+    $log = new Logger();
     $log->setDi($di);
 
     $activity_service = $di['mod_service']('activity');
@@ -54,16 +58,17 @@ $di['logger'] = function () use ($di) {
     $log->addWriter($dbWriter);
 
     $context = [];
-    if ($di['auth']->isAdminLoggedIn()) {
-        $admin = $di['loggedin_admin'];
-        $context['admin_id'] = $admin->getId();
-    } elseif ($di['auth']->isClientLoggedIn()) {
-        $client = $di['loggedin_client'];
-        $context['client_id'] = $client->getId();
+    if (!Environment::isCLI()) {
+        if ($di['auth']->isAdminLoggedIn()) {
+            $admin = $di['loggedin_admin'];
+            $context['admin_id'] = $admin->getId();
+        } elseif ($di['auth']->isClientLoggedIn()) {
+            $client = $di['loggedin_client'];
+            $context['client_id'] = $client->getId();
+        }
     }
 
-    $monolog = new FOSSBilling\Core\Logging\Factory();
-    $log->addWriter($monolog);
+    $log->addWriter(new LogFactory());
 
     if ($context !== []) {
         $log = $log->withContext($context);
@@ -97,6 +102,17 @@ $di['crypt'] = function () use ($di) {
  * @return EntityManager The Doctrine ORM EntityManager instance.
  */
 $di['em'] = (fn (): EntityManager => EntityManagerFactory::create());
+
+$di['job_handlers'] = $di->factory(static fn (Pimple\Container $container): array => JobHandlers::discover(
+    $container['mod_service']('extension')->getCoreAndActiveModules(),
+    $container['mod'],
+    $container['mod_service'],
+));
+$di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(
+    $container['em'],
+    $container['job_handlers'],
+    (new Logger())->addWriter(new LogFactory())->withChannel('cron'),
+));
 
 /*
  * Creates a new PDO object for database connections
@@ -631,6 +647,20 @@ $di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
     $s->setLog($di['logger']);
 
     return $s;
+});
+
+// Resolve adapter capabilities without initializing the server manager.
+$di['server_manager_class'] = $di->protect(static function (string $manager) use ($di): ?string {
+    $managerName = ucfirst($manager);
+    if (preg_match('/\A[A-Za-z0-9_\x80-\xff]+\z/', $managerName) !== 1) {
+        return null;
+    }
+
+    try {
+        return $di->offsetGet('extension_locator')->resolveClass(FOSSBilling\Extension\ExtensionType::Manager, $managerName);
+    } catch (FOSSBilling\Core\Exception\BaseException) {
+        return null;
+    }
 });
 
 /*

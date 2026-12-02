@@ -116,11 +116,12 @@ test('refunded deposits retain callback receipts and recover interruptions witho
         $connection->executeStatement('DROP TRIGGER interrupt_deposit_receipt');
     } elseif ($interruption === 'after commit') {
         if ($provider === 'Stripe') {
-            // Crash *after* the receipt insert but before local completion: the
-            // journal row is durable while the transaction still needs its
-            // completion pass, so it stays immediately retryable (pending)
-            // instead of cooling down as an in-progress claim.
-            $service->shouldReceive('tryPayWithCredits')->once()->andThrow(new Error('worker stopped after receipt commit'));
+            // Crash *after* the atomic receipt commit but before local
+            // completion: the journal row is durable while the transaction
+            // still needs its completion pass, so it stays immediately
+            // retryable (pending) instead of cooling down as an
+            // in-progress claim.
+            $service->shouldReceive('completeGatewayPayment')->once()->andThrow(new Error('worker stopped after receipt commit'));
             refundedDepositCallback($service, $em, $id, $provider);
             expect($connection->fetchOne("SELECT status FROM $table WHERE id = ?", [$id]))->toBe(Transaction::STATUS_PROCESSED)
                 ->and((int) $connection->fetchOne("SELECT gateway_completion_state FROM $table WHERE id = ?", [$id]))->toBe(Transaction::GATEWAY_COMPLETION_PENDING)

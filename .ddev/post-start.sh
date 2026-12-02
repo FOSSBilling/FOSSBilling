@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Cron starts its worker with proc_open. DDEV loads the shared restrictions for both PHP SAPIs.
+sudo sed -i '/^disable_functions =/s/,proc_open$//' "/etc/php/${DDEV_PHP_VERSION}/cli/conf.d/fossbilling-security.ini" || exit 1
+
 # NPM vars
 nodeModulesPath="node_modules"
 packageLock="package-lock.json"

@@ -902,7 +902,6 @@ class ServiceTransaction implements InjectionAwareInterface
     /** Record a processing failure without overwriting a concurrently settled transaction. */
     private function markTransactionError(int $id, \Throwable $e): void
     {
-        @file_put_contents('/tmp/mark2.log', date('H:i:s') . ' ' . $e::class . ': ' . substr($e->getMessage(), 0, 300) . "\n" . substr($e->getTraceAsString(), 0, 1500) . "\n\n", FILE_APPEND);
         // A failed transaction may have closed Doctrine's manager. Update
         // the live row directly, guarded by the processing ownership token.
         $db = $this->di['em']->getConnection();
@@ -1249,30 +1248,22 @@ class ServiceTransaction implements InjectionAwareInterface
 
     private function settleCaptured(Transaction $tx): void
     {
-        if (!$tx->getInvoice() instanceof Invoice) {
+        $invoice = $tx->getInvoice();
+        if (!$invoice instanceof Invoice) {
             throw new \FOSSBilling\Core\Exception\BaseException('Transaction :id is not associated with an invoice.', [':id' => $tx->getId()], 702);
         }
-
-        // The entry point already holds this transaction's processing claim;
-        // re-claiming here could never succeed and would silently skip
-        // settlement. Duplicate deliveries are deduped by core on
-        // (gateway, provider reference) before reaching this point.
-        $connection = $this->di['em']->getConnection();
-        $settled = $connection->fetchOne('SELECT id FROM client_balance WHERE gateway_transaction_id = ? LIMIT 1', [(int) $tx->getId()]);
-        if ($settled === false) {
-            $this->debitTransaction($tx);
+        $client = $this->di['em']->getRepository(Client::class)->find((int) $invoice->getClientId());
+        if (!$client instanceof Client) {
+            throw new InformationException('Client not found');
         }
 
-        $tx->setStatus(Transaction::STATUS_PROCESSED);
-        // Mirrors recordGatewayPayment(): the receipt commits first so a
-        // later crash still recovers it, then local completion (events, item
-        // tasks, DONE marker) runs in the same worker pass.
-        $tx->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
-        $tx->setUpdatedAt(new \DateTimeImmutable());
-        $this->di['em']->flush();
-
-        $this->di['mod_service']('Invoice')->tryPayWithCredits($tx->getInvoice());
-        $this->di['mod_service']('Invoice')->completeGatewayPayment($tx);
+        // Record through the shared atomic path, exactly like the legacy
+        // adapter and the subscription flow do: receipt, invoice payment and
+        // hosting-queue selection commit together, so a mid-settlement
+        // failure rolls everything back instead of stranding a receipt
+        // without its payment.
+        $reference = $tx->getTxnId() ?? '';
+        $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $reference, 'Stripe transaction ' . $reference, 'transaction', (string) $tx->getId());
     }
 
     private function settleRefunded(Transaction $tx, PaymentEvent $event): void
@@ -1521,43 +1512,5 @@ class ServiceTransaction implements InjectionAwareInterface
         }
 
         return hash('sha256', (string) $norm);
-    }
-
-    public function debitTransaction(Transaction $tx): void
-    {
-        $invoice = $tx->getInvoice();
-        if (!$invoice instanceof Invoice) {
-            throw new \FOSSBilling\Core\Exception\BaseException('Transaction #:id is not associated with an invoice', [':id' => $tx->getId()], 703);
-        }
-
-        $client = $this->di['em']->getRepository(Client::class)->find((int) $invoice->getClientId());
-        if (!$client instanceof Client) {
-            throw new \FOSSBilling\Core\Exception\BaseException('Client #:id not found', [':id' => $invoice->getClientId()], 703);
-        }
-
-        if ($client->getCurrency() != $invoice->getCurrency()) {
-            throw new \FOSSBilling\Core\Exception\BaseException('Client currency does not match invoice currency');
-        }
-
-        // do not debit negative or zero amount
-        if ((float) $tx->getAmount() < 0) {
-            throw new \FOSSBilling\Core\Exception\BaseException('Cannot add negative amount to client balance for debit transaction');
-        }
-
-        $credit = new ClientBalance();
-        $credit->setClient($client);
-        $credit->setType('transaction');
-        $credit->setRelId((string) $tx->getId());
-        $credit->setDescription('Invoice #' . $invoice->getId() . ' payment received from transaction #' . $tx->getId());
-        $credit->setAmount($tx->getAmount());
-        // Link the receipt to its transaction the way recordGatewayPayment()
-        // does for legacy settlements, so reconciliation, clearing and the
-        // admin wallet history can attribute it. The receipt key doubles as
-        // the idempotency key core dedupes replays on.
-        $credit->setGatewayTransactionId($tx->getId());
-        $credit->setGatewayReceiptKey(hash('sha256', $tx->getGateway()?->getId() . ':' . ($tx->getTxnId() ?? '')));
-        $credit->setPaymentKey(PaymentCredit::forTransaction($tx, ['type' => 'transaction']));
-        $this->di['em']->persist($credit);
-        $this->di['em']->flush();
     }
 }

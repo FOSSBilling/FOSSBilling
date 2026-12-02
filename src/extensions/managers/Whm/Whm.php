@@ -285,6 +285,11 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
         return $result;
     }
 
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return true;
+    }
+
     public function prepareAccountCreation(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         if ($this->findProvisioningAccount($account) !== null) {
@@ -730,6 +735,17 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
 
         if (isset($json->metadata->result) && $json->metadata->result == '0') {
             $reason = (string) ($json->metadata->reason ?? 'Unknown error');
+            if ($action === 'listaccts'
+                && ($json->metadata->command ?? null) === $action
+                && $json->metadata->result === 0
+                && $reason === 'No accounts found.'
+                && !property_exists($json, 'data')) {
+                // WHM can report an exact username lookup with no matches as an API failure.
+                $json->metadata->result = 1;
+                $json->data = (object) ['acct' => []];
+
+                return $json;
+            }
 
             $this->throwWhmError($action, $reason);
         }
