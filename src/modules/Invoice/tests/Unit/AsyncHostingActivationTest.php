@@ -89,7 +89,9 @@ beforeEach(function (): void {
         }
 
         return new MockResponse(json_encode(match ($action) {
-            'listaccts' => ['metadata' => ['result' => 1], 'data' => ['acct' => $this->remoteAccount === null ? [] : [$this->remoteAccount]]],
+            'listaccts' => $this->remoteAccount === null
+                ? ['metadata' => ['command' => 'listaccts', 'result' => 0, 'reason' => 'No accounts found.']]
+                : ['metadata' => ['result' => 1], 'data' => ['acct' => [$this->remoteAccount]]],
             'listpkgs' => ['package' => [['name' => 'admin_basic']]],
             'createacct' => ['result' => [['status' => 1]]],
             'accountsummary' => ['acct' => [$this->remoteAccount + ['suspended' => 0, 'ip' => '203.0.113.10']]],

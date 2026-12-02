@@ -348,6 +348,10 @@ test('WHM does not resume provisioning from an unverified lookup', function (arr
     }
 })->with([
     'permission denied' => [['metadata' => ['result' => 0, 'reason' => 'Permission denied']]],
+    'no accounts with account data' => [[
+        'metadata' => ['command' => 'listaccts', 'result' => 0, 'reason' => 'No accounts found.'],
+        'data' => ['acct' => [['user' => 'example']]],
+    ]],
     'missing result' => [['data' => ['acct' => []]]],
     'missing account list' => [['metadata' => ['result' => 1]]],
     'invalid account entry' => [['metadata' => ['result' => 1], 'data' => ['acct' => [null]]]],
