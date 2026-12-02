@@ -3567,16 +3567,16 @@
         },
         {
             "name": "sentry/sentry",
-            "version": "4.38.0",
+            "version": "4.39.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/getsentry/sentry-php.git",
-                "reference": "9e5f09ccb8f741dde2717f48b1c6df820f95b7c5"
+                "reference": "a20fd258d650e302d1e16d6122cc0718e82354f4"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/getsentry/sentry-php/zipball/9e5f09ccb8f741dde2717f48b1c6df820f95b7c5",
-                "reference": "9e5f09ccb8f741dde2717f48b1c6df820f95b7c5",
+                "url": "https://api.github.com/repos/getsentry/sentry-php/zipball/a20fd258d650e302d1e16d6122cc0718e82354f4",
+                "reference": "a20fd258d650e302d1e16d6122cc0718e82354f4",
                 "shasum": ""
             },
             "require": {
@@ -3648,7 +3648,7 @@
             ],
             "support": {
                 "issues": "https://github.com/getsentry/sentry-php/issues",
-                "source": "https://github.com/getsentry/sentry-php/tree/4.38.0"
+                "source": "https://github.com/getsentry/sentry-php/tree/4.39.0"
             },
             "funding": [
                 {
@@ -3660,8 +3660,8 @@
                     "type": "custom"
                 }
             ],
-            "time": "2026-11-19T10:49:48+00:00",
-            "published-time": "2026-11-19T11:52:05+00:00"
+            "time": "2026-12-01T15:52:55+00:00",
+            "published-time": "2026-12-01T16:25:22+00:00"
         },
         {
             "name": "stripe/stripe-php",
