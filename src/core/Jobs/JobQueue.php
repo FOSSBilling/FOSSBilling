@@ -25,6 +25,7 @@ use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Symfony\Component\Messenger\EventListener\SendFailedMessageForRetryListener;
 use Symfony\Component\Messenger\EventListener\SendFailedMessageToFailureTransportListener;
 use Symfony\Component\Messenger\EventListener\StopWorkerOnMessageLimitListener;
+use Symfony\Component\Messenger\EventListener\StopWorkerOnTimeLimitListener;
 use Symfony\Component\Messenger\Exception\NoHandlerForMessageException;
 use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
 use Symfony\Component\Messenger\Handler\HandlersLocator;
@@ -68,6 +69,7 @@ final readonly class JobQueue
         $this->assertWorkerState();
         $events = new EventDispatcher();
         $events->addSubscriber(new StopWorkerOnMessageLimitListener($limit));
+        $events->addSubscriber(new StopWorkerOnTimeLimitListener($timeLimit));
         $events->addListener(WorkerRunningEvent::class, function (WorkerRunningEvent $event): void {
             if ($event->isWorkerIdle() || !$this->entityManager->isOpen()) {
                 $event->getWorker()->stop();
@@ -96,7 +98,7 @@ final readonly class JobQueue
         $handlers = new HandlersLocator(['*' => [$this->handle(...)]]);
         $bus = new MessageBus([new HandleMessageMiddleware($handlers)]);
         $worker = new Worker([self::READY => $this->transport], $bus, $events);
-        $worker->run(['time_limit' => $timeLimit]);
+        $worker->run();
 
         return !$hadFailures;
     }

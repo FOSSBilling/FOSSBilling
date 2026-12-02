@@ -145,6 +145,25 @@ test('enqueued work shares the producer transaction and the CLI handles committe
     }
 });
 
+test('the worker finishes the current job and leaves the next queued when its time limit expires', function (): void {
+    $this->di['job_handlers'] = [
+        RecordJobResult::class => function (RecordJobResult $message): void {
+            $this->connection->insert('job_probe', ['id' => $message->id]);
+            if ($message->id === 1) {
+                usleep(1_050_000);
+            }
+        },
+    ];
+    $queue = $this->di['job_queue'];
+    $queue->enqueue(new RecordJobResult(1));
+    $queue->enqueue(new RecordJobResult(2));
+    $this->connection->update('job_message', ['available_at' => '2000-01-01 00:00:00'], ['id' => 1]);
+
+    expect(runJobQueueCommand($this->di, ['--time-limit' => '1'])->getStatusCode())->toBe(Command::SUCCESS)
+        ->and(array_map(intval(...), $this->connection->fetchFirstColumn('SELECT id FROM job_probe')))->toBe([1])
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message WHERE delivered_at IS NULL'))->toBe(1);
+});
+
 test('the consumer leaves a live claim alone and redelivers it after expiry', function (): void {
     $this->di['job_queue']->enqueue(new RecordJobResult(1));
     $this->connection->update('job_message', ['delivered_at' => gmdate('Y-m-d H:i:s')], ['queue_name' => 'jobs']);
