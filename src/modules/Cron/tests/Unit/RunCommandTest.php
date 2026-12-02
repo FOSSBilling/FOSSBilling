@@ -22,11 +22,12 @@ use Symfony\Component\Process\Process;
 
 test('a CLI bootstrap response that interrupts a command exits with failure', function (): void {
     $process = new Process([PHP_BINARY, '-r', <<<'PHP'
-        require $argv[1];
-        emitResponse(new Symfony\Component\HttpFoundation\RedirectResponse('/install/install.php', 307));
-        PHP, Path::join(PATH_ROOT, 'load.php')]);
+        require $argv[2];
+        emitResponse(new Symfony\Component\HttpFoundation\RedirectResponse('/cron-test-redirect', 307));
+        PHP, PATH_TEST_RUNTIME, Path::join(PATH_TESTS, 'Support', 'WorkerBootstrap.php')]);
 
-    expect($process->run())->toBe(Command::FAILURE);
+    expect($process->run())->toBe(Command::FAILURE)
+        ->and($process->getOutput())->toContain('/cron-test-redirect');
 });
 
 test('CLI cron runs legacy tasks with no job handlers registered', function (): void {

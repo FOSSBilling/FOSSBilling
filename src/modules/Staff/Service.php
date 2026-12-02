@@ -443,65 +443,13 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    public function getList($data)
+    public function getList(array $data): array
     {
-        [$query, $params] = $this->getSearchQuery($data);
-
-        return $this->di['pager']->getPaginatedResultSet($query, $params, Options::fromArray($data));
-    }
-
-    public function getSearchQuery($data): array
-    {
-        // `admin` also holds `pass` and `api_token` - list columns explicitly instead of
-        // `SELECT *` so listing never exposes them.
-        $query = 'SELECT id, system_name, email, name, signature, status, timezone, created_at, updated_at FROM admin';
-
-        $id = $data['id'] ?? null;
-        $search = $data['search'] ?? null;
-        $status = $data['status'] ?? null;
-        $no_cron = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['no_cron'] ?? null, true);
-
-        $where = [];
-        $bindings = [];
-
-        if ($id !== null && $id !== '') {
-            $where[] = 'id = :id';
-            $bindings['id'] = (int) $id;
-        }
-
-        if ($search) {
-            $search = "%$search%";
-            $where[] = '(name LIKE :name OR email LIKE :email )';
-            $bindings['name'] = $search;
-            $bindings['email'] = $search;
-        }
-
-        if ($status) {
-            $where[] = 'status = :status';
-            $bindings['status'] = $status;
-        }
-
-        if ($no_cron) {
-            $where[] = '(system_name IS NULL OR system_name != :system_name)';
-            $bindings['system_name'] = Admin::SYSTEM_CRON;
-        }
-
-        if (!empty($where)) {
-            $query = $query . ' WHERE ' . implode(' AND ', $where);
-        }
-
-        $sort = SortOptions::fromArray($data, [
-            'id' => 'id',
-            'email' => 'email',
-            'name' => 'name',
-            'status' => 'status',
-            'created_at' => 'created_at',
-            'updated_at' => 'updated_at',
-        ]);
-        $orderBy = $sort->toOrderByClause('id') ?? 'id ASC';
-        $query .= " ORDER BY {$orderBy}";
-
-        return [$query, $bindings];
+        return $this->di['pager']->paginateMappedQuery(
+            $this->getAdminRepository()->getSearchQueryBuilder($data),
+            Options::fromArray($data),
+            fn (Admin $admin): array => $this->toApiArray($admin),
+        );
     }
 
     public function getCronAdmin(): Admin

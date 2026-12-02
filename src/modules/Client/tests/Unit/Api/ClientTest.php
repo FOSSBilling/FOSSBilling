@@ -22,51 +22,18 @@ test('getDi returns dependency injection container', function (): void {
     expect($getDi)->toEqual($di);
 });
 
-test('balanceGetList returns array', function (): void {
+test('balanceGetList passes the authenticated client to the shared balance list', function (): void {
     $api = apiEndpoint(new Box\Mod\Client\Api\Client());
-    $data = [];
-
+    $data = ['client_id' => 123];
     $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
-    $balance = createEntity(Box\Mod\Client\Entity\ClientBalance::class, [
-        'id' => 1,
-        'client' => $client,
-    ]);
-    $queryBuilder = Mockery::mock(Doctrine\ORM\QueryBuilder::class);
-
-    $serviceMock = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
-    $serviceMock
-    ->shouldReceive('getSearchQueryBuilder')
-    ->once()
-    ->with(Mockery::on(static fn (array $query): bool => $query['client_id'] === $client->getId()))
-    ->andReturn($queryBuilder);
-    $serviceMock
-    ->shouldReceive('toApiArray')
-    ->once()
-    ->with($balance, $client)
-    ->andReturn([]);
-
-    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
-    $pagerMock
-    ->shouldReceive('paginateMappedQuery')
-    ->once()
-    ->andReturnUsing(static function (Doctrine\ORM\QueryBuilder $query, FOSSBilling\Core\Pagination\Options $pagination, callable $mapper) use ($queryBuilder, $balance): array {
-        expect($query)->toBe($queryBuilder)
-            ->and($pagination)->toBeInstanceOf(FOSSBilling\Core\Pagination\Options::class);
-
-        return ['list' => [$mapper($balance)]];
-    });
-
+    $service = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $service->expects('getList')->with($data, $client)->andReturn(['list' => [['id' => 7]]]);
     $di = container();
-    $di['mod_service'] = $di->protect(moduleService(['client:balance' => $serviceMock]));
-    $di['pager'] = $pagerMock;
-
+    $di['mod_service'] = $di->protect(moduleService(['client:balance' => $service]));
     $api->setDi($di);
-    $api->setService($serviceMock);
     $api->setIdentity($client);
 
-    $result = $api->balance_get_list($data);
-
-    expect($result)->toBeArray();
+    expect($api->balance_get_list($data))->toBe(['list' => [['id' => 7]]]);
 });
 
 test('balanceGetTotal returns float', function (): void {

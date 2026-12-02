@@ -84,28 +84,6 @@ test('gets dependency injection container', function (): void {
     expect($result)->toEqual($di);
 });
 
-test('gets search query', function (): void {
-    $service = new Service();
-    $result = $service->getSearchQuery([]);
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeArray();
-    expect(strpos((string) $result[0], 'SELECT cart.id FROM cart'))->not->toBeFalse();
-});
-
-test('gets search query applies allowlisted sort', function (): void {
-    $service = new Service();
-
-    [$query] = $service->getSearchQuery(['sort' => 'id', 'direction' => 'desc']);
-    expect($query)->toContain('ORDER BY cart.id DESC');
-    expect($query)->not->toContain('cart.id DESC, cart.id DESC');
-
-    [$defaultQuery] = $service->getSearchQuery([]);
-    expect($defaultQuery)->toContain('ORDER BY cart.id ASC');
-
-    [$invalidQuery] = $service->getSearchQuery(['sort' => 'session_id']);
-    expect($invalidQuery)->toContain('ORDER BY cart.id ASC');
-});
-
 test('getSessionCart returns existing cart', function (): void {
     $service = new Service();
 

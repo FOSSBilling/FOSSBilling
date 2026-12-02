@@ -95,6 +95,10 @@ jobs:
       - name: Load Secrets from 1Password
         id: load-secrets
         uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+        with:
+          # Pin the 1Password CLI instead of floating on latest; kept in sync
+          # with the pin in release-sentry.yml.
+          version: '2.39.0'
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           # GitHub - FOSSBilling Automation App secrets stored in 1Password.
@@ -132,6 +136,7 @@ jobs:
         env:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           APP_USER_ID: ${{ steps.get-user-id.outputs.user-id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git apply --whitespace=fix /tmp/cs-fix-artifact/cs-fix.diff
           git add -A
@@ -143,7 +148,7 @@ jobs:
           # (e.g. 0.8-next) get automation/cs-fix-0.8-next, so sweeps from
           # different branches can't clobber each other.
           base="${GITHUB_REF_NAME}"
-          if [ "$base" = "${{ github.event.repository.default_branch }}" ]; then
+          if [ "$base" = "${DEFAULT_BRANCH}" ]; then
             head="automation/cs-fix"
             title="Apply PHP Code Styling & Quality Changes"
           else
