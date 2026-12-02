@@ -89,9 +89,9 @@ test('production discovery registers jobs only while the owning extension is act
     $module->shouldReceive('hasService')->once()->with('Jobs')->andReturn(true);
     $module->shouldReceive('getService')->once()->with('Jobs')->andReturn($provider);
     $resolveModule = $di['mod'];
-    $di['mod'] = $di->protect(static fn (string $name): Module => $name === 'jobprobe' ? $module : $resolveModule($name));
+    $di['mod'] = $di->protect(static fn (string $name): Module => $name === 'probe' ? $module : $resolveModule($name));
 
-    $extension = (new Extension())->setName('jobprobe')->setType(ExtensionType::Module->value)->setStatus(Extension::STATUS_DEACTIVATED);
+    $extension = (new Extension())->setName('probe')->setType(ExtensionType::Module->value)->setStatus(Extension::STATUS_DEACTIVATED);
     $this->entityManager->persist($extension);
     $this->entityManager->flush();
     expect(fn () => $di['job_queue']->enqueue(new RecordJobResult(1)))->toThrow(InvalidArgumentException::class);
