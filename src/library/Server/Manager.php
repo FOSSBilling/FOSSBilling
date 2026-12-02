@@ -217,6 +217,16 @@ abstract class Server_Manager
     abstract public function createAccount(Server_Account $account);
 
     /**
+     * Whether new accounts can be recovered after an interrupted creation request.
+     * Opt in only when preparation and resumption support retrying from the saved creation checkpoint.
+     * This is queried before constructing the adapter and must only report its capability.
+     */
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return false;
+    }
+
+    /**
      * Checks a new account before saving a creation checkpoint.
      * Returns true when the manager can reconcile an interrupted creation request.
      */

@@ -32,6 +32,7 @@ use Symfony\Component\Messenger\Handler\HandlersLocator;
 use Symfony\Component\Messenger\MessageBus;
 use Symfony\Component\Messenger\Middleware\HandleMessageMiddleware;
 use Symfony\Component\Messenger\Retry\MultiplierRetryStrategy;
+use Symfony\Component\Messenger\Stamp\RedeliveryStamp;
 use Symfony\Component\Messenger\Worker;
 
 final readonly class JobQueue
@@ -44,11 +45,15 @@ final readonly class JobQueue
     private JobSerializer $serializer;
     private DoctrineTransport $transport;
 
-    /** @param array<class-string, callable> $handlers */
+    /**
+     * @param array<class-string, callable> $handlers
+     * @param array<class-string, callable> $failureHandlers run with the failure transport write in the same transaction
+     */
     public function __construct(
         private EntityManagerInterface $entityManager,
         private array $handlers,
         private LoggerInterface $logger,
+        private array $failureHandlers = [],
     ) {
         $this->serializer = new JobSerializer();
         $this->transport = $this->createTransport(self::READY);
@@ -81,12 +86,28 @@ final readonly class JobQueue
             new ServiceLocator(new Container([self::READY => new MultiplierRetryStrategy(delayMilliseconds: 60_000, multiplier: 2)])),
             $this->logger,
         ));
-        $events->addSubscriber(new SendFailedMessageToFailureTransportListener(
+        $sendFailed = new SendFailedMessageToFailureTransportListener(
             new ServiceLocator(new Container([
                 self::READY => $this->createTransport(self::FAILED),
             ])),
             $this->logger,
-        ));
+        );
+        $events->addListener(WorkerMessageFailedEvent::class, function (WorkerMessageFailedEvent $event) use ($sendFailed): void {
+            if ($event->willRetry()) {
+                return;
+            }
+
+            $this->entityManager->getConnection()->transactional(function () use ($event, $sendFailed): void {
+                $sendFailed->onMessageFailed($event);
+                $envelope = $event->getEnvelope();
+                $message = $envelope->getMessage();
+                if (isset($this->failureHandlers[$message::class])) {
+                    ($this->failureHandlers[$message::class])($message, RedeliveryStamp::getRetryCountFromEnvelope($envelope) + 1);
+                    // Retire the original before the failure becomes visible to staff. Messenger's later reject is a no-op.
+                    $this->transport->reject($envelope);
+                }
+            });
+        }, -100);
 
         $hadFailures = false;
         $events->addListener(WorkerMessageHandledEvent::class, $this->entityManager->clear(...));

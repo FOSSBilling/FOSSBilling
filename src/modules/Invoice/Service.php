@@ -1307,8 +1307,8 @@ class Service implements InjectionAwareInterface
 
         if ($payGateway->getGateway() === 'Custom') {
             $actuallyPaid = null;
-            $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
-                return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
+            $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
+                return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
                     // Re-validate under the invoice lock: the invoice may have
                     // been canceled or replaced after the preflight check above.
                     // Creating the transaction record in this transaction means a
@@ -1370,6 +1370,9 @@ class Service implements InjectionAwareInterface
                         $this->creditDepositBalanceIfNeeded($invoice, $payGateway, $transactionId);
                         $this->consumeInvoiceWalletFunds($invoice);
                     }
+                    if ($execute && $actuallyPaid === true) {
+                        $this->queuePaidHostingActivations($invoice);
+                    }
                     if ($result && $transaction instanceof Transaction) {
                         $transaction->setAmount((string) $invoiceTotal);
                         $transaction->setCurrency($invoice->getCurrency());
@@ -1412,8 +1415,8 @@ class Service implements InjectionAwareInterface
         // Notifications follow. Gated on the payment having happened
         // in this call, as above.
         $actuallyPaid = null;
-        $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
-            return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
+        $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
+            return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
                 $state = $this->lockAndRefreshInvoice($invoice);
                 if ($state['status'] === Invoice::STATUS_PAID) {
                     return false;
@@ -1430,6 +1433,9 @@ class Service implements InjectionAwareInterface
                     $this->creditDepositBalanceIfNeeded($invoice, $payGateway, $transactionId);
                     $this->consumeInvoiceWalletFunds($invoice);
                 }
+                if ($execute && $actuallyPaid === true) {
+                    $this->queuePaidHostingActivations($invoice);
+                }
 
                 return $result;
             });
@@ -1445,6 +1451,14 @@ class Service implements InjectionAwareInterface
         }
 
         return $paid;
+    }
+
+    private function queuePaidHostingActivations(Invoice $invoice): void
+    {
+        $items = $this->di['mod_service']('Invoice', 'InvoiceItem');
+        foreach ($this->getInvoiceItemRepository()->findByInvoiceId((int) $invoice->getId()) as $item) {
+            $items->queuePaidHostingActivation($item);
+        }
     }
 
     /** Settle an existing manually approved transaction without crediting its
@@ -6227,7 +6241,7 @@ class Service implements InjectionAwareInterface
                         'SELECT status FROM invoice_item WHERE id = :id' . RowLock::suffix($connection),
                         ['id' => (int) ($item['id'] ?? 0)]
                     );
-                    if (in_array($status, [InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_FAILED], true)) {
+                    if (in_array($status, [InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_FAILED, InvoiceItem::STATUS_QUEUED], true)) {
                         return;
                     }
 

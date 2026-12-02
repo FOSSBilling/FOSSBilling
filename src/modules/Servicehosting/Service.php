@@ -355,6 +355,33 @@ class Service implements InjectionAwareInterface
         ];
     }
 
+    public function supportsResumableAccountCreation(Order $order): bool
+    {
+        $config = $order->getConfig() ?? [];
+        if (!empty($config['import'])) {
+            return false;
+        }
+
+        $model = $this->di['mod_service']('order')->getOrderService($order);
+        $server = $model instanceof ServiceHosting
+            ? $model->getServiceHostingServer()
+            : $this->getServiceHostingServerRepository()->find((int) ($config['server_id'] ?? 0));
+
+        $manager = $server?->getManager();
+        if ($manager === null) {
+            return false;
+        }
+
+        try {
+            $class = $this->di['server_manager_class']($manager);
+
+            return $class !== null && $class::supportsResumableAccountCreation();
+        } catch (\Throwable) {
+            // A broken adapter is reported at activation, after the payment is recorded.
+            return false;
+        }
+    }
+
     /**
      * @throws BaseException
      *
