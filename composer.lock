@@ -162,20 +162,20 @@
         },
         {
             "name": "dicebear/core",
-            "version": "v11.0.0",
+            "version": "v11.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/dicebear/dicebear-php.git",
-                "reference": "e921eee4523cd8edcab2aeea42558d1f0695d931"
+                "reference": "320907c5f99aed64bf6c03136c58b38aaab30629"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/dicebear/dicebear-php/zipball/e921eee4523cd8edcab2aeea42558d1f0695d931",
-                "reference": "e921eee4523cd8edcab2aeea42558d1f0695d931",
+                "url": "https://api.github.com/repos/dicebear/dicebear-php/zipball/320907c5f99aed64bf6c03136c58b38aaab30629",
+                "reference": "320907c5f99aed64bf6c03136c58b38aaab30629",
                 "shasum": ""
             },
             "require": {
-                "dicebear/schema": "^3.0.0",
+                "dicebear/schema": "^3.1.0",
                 "ext-mbstring": "*",
                 "opis/json-schema": "^2.6",
                 "php": ">=8.2"
@@ -202,23 +202,23 @@
                 "svg"
             ],
             "support": {
-                "source": "https://github.com/dicebear/dicebear-php/tree/v11.0.0"
+                "source": "https://github.com/dicebear/dicebear-php/tree/v11.1.0"
             },
-            "time": "2026-11-25T16:35:04+00:00",
-            "published-time": "2026-11-25T16:35:10+00:00"
+            "time": "2026-12-01T07:52:28+00:00",
+            "published-time": "2026-12-01T08:25:12+00:00"
         },
         {
             "name": "dicebear/schema",
-            "version": "v3.0.0",
+            "version": "v3.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/dicebear/schema.git",
-                "reference": "880b8db992ad97ea2e360b26c1d65d7f3a2e03f8"
+                "reference": "827ff53b31ed6282e6797d20fd621e462cbad8ad"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/dicebear/schema/zipball/880b8db992ad97ea2e360b26c1d65d7f3a2e03f8",
-                "reference": "880b8db992ad97ea2e360b26c1d65d7f3a2e03f8",
+                "url": "https://api.github.com/repos/dicebear/schema/zipball/827ff53b31ed6282e6797d20fd621e462cbad8ad",
+                "reference": "827ff53b31ed6282e6797d20fd621e462cbad8ad",
                 "shasum": ""
             },
             "type": "library",
@@ -238,21 +238,21 @@
                 "issues": "https://github.com/dicebear/schema/issues",
                 "source": "https://github.com/dicebear/schema"
             },
-            "time": "2026-11-25T15:48:28+00:00",
-            "published-time": "2026-11-25T15:49:22+00:00"
+            "time": "2026-11-30T21:24:18+00:00",
+            "published-time": "2026-11-30T21:25:10+00:00"
         },
         {
             "name": "dicebear/styles",
-            "version": "v11.0.0",
+            "version": "v11.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/dicebear/styles.git",
-                "reference": "1873bd8f4d0876742716c589345f847d60632b16"
+                "reference": "5e0ecf9b325c3bbfaae192451232aa491bdff454"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/dicebear/styles/zipball/1873bd8f4d0876742716c589345f847d60632b16",
-                "reference": "1873bd8f4d0876742716c589345f847d60632b16",
+                "url": "https://api.github.com/repos/dicebear/styles/zipball/5e0ecf9b325c3bbfaae192451232aa491bdff454",
+                "reference": "5e0ecf9b325c3bbfaae192451232aa491bdff454",
                 "shasum": ""
             },
             "type": "library",
@@ -260,10 +260,10 @@
             "description": "Official DiceBear avatar styles.",
             "support": {
                 "issues": "https://github.com/dicebear/styles/issues",
-                "source": "https://github.com/dicebear/styles/tree/v11.0.0"
+                "source": "https://github.com/dicebear/styles/tree/v11.1.0"
             },
-            "time": "2026-11-25T16:02:22+00:00",
-            "published-time": "2026-11-25T16:04:30+00:00"
+            "time": "2026-12-01T07:37:13+00:00",
+            "published-time": "2026-12-01T07:38:36+00:00"
         },
         {
             "name": "doctrine/collections",
@@ -9033,16 +9033,16 @@
         },
         {
             "name": "phpstan/phpdoc-parser",
-            "version": "2.5.2",
+            "version": "2.6.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/phpstan/phpdoc-parser.git",
-                "reference": "6ff7128c3f4cf98cc94fab3f5a84450a1e336b98"
+                "reference": "516c0ce982f41343e4bb18dd6aa503a2d1fa72d0"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/phpstan/phpdoc-parser/zipball/6ff7128c3f4cf98cc94fab3f5a84450a1e336b98",
-                "reference": "6ff7128c3f4cf98cc94fab3f5a84450a1e336b98",
+                "url": "https://api.github.com/repos/phpstan/phpdoc-parser/zipball/516c0ce982f41343e4bb18dd6aa503a2d1fa72d0",
+                "reference": "516c0ce982f41343e4bb18dd6aa503a2d1fa72d0",
                 "shasum": ""
             },
             "require": {
@@ -9074,10 +9074,10 @@
             "description": "PHPDoc parser with support for nullable, intersection and generic types",
             "support": {
                 "issues": "https://github.com/phpstan/phpdoc-parser/issues",
-                "source": "https://github.com/phpstan/phpdoc-parser/tree/2.5.2"
+                "source": "https://github.com/phpstan/phpdoc-parser/tree/2.6.0"
             },
-            "time": "2026-12-01T11:20:02+00:00",
-            "published-time": "2026-12-01T11:21:25+00:00"
+            "time": "2026-12-01T16:31:50+00:00",
+            "published-time": "2026-12-01T16:33:19+00:00"
         },
         {
             "name": "phpstan/phpstan",
