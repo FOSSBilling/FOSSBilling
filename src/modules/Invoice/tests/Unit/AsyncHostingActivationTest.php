@@ -687,11 +687,22 @@ test('staff create and activate queues WHM and its explicit add-ons without an i
         ->and($em->find(Order::class, $firstAddon)->getStatus())->toBe(Order::STATUS_PENDING_SETUP)
         ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
         ->and($this->calls)->toBe([]);
-    expect($this->di['job_queue']->run(10, 60))->toBeTrue()
+
+    $secondAddon = null;
+    $clientId = $client->getId();
+    $addonProductId = $addonProduct->getId();
+    $events = new SymfonyEventDispatcher();
+    $events->addListener(AfterAdminOrderActivateEvent::class, static function (AfterAdminOrderActivateEvent $event) use ($em, $orders, $clientId, $addonProductId, $addonOptions, $firstAddon, &$secondAddon): void {
+        if ($event->orderId === $firstAddon) {
+            $secondAddon = $orders->createOrder($em->find(Client::class, $clientId), $em->find(Product::class, $addonProductId), $addonOptions);
+        }
+    });
+    $this->di['event_dispatcher'] = $events;
+    expect($this->di['job_queue']->run(2, 60))->toBeTrue()
         ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$orderId]))->toBe(Order::STATUS_ACTIVE)
-        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$firstAddon]))->toBe(Order::STATUS_ACTIVE);
-    $secondAddon = $orders->createOrder($em->find(Client::class, $client->getId()), $em->find(Product::class, $addonProduct->getId()), $addonOptions);
-    expect($em->find(Order::class, $secondAddon)->getStatus())->toBe(Order::STATUS_PENDING_SETUP)
+        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$firstAddon]))->toBe(Order::STATUS_ACTIVE)
+        ->and($secondAddon)->toBeInt()
+        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$secondAddon]))->toBe(Order::STATUS_PENDING_SETUP)
         ->and($this->di['job_queue']->run(1, 60))->toBeTrue()
         ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$secondAddon]))->toBe(Order::STATUS_ACTIVE)
         ->and(array_count_values($this->calls)['createacct'])->toBe(1);

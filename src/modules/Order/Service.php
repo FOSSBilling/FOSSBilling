@@ -1536,7 +1536,9 @@ class Service implements InjectionAwareInterface
             }
         }
         if ($finished !== []) {
-            $this->storeDeferredHostingAddons($parent, array_values(array_diff($deferred, $finished)));
+            // Activation listeners can add work while this worker holds the reentrant parent lock.
+            $current = $this->getDeferredHostingAddons($parent) ?? [];
+            $this->storeDeferredHostingAddons($parent, array_values(array_diff($current, $finished)));
         }
         if ($failure !== null) {
             throw $failure;
@@ -2559,7 +2561,11 @@ class Service implements InjectionAwareInterface
                     throw new InformationException('Scheduled cancellation requires a committed claim before external actions.');
                 }
 
-                return $this->cancelWithRecovery($order, $reason, (bool) $skipEvent);
+                return $this->withLifecycleLock($order, function () use ($order, $reason, $skipEvent): bool {
+                    $this->di['em']->refresh($order);
+
+                    return $this->cancelWithRecovery($order, $reason, (bool) $skipEvent);
+                });
             }
 
             if ($order->isGroupMaster() && $order->getServiceType() === \Box\Mod\Product\Service::HOSTING) {
@@ -2693,7 +2699,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    /** Serialize provider scheduling with local renewal and expiry edits. */
+    /** Acquire the cancellation schedule lock before the order lifecycle lock. */
     public function withCancellationScheduleLock(Order $order, callable $operation, int $timeoutSeconds = 30): mixed
     {
         $connection = $this->di['em']->getConnection();
@@ -2718,12 +2724,8 @@ class Service implements InjectionAwareInterface
         if ($connection->isTransactionActive()) {
             throw new InformationException('Scheduled cancellation requires a committed claim before external actions.');
         }
-        $name = 'fb:scheduled-cancel:' . $this->orderId($order);
-        if (!NamedLock::acquire($connection, $name, 30)) {
-            throw new InformationException('Scheduled cancellation is already being processed.');
-        }
 
-        try {
+        return $this->withCancellationScheduleLock($order, function () use ($order, $reason, $connection): bool {
             $this->di['em']->refresh($order);
             $meta = $this->getOrderMetaRepository()->getPairsForOrder($this->orderId($order));
             if (($meta[self::META_SCHEDULED_CANCEL_CLAIM] ?? null) === '2') {
@@ -2760,11 +2762,10 @@ class Service implements InjectionAwareInterface
             }
 
             return $this->finalizeCancellationAfterClaim($order, $reason);
-        } finally {
-            NamedLock::release($connection, $name);
-        }
+        });
     }
 
+    /** The caller holds both the cancellation schedule and order lifecycle locks. */
     protected function finalizeCancellationAfterClaim(Order $order, $reason = null, bool $skipEvent = false): bool
     {
         $orderId = $this->orderId($order);
@@ -3184,12 +3185,8 @@ class Service implements InjectionAwareInterface
         if ($connection->isTransactionActive()) {
             throw new InformationException('Scheduled cancellation requires a committed claim before external actions.');
         }
-        $name = 'fb:scheduled-cancel:' . $this->orderId($order);
-        if (!NamedLock::acquire($connection, $name, 30)) {
-            throw new InformationException('Scheduled cancellation is already being processed.');
-        }
 
-        try {
+        return $this->withCancellationScheduleLock($order, function () use ($order, $connection): bool {
             $this->di['em']->refresh($order);
             $meta = $this->getOrderMetaRepository()->getPairsForOrder($this->orderId($order));
             if (($meta[self::META_CANCEL_AT_PERIOD_END] ?? null) !== '1') {
@@ -3248,9 +3245,7 @@ class Service implements InjectionAwareInterface
             $this->di['mod_service']('Invoice', 'Subscription')->cancelForOrder($order);
 
             return $this->finalizeCancellationAfterClaim($order, 'Cancellation requested at end of period');
-        } finally {
-            NamedLock::release($connection, $name);
-        }
+        });
     }
 
     /** The old split acknowledgement could leave claim 2 after its schedule
