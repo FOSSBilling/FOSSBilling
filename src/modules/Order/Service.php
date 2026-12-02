@@ -47,6 +47,7 @@ use Box\Mod\Order\Event\BeforeAdminOrderSuspendEvent;
 use Box\Mod\Order\Event\BeforeAdminOrderUncancelEvent;
 use Box\Mod\Order\Event\BeforeAdminOrderUnsuspendEvent;
 use Box\Mod\Order\Event\BeforeAdminOrderUpdateEvent;
+use Box\Mod\Order\Job\ActivateHostingOrder;
 use Box\Mod\Order\Repository\OrderMetaRepository;
 use Box\Mod\Order\Repository\OrderRepository;
 use Box\Mod\Order\Repository\OrderStatusRepository;
@@ -1378,6 +1379,66 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
+    public function supportsQueuedHostingActivation(Order $order): bool
+    {
+        if ($order->getServiceType() !== \Box\Mod\Product\Service::HOSTING || (!empty($order->getGroupId()) && !$order->isGroupMaster())
+            || !$this->di['mod_service']('Servicehosting')->supportsResumableAccountCreation($order)) {
+            return false;
+        }
+
+        // Activating a group master can also provision add-ons on other providers.
+        return !$order->isGroupMaster() || $this->getOrderAddonsList($order) === [];
+    }
+
+    /** Commit checkout and the job together. */
+    public function queueHostingActivation(Order $order): bool
+    {
+        if (!$this->supportsQueuedHostingActivation($order)) {
+            return false;
+        }
+
+        if (!$this->di['em']->getConnection()->isTransactionActive() || $order->getId() === null) {
+            throw new \LogicException('Queue hosting activation in the transaction that creates the order.');
+        }
+
+        $this->di['job_queue']->enqueue(new ActivateHostingOrder($this->orderId($order)));
+
+        return true;
+    }
+
+    public function activateQueuedHostingOrder(int $orderId): void
+    {
+        if ($this->di['em']->getConnection()->isTransactionActive()) {
+            throw new \LogicException('Hosting activation requires a committed order before provisioning.');
+        }
+
+        $this->withLifecycleLock($orderId, function () use ($orderId): void {
+            $order = $this->getOrderRepository()->find($orderId);
+            if (!$order instanceof Order) {
+                return;
+            }
+            $this->refreshLockedOrder($order);
+            if (!in_array($order->getStatus(), [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP], true)) {
+                return;
+            }
+
+            $this->assertOrderNotDeleting($order);
+            if (!$this->supportsQueuedHostingActivation($order)) {
+                throw new InformationException('The queued order no longer supports resumable hosting activation.');
+            }
+
+            $this->activateOrderLocked($order, []);
+        });
+    }
+
+    public function failQueuedHostingActivation(int $orderId): void
+    {
+        $this->di['em']->getConnection()->update('client_order', ['status' => Order::STATUS_FAILED_SETUP, 'updated_at' => date('Y-m-d H:i:s')], [
+            'id' => $orderId,
+            'status' => Order::STATUS_PENDING_SETUP,
+        ]);
+    }
+
     public function activateOrder(Order $order, $data = []): bool
     {
         if (!empty($data['force']) && $order->getId() !== null) {
@@ -2669,9 +2730,9 @@ class Service implements InjectionAwareInterface
         DeletionRecovery::assertNotHeld($this->di['em']->getConnection(), $orderId, $lockRow);
     }
 
-    public function withLifecycleLock(Order $order, \Closure $operation): mixed
+    public function withLifecycleLock(Order|int $order, \Closure $operation): mixed
     {
-        $id = $this->orderId($order);
+        $id = $order instanceof Order ? $this->orderId($order) : $order;
         $connection = $this->di['em']->getConnection();
         $key = spl_object_id($connection) . ':' . $id;
         if (isset(self::$lifecycleLocks[$key])) {

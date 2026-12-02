@@ -10,6 +10,7 @@ declare(strict_types=1);
  */
 
 use Box\Mod\Invoice\Job\ActivatePaidHostingOrder;
+use Box\Mod\Order\Job\ActivateHostingOrder;
 use Doctrine\ORM\EntityManager;
 use FOSSBilling\Core\Cache\CacheFactory;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
@@ -108,6 +109,9 @@ $di['job_handlers'] = [
     ActivatePaidHostingOrder::class => static function (ActivatePaidHostingOrder $job) use ($di): void {
         $di['mod_service']('Invoice', 'InvoiceItem')->activateQueuedHostingOrder($job);
     },
+    ActivateHostingOrder::class => static function (ActivateHostingOrder $job) use ($di): void {
+        $di['mod_service']('Order')->activateQueuedHostingOrder($job->orderId);
+    },
 ];
 $di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(
     $container['em'],
@@ -116,6 +120,9 @@ $di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueu
     failureHandlers: [
         ActivatePaidHostingOrder::class => static function (ActivatePaidHostingOrder $job, int $attempts) use ($container): void {
             $container['mod_service']('Invoice', 'InvoiceItem')->failQueuedHostingActivation($job, $attempts);
+        },
+        ActivateHostingOrder::class => static function (ActivateHostingOrder $job) use ($container): void {
+            $container['mod_service']('Order')->failQueuedHostingActivation($job->orderId);
         },
     ],
 ));

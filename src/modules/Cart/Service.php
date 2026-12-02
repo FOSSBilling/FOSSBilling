@@ -1291,33 +1291,39 @@ class Service implements InjectionAwareInterface
                     $promoProductService->createCheckoutPromoRedemptionsForPromos($effectivePromos, $client, $orders, $checkoutInvoice, $redemptionStatus, $discountsByOrderAndPromo);
                 }
 
-                // Activate orders after the checkout state is durably persisted.
-                // Staff checkouts can opt out, leaving orders pending setup.
+                // Staff checkouts can leave orders pending setup.
                 $orderService = $this->di['mod_service']('Order');
                 $ids = [];
+                $inlineActivations = [];
                 foreach ($orders as $order) {
                     $ids[] = $order->getId();
                     if (!$activate) {
                         continue;
                     }
-                    $oa = $orderService->toApiArray($order, false, $client);
-                    $product = $this->getProductService()->findProductById((int) $oa['product_id']);
+                    $product = $this->getProductService()->findProductById((int) $order->getProductId());
 
+                    $shouldActivate = match ($product->getSetup()) {
+                        ProductService::SETUP_AFTER_ORDER => true,
+                        ProductService::SETUP_AFTER_PAYMENT => $ca['total'] <= 0
+                            ? $orderService->getTotal($order) - ($order->getDiscount() ?? 0) <= 0
+                            : $invoiceModel?->getStatus() === Invoice::STATUS_PAID,
+                        default => false,
+                    };
+                    if (!$shouldActivate) {
+                        continue;
+                    }
+
+                    if ($order->getServiceType() === ProductService::HOSTING && $orderService->queueHostingActivation($order)) {
+                        continue;
+                    }
+
+                    $inlineActivations[] = $order;
+                }
+
+                // Finish writing jobs before any synchronous activation can call a provider.
+                foreach ($inlineActivations as $order) {
                     try {
-                        if ($product->getSetup() == ProductService::SETUP_AFTER_ORDER) {
-                            $orderService->activateOrder($order);
-                        }
-
-                        if ($ca['total'] <= 0 && $product->getSetup() == ProductService::SETUP_AFTER_PAYMENT && $oa['total'] - $oa['discount'] <= 0) {
-                            $orderService->activateOrder($order);
-                        }
-
-                        $isPaid = $invoiceModel instanceof Invoice
-                            && $invoiceModel->getStatus() === Invoice::STATUS_PAID;
-
-                        if ($ca['total'] > 0 && $product->getSetup() == ProductService::SETUP_AFTER_PAYMENT && $isPaid) {
-                            $orderService->activateOrder($order);
-                        }
+                        $orderService->activateOrder($order);
                     } catch (\Throwable $e) {
                         // An escaped failure here would roll back the whole
                         // wrapInTransaction() below, including every order
