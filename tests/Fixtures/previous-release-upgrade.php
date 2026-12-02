@@ -19,6 +19,8 @@ define('PATH_CACHE', PATH_DATA . '/cache');
 define('PATH_CONFIG', PATH_ROOT . '/config.php');
 define('PATH_MODS', PATH_ROOT . '/modules');
 define('PATH_THEMES', PATH_ROOT . '/themes');
+// Mirrors src/load.php: update patches may clean up extension bundles.
+define('PATH_EXTENSIONS', PATH_ROOT . '/extensions');
 define('PATH_LIBRARY', PATH_ROOT . '/library');
 define('PATH_CORE', PATH_ROOT . '/core');
 define('PATH_VENDOR', dirname(__DIR__, 2) . '/src/vendor');
