@@ -283,6 +283,11 @@ class Server_Manager_Whm extends Server_Manager
         return $result;
     }
 
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return true;
+    }
+
     public function prepareAccountCreation(Server_Account $account): bool
     {
         if ($this->findProvisioningAccount($account) !== null) {

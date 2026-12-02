@@ -161,14 +161,14 @@ class ServiceInvoiceItem implements InjectionAwareInterface
     public function queuePaidHostingActivation(InvoiceItem $item): void
     {
         if ($item->getStatus() === InvoiceItem::STATUS_PENDING_SETUP) {
-            $order = $this->findWhmActivationOrder($item, Order::STATUS_PENDING_SETUP);
+            $order = $this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP);
             if ($order instanceof Order) {
                 $this->enqueueHostingActivation($item, $order);
             }
         }
     }
 
-    private function findWhmActivationOrder(InvoiceItem $item, string ...$statuses): ?Order
+    private function findResumableHostingOrder(InvoiceItem $item, string ...$statuses): ?Order
     {
         if ($item->getType() !== InvoiceItem::TYPE_ORDER || $item->getTask() !== InvoiceItem::TASK_ACTIVATE
             || $item->getInvoice()?->getStatus() !== Invoice::STATUS_PAID) {
@@ -183,7 +183,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
 
         $product = $order->getProductId() === null ? null : $em->find(Product::class, $order->getProductId());
         if (!$product instanceof Product || $product->getSetup() !== \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT
-            || !$this->di['mod_service']('servicehosting')->isWhmAccountCreation($order)) {
+            || !$this->di['mod_service']('servicehosting')->supportsResumableAccountCreation($order)) {
             return null;
         }
 
@@ -240,8 +240,8 @@ class ServiceInvoiceItem implements InjectionAwareInterface
 
             $em->refresh($order);
             if ($order->getStatus() !== Order::STATUS_ACTIVE) {
-                if ($this->findWhmActivationOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP) === null) {
-                    throw new \FOSSBilling\Core\Exception\InformationException('The queued order is no longer eligible for WHM account creation.');
+                if ($this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP) === null) {
+                    throw new \FOSSBilling\Core\Exception\InformationException('The queued order is no longer eligible for resumable hosting activation.');
                 }
 
                 // Keep the hosting checkpoint durable across provider calls and process restarts.
@@ -742,7 +742,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             }
         }
 
-        $order = $this->findWhmActivationOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_ACTIVE);
+        $order = $this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_ACTIVE);
         $em = $this->di['em'];
         if ($order instanceof Order) {
             $this->di['mod_service']('Order')->withLifecycleLock($order, function () use ($em, $item, $order): void {

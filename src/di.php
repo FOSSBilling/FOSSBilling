@@ -628,16 +628,12 @@ $di['update_readiness'] = new FOSSBilling\Core\Update\ReadinessCheck(
     \PATH_CONFIG,
 );
 
-/*
- * Creates a new server manager object and returns it.
- *
- * @param string $manager The name of the server manager to create.
- * @param array $config The configuration options for the server manager.
- *
- * @return \Server_Manager The new server manager object that was just created.
- */
-$di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
-    $managerName = ucfirst((string) $manager);
+// Resolve adapter capabilities without initializing the server manager.
+$di['server_manager_class'] = $di->protect(static function (string $manager) use ($di): ?string {
+    $managerName = ucfirst($manager);
+    if (preg_match('/\A[A-Za-z0-9_\x80-\xff]+\z/', $managerName) !== 1) {
+        return null;
+    }
     $class = sprintf('Server_Manager_%s', $managerName);
 
     if (!class_exists($class)) {
@@ -647,10 +643,16 @@ $di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
         }
     }
 
-    $s = new $class($config);
-    $s->setLog($di['logger']);
+    return is_subclass_of($class, Server_Manager::class) ? $class : null;
+});
 
-    return $s;
+$di['server_manager'] = $di->protect(static function ($manager, $config) use ($di): Server_Manager {
+    $class = $di['server_manager_class']((string) $manager);
+    if ($class === null) {
+        throw new FOSSBilling\Core\Exception\BaseException('Server manager :adapter is invalid.', [':adapter' => $manager]);
+    }
+
+    return (new $class($config))->setLog($di['logger']);
 });
 
 /*

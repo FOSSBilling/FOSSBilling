@@ -41,16 +41,24 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
     $di['logger'] = new Logger();
     $di['session'] = new Session(new SymfonySession(new MockArraySessionStorage()));
     $di['event_dispatcher'] = new EventDispatcher(static fn (): array => ['invoice'], $di['mod_service']);
-    $di['server_manager'] = $di->protect(static fn (string $name, array $config): Server_Manager_Whm => new class($config, $http) extends Server_Manager_Whm {
-        public function __construct(array $config, private readonly HttpClientInterface $http)
-        {
-            parent::__construct($config);
+    $serverManager = $di['server_manager'];
+    $di['server_manager'] = $di->protect(static function (string $name, array $config) use ($connection, $http, $serverManager): Server_Manager {
+        expect($connection->isTransactionActive())->toBeFalse();
+        if ($name !== 'Whm') {
+            return $serverManager($name, $config);
         }
 
-        public function getHttpClient(): HttpClientInterface
-        {
-            return $this->http;
-        }
+        return new class($config, $http) extends Server_Manager_Whm {
+            public function __construct(array $config, private readonly HttpClientInterface $http)
+            {
+                parent::__construct($config);
+            }
+
+            public function getHttpClient(): HttpClientInterface
+            {
+                return $this->http;
+            }
+        };
     });
 
     return $di;
@@ -95,6 +103,7 @@ beforeEach(function (): void {
     $gateway = (new PayGateway())->setGateway('Custom')->setEnabled(true);
     $product = (new Product())->setType('hosting');
     $server = (new ServiceHostingServer())->setManager('Whm')->setHostname('whm.example.test')->setUsername('admin')->setPassword('test-password')->setPasswordLength(12);
+    $this->server = $server;
     $plan = (new ServiceHostingHp())->setName('basic');
     foreach ([$client, $gateway, $product, $server, $plan, (new Currency('USD'))->setIsDefault(true)] as $record) {
         $em->persist($record);
@@ -133,6 +142,17 @@ test('admin payment queues WHM activation atomically and ignores a duplicate pay
     expect($invoiceService->doBatchPaidInvoiceActivation())->toBeTrue()
         ->and($this->calls)->toBe([]);
 })->with(['Custom', 'Stripe']);
+
+test('an adapter without resumable account creation still activates inline', function (): void {
+    $this->server->setManager('Custom');
+    $this->di['em']->flush();
+
+    expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment))->toBeTrue()
+        ->and($this->invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($this->order->getStatus())->toBe(Order::STATUS_ACTIVE)
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_EXECUTED)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
+});
 
 test('admin payment without execution leaves the item available to legacy cron', function (): void {
     $invoiceService = $this->di['mod_service']('invoice');
