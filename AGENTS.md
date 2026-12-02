@@ -15,14 +15,11 @@ FOSSBilling is a free and open-source billing and client management solution des
     * Twig environments are created via `TwigFactory` at `src/core/Twig/TwigFactory.php`.
     * Three environment types: **admin**, **client**, and **email** (sandboxed for security).
     * Email templates use a sandboxed environment (`EmailPolicy.php`) that restricts allowed tags/filters/functions.
-  * [RedBeanPHP](https://redbeanphp.com/): ORM for database interactions in legacy modules.
-  * [Doctrine DBAL/ORM](https://doctrine-project.org/): ORM and DBAL for modern modules.
-    * FOSSBilling is in the process of migrating modules and core parts from RedBeanPHP to Doctrine one by one.
+  * [Doctrine DBAL/ORM](https://doctrine-project.org/) provides the application's ORM and database abstraction layer.
+    * The migration from RedBeanPHP is complete. [PR #4152](https://github.com/FOSSBilling/FOSSBilling/pull/4152) removed the dependency and test helpers.
     * The entity manager is available as `$di['em']`. It comes from the EntityManagerFactory in `/src/core/Doctrine/EntityManagerFactory.php`.
     * Entities and repositories reside under `/src/modules/*/Entity/{Entity}.php` and `/src/modules/*/Repository/{EntityRepository}.php`.
-    * The FOSSBilling project is in the process of gradually phasing out RedBeanPHP in favor of Doctrine ORM.
-    * When writing new pieces of code, avoid RedBeanPHP.
-    * If you are assisting with the migration from RedBeanPHP to Doctrine, do your best to keep compatibility with the existing table structure.
+    * Preserve compatibility with existing database schemas when changing Doctrine mappings or queries.
     * When refactoring API endpoints, check how the `$di['pager']` works in `src/core/Pagination/Service.php`. `paginateDoctrineQuery()` replaces `getPaginatedResultSet()` for entities that implement `ApiArrayInterface`; use `paginateMappedQuery()` when the API shape needs service-context mapping (identity/deep flags, cross-module lookups, joined scalars).
     * Id and foreign-key columns are `Types::BIGINT` almost everywhere (matching `bigint(20)` in `src/install/sql/structure.sql`), typed `?int` on the PHP side, not `int|string`. This is intentional, not an oversight: `Doctrine\DBAL\Types\BigIntType::convertToPHPValue()` only widens to `string` when a value doesn't fit PHP's native `int`, which cannot happen here — MySQL's signed `BIGINT` range matches PHP's native 64-bit `int` range exactly, none of these columns are `UNSIGNED`, and Composer enforces a 64-bit PHP 8.3+ runtime through the `php-64bit` platform requirement. Keep new id/FK columns `Types::BIGINT`/`?int` for consistency, and cross-reference `structure.sql` before ever declaring one `Types::INTEGER` — a narrower id/FK column than the primary key it references is a real bug (see issue #4187), not a cosmetic mismatch.
   * [Monolog](https://github.com/Seldaek/monolog): Logging framework. Used via `$di['logger']` (`/src/core/Logging/Factory.php`).

@@ -199,10 +199,16 @@ class Service implements InjectionAwareInterface
 
     public function getSearchQuery($data): array
     {
-        $sql = 'SELECT m.*, a.id as staff_id, a.email as staff_email, a.name as staff_name, CONCAT_WS(" ", c.first_name, c.last_name) as client_name, c.email as client_email
+        $platform = $this->di['em']->getConnection()->getDatabasePlatform();
+        $clientName = $platform->getConcatExpression(
+            "COALESCE(c.first_name, '')",
+            "CASE WHEN c.first_name IS NOT NULL AND c.last_name IS NOT NULL THEN ' ' ELSE '' END",
+            "COALESCE(c.last_name, '')",
+        );
+        $sql = "SELECT m.*, a.id as staff_id, a.email as staff_email, a.name as staff_name, $clientName as client_name, c.email as client_email
                 FROM activity_system as m
                 left join admin as a on a.id = m.admin_id
-                left join client as c on c.id = m.client_id';
+                left join client as c on c.id = m.client_id";
 
         $params = [];
         $search = $data['search'] ?? null;

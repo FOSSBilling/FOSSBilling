@@ -67,15 +67,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $orderConfig = $this->getDi()['mod']('order')->getConfig();
         $data['hide_addons'] = (isset($orderConfig['show_addons']) && $orderConfig['show_addons']) ? 0 : 1;
 
-        [$sql, $params] = $this->getService()->getSearchQuery($data);
-        $resultSet = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, Options::fromArray($data));
-
-        $resultSet['list'] = $this->getService()->getBatchForApi(
-            array_column($resultSet['list'], 'id'),
-            $this->getIdentity()
-        );
-
-        return $resultSet;
+        return $this->getService()->getPaginatedList($data, $this->getIdentity());
     }
 
     /**

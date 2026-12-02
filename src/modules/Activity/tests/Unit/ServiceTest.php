@@ -49,6 +49,7 @@ test('dependency injection', function (): void {
 
 test('get search query', function (array $filterKey, string $search, bool $expected): void {
     $di = container();
+    $di['em']->getConnection()->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
     $service = new Box\Mod\Activity\Service();
     $service->setDi($di);
     $result = $service->getSearchQuery($filterKey);
@@ -59,6 +60,7 @@ test('get search query', function (array $filterKey, string $search, bool $expec
 
 test('get search query applies allowlisted sort', function (): void {
     $di = container();
+    $di['em']->getConnection()->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
     $service = new Box\Mod\Activity\Service();
     $service->setDi($di);
 

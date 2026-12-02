@@ -14,51 +14,25 @@ use Box\Mod\Cart\Entity\Cart;
 
 use function Tests\Helpers\container;
 
-test('getList returns array', function (): void {
-    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
-
-    $simpleResultArr = [
-        'list' => [
-            ['id' => 1],
-        ],
-    ];
-
-    $paginatorMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
-    $paginatorMock
-    ->shouldReceive('getPaginatedResultSet')
-    ->atLeast()->once()
-    ->andReturn($simpleResultArr);
-
-    $serviceMock = Mockery::mock(Box\Mod\Cart\Service::class)->makePartial();
-    $serviceMock->shouldReceive('getSearchQuery')->atLeast()->once()
-        ->andReturn(['query', []]);
-    $serviceMock
-    ->shouldReceive('toApiArray')
-    ->atLeast()->once()
-    ->andReturn([]);
-
+test('getList maps carts from shared Doctrine pagination', function (): void {
+    $api = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+    $data = ['sort' => 'id', 'direction' => 'desc'];
     $cart = new Cart();
-    $cartReflection = new ReflectionProperty($cart, 'id');
-    $cartReflection->setValue($cart, 1);
-
-    $cartRepo = Mockery::mock(Box\Mod\Cart\Repository\CartRepository::class);
-    $cartRepo->shouldReceive('find')->atLeast()->once()->with(1)->andReturn($cart);
-
-    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
-    $emMock->shouldReceive('getRepository')->with(Cart::class)->andReturn($cartRepo);
-
+    $query = Mockery::mock(Doctrine\ORM\QueryBuilder::class);
+    $repository = Mockery::mock(Box\Mod\Cart\Repository\CartRepository::class);
+    $repository->expects('getSearchQueryBuilder')->with($data)->andReturn($query);
+    $service = Mockery::mock(Box\Mod\Cart\Service::class);
+    $service->expects('toApiArray')->with($cart)->andReturn(['id' => 42]);
+    $pager = Mockery::mock(FOSSBilling\Core\Pagination\Service::class);
+    $pager->expects('paginateMappedQuery')->with($query, Mockery::type(FOSSBilling\Core\Pagination\Options::class), Mockery::type(Closure::class))
+        ->andReturnUsing(static fn ($query, $options, $map): array => ['list' => [$map($cart)]]);
     $di = container();
-    $di['pager'] = $paginatorMock;
-    $di['em'] = $emMock;
+    $di['em']->shouldReceive('getRepository')->with(Cart::class)->andReturn($repository);
+    $di['pager'] = $pager;
+    $api->setDi($di);
+    $api->setService($service);
 
-    $adminApi->setDi($di);
-
-    $adminApi->setService($serviceMock);
-
-    $data = [];
-    $result = $adminApi->get_list($data);
-
-    expect($result)->toBeArray();
+    expect($api->get_list($data))->toBe(['list' => [['id' => 42]]]);
 });
 
 test('get returns array', function (): void {

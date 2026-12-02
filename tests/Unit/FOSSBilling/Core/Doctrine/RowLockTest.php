@@ -39,3 +39,14 @@ test('suffix is empty for SQLite, which has no FOR UPDATE clause', function (): 
 
     expect(RowLock::suffix($connection))->toBe('');
 });
+
+test('aggregateSuffix requests a current read on MySQL and MariaDB', function (string $platformClass, string $expected): void {
+    $connection = connectionWithPlatform(Mockery::mock($platformClass));
+
+    expect(RowLock::aggregateSuffix($connection))->toBe($expected);
+})->with([
+    [MySQLPlatform::class, ' FOR UPDATE'],
+    [MariaDBPlatform::class, ' FOR UPDATE'],
+    [PostgreSQLPlatform::class, ''],
+    [SQLitePlatform::class, ''],
+]);

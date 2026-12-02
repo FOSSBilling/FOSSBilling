@@ -17,7 +17,6 @@ namespace Box\Mod\Order\Api;
 
 use Box\Mod\Client\Entity\Client as ClientEntity;
 use Box\Mod\Order\Entity\Order;
-use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\Validation\Api\RequiredParams;
 
 class Client extends \FOSSBilling\Core\Api\AbstractApi
@@ -36,20 +35,7 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
         $clientId = $this->getClientId($identity);
         $data['client_id'] = $clientId;
 
-        if (isset($data['expiring'])) {
-            [$query, $bindings] = $this->getService()->getSoonExpiringActiveOrdersQuery($data);
-        } else {
-            [$query, $bindings] = $this->getService()->getSearchQuery($data);
-        }
-
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($query, $bindings, Options::fromArray($data));
-
-        $pager['list'] = $this->getService()->getBatchForApi(
-            array_column($pager['list'], 'id'),
-            $identity
-        );
-
-        return $pager;
+        return $this->getService()->getPaginatedList($data, $identity, isset($data['expiring']));
     }
 
     /**
