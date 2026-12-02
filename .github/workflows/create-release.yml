@@ -323,22 +323,33 @@ jobs:
 
       - name: 'Write Job Summary'
         if: always()
+        env:
+          # Passed through the environment (rather than expanded inline) so a
+          # hostile value can't break out of the script via template expansion.
+          RELEASE_VERSION: ${{ inputs.version }}
+          TARGET_REF: ${{ inputs.target_ref }}
         run: |
-          cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
+          {
+            cat <<'EOF'
           ## Create Release
 
           | Item | Value |
           | --- | --- |
-          | Version | `${{ inputs.version }}` |
-          | Target ref | `${{ inputs.target_ref }}` |
+          EOF
+            printf '| Version | `%s` |\n' "${RELEASE_VERSION}"
+            printf '| Target ref | `%s` |\n' "${TARGET_REF}"
+            cat <<'EOF'
           | Draft | `${{ inputs.draft }}` |
           | Prerelease | `${{ inputs.prerelease }}` |
           | Release notes | `${{ inputs.release_notes }}` |
           | Previous tag | `${{ steps.notes-context.outputs.previous_tag || 'n/a' }}` |
-          | Archive | `FOSSBilling-${{ inputs.version }}.zip` |
+          EOF
+            printf '| Archive | `FOSSBilling-%s.zip` |\n' "${RELEASE_VERSION}"
+            cat <<'EOF'
           | Digest | `${{ env.FOSSBILLING_RELEASE_DIGEST }}` |
           | Docker build | `${{ steps.build.outcome }}` |
           | Archive creation | `${{ steps.archive.outcome }}` |
           | R2 mirror | `${{ steps.r2-upload.outputs.url }}` |
           | Release operation | `${{ steps.release.outputs.operation || steps.release.outcome }}` |
           EOF
+          } >> "${GITHUB_STEP_SUMMARY}"
