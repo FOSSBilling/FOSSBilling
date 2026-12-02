@@ -1117,7 +1117,10 @@ class ServiceTransaction implements InjectionAwareInterface
             // binding without re-verifying it, exactly like the legacy
             // receipt path does.
         } elseif ($stored instanceof Invoice && $sourceId !== null && (int) $stored->getId() !== $sourceId) {
-            $this->keepRenewalTarget($tx, $sourceId);
+            // The renewal target was selected on an earlier attempt; keep it.
+            if ((int) $tx->getOriginalInvoiceId() !== $sourceId) {
+                throw new InformationException('Stripe subscription payment needs staff review because its stored invoice could not be verified.');
+            }
         } else {
             [$tx, $initial] = $this->bindSubscriptionSource($tx, $gatewayId, $event);
             if ($initial === null) {
@@ -1125,21 +1128,13 @@ class ServiceTransaction implements InjectionAwareInterface
                 // money stays as unallocated credit, as the old handlers did.
                 $this->settleUnallocatedSubscriptionPayment($tx, $event);
             } else {
-                $this->recordSubscriptionPayment($tx, $gatewayId, $event, $initial);
+                $this->recordSubscriptionPayment($tx, $event, $initial);
             }
 
             return;
         }
 
-        $this->recordSubscriptionPayment($tx, $gatewayId, $event, false);
-    }
-
-    /** Keep a renewal target selected on an earlier attempt, or fail staff review. */
-    private function keepRenewalTarget(Transaction $tx, int $sourceId): void
-    {
-        if ((int) $tx->getOriginalInvoiceId() !== $sourceId) {
-            throw new InformationException('Stripe subscription payment needs staff review because its stored invoice could not be verified.');
-        }
+        $this->recordSubscriptionPayment($tx, $event, false);
     }
 
     /**
@@ -1209,7 +1204,6 @@ class ServiceTransaction implements InjectionAwareInterface
         return $tx;
     }
 
-    /** Record unallocated subscription money without attributing it to an invoice. */
     private function settleUnallocatedSubscriptionPayment(Transaction $tx, PaymentEvent $event): void
     {
         $sourceId = (int) $event->invoiceId;
@@ -1223,8 +1217,7 @@ class ServiceTransaction implements InjectionAwareInterface
         $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $event->reference, 'Stripe subscription recurring payment ' . $event->reference, 'transaction', (string) $tx->getId());
     }
 
-    /** Record a bound subscription payment and complete it exactly once. */
-    private function recordSubscriptionPayment(Transaction $tx, int $gatewayId, PaymentEvent $event, bool $initial): void
+    private function recordSubscriptionPayment(Transaction $tx, PaymentEvent $event, bool $initial): void
     {
         $invoice = $tx->getInvoice();
         if (!$invoice instanceof Invoice) {
@@ -1238,7 +1231,6 @@ class ServiceTransaction implements InjectionAwareInterface
         $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $event->reference, $description, 'transaction', (string) $tx->getId());
     }
 
-    /** Whether this transaction already owns the committed receipt for the reference. */
     private function subscriptionReceiptBelongsToTransaction(Transaction $tx, int $gatewayId, string $reference): bool
     {
         if ($tx->getId() === null) {
