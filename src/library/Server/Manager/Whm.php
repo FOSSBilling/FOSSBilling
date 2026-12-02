@@ -733,6 +733,17 @@ class Server_Manager_Whm extends Server_Manager
 
         if (isset($json->metadata->result) && $json->metadata->result == '0') {
             $reason = (string) ($json->metadata->reason ?? 'Unknown error');
+            if ($action === 'listaccts'
+                && ($json->metadata->command ?? null) === $action
+                && $json->metadata->result === 0
+                && $reason === 'No accounts found.'
+                && !property_exists($json, 'data')) {
+                // WHM can report an exact username lookup with no matches as an API failure.
+                $json->metadata->result = 1;
+                $json->data = (object) ['acct' => []];
+
+                return $json;
+            }
 
             $this->throwWhmError($action, $reason);
         }
