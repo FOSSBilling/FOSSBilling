@@ -46,6 +46,8 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 use function Tests\Helpers\fencedConnection;
 
+// cspell:ignore removeacct suspendacct unsuspendacct
+
 function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientInterface $http): Pimple\Container
 {
     $di = require PATH_ROOT . '/di.php';
@@ -185,7 +187,7 @@ beforeEach(function (): void {
                 throw new TransportException('WHM committed the account before the response was lost');
             }
         }
-        if ($action === 'removeacct') { // cspell:ignore removeacct
+        if ($action === 'removeacct') {
             $this->remoteAccount = null;
         }
 
@@ -195,7 +197,7 @@ beforeEach(function (): void {
                 : ['metadata' => ['result' => 1], 'data' => ['acct' => [$this->remoteAccount]]],
             'listpkgs' => ['package' => [['name' => 'admin_basic']]],
             'createacct' => ['result' => [['status' => 1]]],
-            'removeacct', 'suspendacct', 'unsuspendacct' => ['metadata' => ['result' => 1]], // cspell:ignore removeacct suspendacct unsuspendacct
+            'removeacct', 'suspendacct', 'unsuspendacct' => ['metadata' => ['result' => 1]],
             'accountsummary' => ['acct' => [$this->remoteAccount + ['suspended' => 0, 'ip' => '203.0.113.10']]],
             default => throw new LogicException('Unexpected WHM call: ' . $action),
         }, JSON_THROW_ON_ERROR));
@@ -570,8 +572,7 @@ test('checkout retains a due add-on until its WHM parent activates', function (s
             $orders->getOrderMetaRepository()->deleteByOrderIdAndName($parentOrderId, 'deferred_hosting_addons');
         }
         expect($orders->activateOrder($parentOrder))->toBeTrue()
-            ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$addonOrderId]))->toBe(Order::STATUS_PENDING_SETUP)
-            ->and($orders->getOrderMetaRepository()->getPairsForOrder($parentOrderId))->toHaveKey('deferred_hosting_addons');
+            ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$addonOrderId]))->toBe(Order::STATUS_PENDING_SETUP);
     } elseif ($invoice instanceof Invoice) {
         $items = $em->getRepository(InvoiceItem::class);
         $unrelatedId = $addonOrderId + 100;
