@@ -74,6 +74,10 @@ try {
     $di = new Pimple\Container([
         'em' => EntityManagerFactory::create($db), 'pdo' => $pdo, 'crypt' => new Crypt(),
         'cache' => new Symfony\Component\Cache\Adapter\ArrayAdapter(),
+        // Upgrade migrations resolve gateway adapters through the extension
+        // locator; nothing is installed under the fixture root, so unknown
+        // gateways degrade to the deferred-encryption path as designed.
+        'extension_locator' => new FOSSBilling\Extension\ExtensionLocator(),
     ]);
     $di['logger'] = new class extends Psr\Log\NullLogger {
         public function log($level, string|Stringable $message, array $context = []): void
