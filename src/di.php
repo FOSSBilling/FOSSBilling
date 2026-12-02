@@ -14,6 +14,9 @@ use FOSSBilling\Core\Cache\CacheFactory;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Http\RequestFactory;
+use FOSSBilling\Core\Jobs\JobQueue;
+use FOSSBilling\Core\Logging\Factory as LogFactory;
+use FOSSBilling\Core\Logging\Logger;
 use FOSSBilling\Core\Security\AuthenticationRequiredException;
 use FOSSBilling\Core\Security\EmailValidationRequiredException;
 use FOSSBilling\Core\Security\SqliteSessionHandler;
@@ -46,7 +49,7 @@ if (!$request instanceof Request) {
  * @return FOSSBilling\Core\Logging\Logger A new logger instance
  */
 $di['logger'] = function () use ($di) {
-    $log = new FOSSBilling\Core\Logging\Logger();
+    $log = new Logger();
     $log->setDi($di);
 
     $activity_service = $di['mod_service']('activity');
@@ -54,16 +57,17 @@ $di['logger'] = function () use ($di) {
     $log->addWriter($dbWriter);
 
     $context = [];
-    if ($di['auth']->isAdminLoggedIn()) {
-        $admin = $di['loggedin_admin'];
-        $context['admin_id'] = $admin->getId();
-    } elseif ($di['auth']->isClientLoggedIn()) {
-        $client = $di['loggedin_client'];
-        $context['client_id'] = $client->getId();
+    if (!Environment::isCLI()) {
+        if ($di['auth']->isAdminLoggedIn()) {
+            $admin = $di['loggedin_admin'];
+            $context['admin_id'] = $admin->getId();
+        } elseif ($di['auth']->isClientLoggedIn()) {
+            $client = $di['loggedin_client'];
+            $context['client_id'] = $client->getId();
+        }
     }
 
-    $monolog = new FOSSBilling\Core\Logging\Factory();
-    $log->addWriter($monolog);
+    $log->addWriter(new LogFactory());
 
     if ($context !== []) {
         $log = $log->withContext($context);
@@ -97,6 +101,14 @@ $di['crypt'] = function () use ($di) {
  * @return EntityManager The Doctrine ORM EntityManager instance.
  */
 $di['em'] = (fn (): EntityManager => EntityManagerFactory::create());
+
+// Register one handler per message class. Resolve the queue against the current EntityManager.
+$di['job_handlers'] = [];
+$di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(
+    $container['em'],
+    $container['job_handlers'],
+    (new Logger())->addWriter(new LogFactory())->withChannel('cron'),
+));
 
 /*
  * Creates a new PDO object for database connections

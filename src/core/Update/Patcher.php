@@ -2794,6 +2794,7 @@ class Patcher implements InjectionAwareInterface
             'invoice_gateway_charge_attempt' => [],
             'invoice_gateway_refund_attempt' => [],
             'invoice_item' => ['title', 'unit'],
+            'job_message' => [],
             'json_migration_record' => [],
             'json_quarantine' => [],
             'mod_massmailer' => ['from_email', 'from_name', 'subject', 'content'],
