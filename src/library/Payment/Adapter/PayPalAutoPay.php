@@ -22,7 +22,7 @@ use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\Transaction;
 use FOSSBilling\Core\Doctrine\NamedLock;
 
-class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\InjectionAwareInterface
+class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\InjectionAwareInterface, FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards
 {
     private const string VERSION = '119.0';
     // DoReferenceTransaction errors for an agreement the client cancelled or that is no longer valid.

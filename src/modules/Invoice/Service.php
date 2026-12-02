@@ -63,6 +63,12 @@ use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\Extension\Contract\Payment\Checkout\Form;
+use FOSSBilling\Core\Extension\Contract\Payment\Checkout\Html;
+use FOSSBilling\Core\Extension\Contract\Payment\Checkout\Redirect;
+use FOSSBilling\Core\Extension\Contract\Payment\CheckoutRequest;
+use FOSSBilling\Core\Extension\Contract\Payment\Gateway;
+use FOSSBilling\Core\Extension\Contract\Payment\InvoiceView;
 use FOSSBilling\Core\Http\ResponseFactory;
 use FOSSBilling\Core\I18n\I18n;
 use FOSSBilling\Core\Payment\ProcessingFence;
@@ -3527,7 +3533,7 @@ class Service implements InjectionAwareInterface
         }
 
         if (GatewayRefundAttempt::pending($this->di['em']->getConnection(), (int) $invoice->getId()) !== null
-            && !$adapter instanceof \Payment_Adapter_PayPalEmail && !$adapter instanceof \Payment_Adapter_PayPalAutoPay) {
+            && !$adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail && !$adapter instanceof \Payment_Adapter_PayPalAutoPay) {
             throw new InformationException('Reconcile the pending PayPal refund before recording another refund.');
         }
 
@@ -3562,11 +3568,11 @@ class Service implements InjectionAwareInterface
         }
 
         $paypalAttempt = null;
-        if ($adapter instanceof \Payment_Adapter_PayPalEmail || $adapter instanceof \Payment_Adapter_PayPalAutoPay) {
+        if ($adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail || $adapter instanceof \Payment_Adapter_PayPalAutoPay) {
             $fingerprint = $this->paypalRefundFingerprint($invoice, $gateway, $paymentTx, $amount, $items, $customLine);
             $paypalAttempt = GatewayRefundAttempt::prepare(
                 $this->di['em']->getConnection(), (int) $invoice->getId(), $fingerprint,
-                $adapter instanceof \Payment_Adapter_PayPalEmail
+                $adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail
             );
         }
 
@@ -4441,6 +4447,26 @@ class Service implements InjectionAwareInterface
         $this->di['logger']->info('Canceled invoice #{invoice_id} without replacement', ['invoice_id' => $original->getId()]);
 
         return true;
+    }
+
+    public function payInvoiceFromClientBalance(Invoice $invoice): void
+    {
+        if ($this->isInvoiceTypeDeposit($invoice)) {
+            throw new InformationException('You may not pay a deposit invoice with account credit.');
+        }
+
+        $clientId = (int) $invoice->getClientId();
+        $client = $this->di['em']->getReference(Client::class, $clientId);
+        $balance = $this->di['mod_service']('Client', 'Balance')->getClientBalance($client);
+
+        // Compared at the same two-decimal scale tryPayWithCredits() uses, so a borderline
+        // amount cannot pass this check and then be silently left unpaid by it.
+        if (round($balance, 2) < round($this->getTotalWithTax($invoice), 2)) {
+            throw new InformationException('Your account balance is insufficient to cover this invoice.');
+        }
+
+        $this->tryPayWithCredits($invoice);
+        $this->doBatchPayWithCredits(['client_id' => $clientId]);
     }
 
     /**
@@ -6625,6 +6651,46 @@ class Service implements InjectionAwareInterface
         $this->di['mod_service']('Invoice', 'GatewayFees')->apply($invoice, $gtw);
 
         $adapter = $payGatewayService->getPaymentAdapter($gtw, $invoice, $data);
+
+        if ($adapter instanceof Gateway) {
+            $this->di['logger']->info('Went to pay for invoice #{invoice_id} via {gateway}', ['invoice_id' => $invoice->getId(), 'gateway' => $gtw->getGateway()]);
+
+            $checkout = $adapter->checkout(new CheckoutRequest(
+                invoice: $this->buildInvoiceView($invoice),
+                subscription: $subscribe,
+                urls: $payGatewayService->getCheckoutUrls($gtw, $invoice),
+                testMode: $gtw->isTestMode(),
+            ));
+
+            return match (true) {
+                $checkout instanceof Html => [
+                    'iframe' => (bool) ($payGatewayService->getAdapterConfig($gtw)['embeddable'] ?? false),
+                    'type' => 'html',
+                    'service_url' => '',
+                    'subscription' => $subscribe,
+                    'result' => $checkout->html,
+                ],
+                $checkout instanceof Redirect => [
+                    'iframe' => false,
+                    'type' => 'redirect',
+                    'service_url' => $checkout->url,
+                    'subscription' => $subscribe,
+                    'result' => $checkout->url,
+                ],
+                $checkout instanceof Form => [
+                    'iframe' => false,
+                    'type' => 'form',
+                    'service_url' => $checkout->action,
+                    'subscription' => $subscribe,
+                    'result' => ['action' => $checkout->action, 'fields' => $checkout->fields, 'method' => $checkout->method],
+                ],
+                default => throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :id returned an unknown Checkout type', [':id' => $gtw->getGateway()]),
+            };
+        }
+
+        // Old adapters (PayPalEmail, PayPalAutoPay) still return raw HTML
+        // from getHtml() rather than implementing Gateway. Delete this branch
+        // once they are migrated.
         if (method_exists($adapter, 'setDi')) {
             $adapter->setDi($this->di);
         }
@@ -6633,14 +6699,33 @@ class Service implements InjectionAwareInterface
             $adapter->setLog($this->di['logger']);
         }
 
-        $pgc = $adapter->getConfig();
+        // Main called getConfig() unconditionally for legacy adapters;
+        // preserve that so existing mocks/behaviour keep working. New
+        // bundles have no getConfig(); their embeddability comes from the
+        // manifest instead.
+        try {
+            $pgc = (array) $adapter->getConfig();
+        } catch (\Throwable) {
+            $pgc = [];
+        }
 
         // @since v2.9.15
         if (method_exists($adapter, 'getHtml')) {
             $html = $adapter->getHtml($this->di['api_system'], (int) $invoice->getId(), $subscribe);
 
+            // New bundles expose embeddability via the manifest; legacy
+            // adapters expose it via getConfig()['can_load_in_iframe'].
+            $iframe = isset($pgc['can_load_in_iframe']) && (bool) $pgc['can_load_in_iframe'];
+            if ($pgc === []) {
+                try {
+                    $iframe = (bool) ($payGatewayService->getAdapterConfig($gtw)['embeddable'] ?? false);
+                } catch (\Throwable) {
+                    $iframe = false;
+                }
+            }
+
             return [
-                'iframe' => isset($pgc['can_load_in_iframe']) && (bool) $pgc['can_load_in_iframe'],
+                'iframe' => $iframe,
                 'type' => 'html',
                 'service_url' => '',
                 'subscription' => $subscribe,
@@ -6648,6 +6733,8 @@ class Service implements InjectionAwareInterface
             ];
         }
 
+        // Fallback for third-party legacy adapters speaking the old
+        // Payment_Invoice API (singlePayment/recurrentPayment).
         $i = clone $invoice;
         $mpi = $this->getPaymentInvoice($i, $subscribe);
         $r = ($subscribe) ? $adapter->recurrentPayment($mpi) : $adapter->singlePayment($mpi);
@@ -6664,6 +6751,38 @@ class Service implements InjectionAwareInterface
             'subscription' => $subscribe,
             'result' => $r,
         ];
+    }
+
+    /**
+     * Builds the read-only invoice a gateway sees. `total`/`subtotal`/`tax`/
+     * `lines` are reused from toApiArray() rather than recomputed, so a
+     * Custom-style adapter rendering a merchant template can reference
+     * `{{ invoice.total }}` etc. the same way its old getHtml() could when
+     * it was handed the full API array.
+     */
+    private function buildInvoiceView(Invoice $invoice): InvoiceView
+    {
+        $api = $this->toApiArray($invoice);
+
+        return new InvoiceView(
+            id: (int) $invoice->getId(),
+            clientId: (int) $invoice->getClientId(),
+            gatewayId: $invoice->getGateway()?->getId(),
+            currency: (string) $invoice->getCurrency(),
+            hash: (string) $invoice->getHash(),
+            issued: $invoice->isIssued(),
+            status: $invoice->getStatus(),
+            serie: $invoice->getSerie(),
+            nr: $invoice->getNr() !== null ? (int) $invoice->getNr() : null,
+            buyerEmail: $invoice->getBuyerEmail(),
+            buyerFirstName: $invoice->getBuyerFirstName(),
+            buyerLastName: $invoice->getBuyerLastName(),
+            total: (float) ($api['total'] ?? 0),
+            subtotal: (float) ($api['subtotal'] ?? 0),
+            tax: (float) ($api['tax'] ?? 0),
+            lines: is_array($api['lines'] ?? null) ? $api['lines'] : [],
+            balanceDue: $this->getBalanceDue($invoice),
+        );
     }
 
     public function generatePDF($hash, $identity): Response

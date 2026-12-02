@@ -23,9 +23,9 @@ if (!defined('SYSTEM_URL')) {
     define('SYSTEM_URL', 'https://billing.example/');
 }
 
-function paypalEmailAdapter(array $config = []): Payment_Adapter_PayPalEmail
+function paypalEmailAdapter(array $config = []): FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail
 {
-    return new Payment_Adapter_PayPalEmail(array_merge([
+    return new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(array_merge([
         'email' => 'pay@example.com',
         'test_mode' => true,
         'test_api_client_id' => 'cid',
@@ -377,7 +377,7 @@ test('PayPal recovery refuses a capture for another invoice', function (): void 
     $di = paypalDi();
     $di['http_client'] = paypalRest([[200, ['access_token' => 'tok']], [200, ['id' => 'cap_other', 'custom_id' => 'fb-invoice-22']]]);
     $adapter->setDi($di);
-    expect(fn () => $adapter->inspectPayment('cap_other', 21))->toThrow(Payment_Exception::class);
+    expect(fn () => $adapter->inspectPayment('cap_other', 21))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
 });
 
 function paypalRestFailureContext(string $status = 'DECLINED', ?string $currentStatus = null): array
@@ -512,12 +512,12 @@ test('REST failure does not displace an active saved charge worker', function (b
     try {
         if ($reentrant) {
             $owner = $c['db']->fetchOne('SELECT owner_token FROM invoice_gateway_charge_attempt');
-            expect(fn () => FOSSBilling\Core\Payment\ProcessingFence::charge($c['db'], $c['attempt'], $owner, fn () => paypalRestFailureNotice($c)))->toThrow(Payment_Exception::class, 'still active');
+            expect(fn () => FOSSBilling\Core\Payment\ProcessingFence::charge($c['db'], $c['attempt'], $owner, fn () => paypalRestFailureNotice($c)))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'still active');
         } else {
             FOSSBilling\Core\Doctrine\NamedLock::acquire($c['db'], 'fb:card-charge:' . $c['invoice']->getId(), 0);
 
             try {
-                expect(fn () => paypalRestFailureNotice($c))->toThrow(Payment_Exception::class, 'still active');
+                expect(fn () => paypalRestFailureNotice($c))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'still active');
             } finally {
                 FOSSBilling\Core\Doctrine\NamedLock::release($c['db'], 'fb:card-charge:' . $c['invoice']->getId());
             }
@@ -551,7 +551,7 @@ test('REST failure rejects a transaction bound to another capture invoice or gat
     $c['db']->update('"transaction"', [$field => $value ?? $other->getId()], ['id' => $c['payment']->getId()]);
 
     try {
-        expect(fn () => paypalRestFailureNotice($c))->toThrow(Payment_Exception::class, 'does not match');
+        expect(fn () => paypalRestFailureNotice($c))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'does not match');
         expect(Box\Mod\Invoice\GatewayChargeAttempts::pending($c['db'], (int) $c['invoice']->getId()))->not->toBeNull()
             ->and($c['db']->fetchOne('SELECT txn_status FROM "transaction"'))->toBe('processing');
     } finally {

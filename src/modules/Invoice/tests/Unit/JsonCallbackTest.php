@@ -45,7 +45,7 @@ function jsonCallbackFixture(bool $accept = false, bool $knownGateway = true, bo
         $di['event_dispatcher'] = $dispatcher;
     }
     $di['em'] = $em;
-    $adapter = $supportedAdapter ? new Payment_Adapter_Stripe([
+    $adapter = $supportedAdapter ? new FOSSBilling\Extension\Gateway\Stripe\Stripe([
         'test_mode' => true,
         'test_api_key' => 'sk_test_dummy',
         'test_pub_key' => 'pk_test_dummy',

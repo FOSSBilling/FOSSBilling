@@ -25,6 +25,8 @@ use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Events\EventDispatcher;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Payment\ProcessingFence;
+use FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail as PayPalEmailGateway;
+use FOSSBilling\Extension\Gateway\Stripe\Stripe as StripeGateway;
 
 /**
  * Automatic payments with saved payment methods. A client saves a Stripe
@@ -92,7 +94,7 @@ class ServiceSavedCards implements InjectionAwareInterface
     }
 
     /** The enabled Stripe payment gateway's adapter, or null. */
-    public function stripe(): ?\Payment_Adapter_Stripe
+    public function stripe(): ?StripeGateway
     {
         $gateway = $this->di['em']->getRepository(PayGateway::class)->findEnabledByGateway('Stripe');
         if (!$gateway instanceof PayGateway) {
@@ -100,17 +102,17 @@ class ServiceSavedCards implements InjectionAwareInterface
         }
         $adapter = $this->di['mod_service']('Invoice', 'PayGateway')->getPaymentAdapter($gateway);
 
-        return $adapter instanceof \Payment_Adapter_Stripe ? $adapter : null;
+        return $adapter instanceof StripeGateway ? $adapter : null;
     }
 
-    /** @return list<\Payment_Adapter_Stripe|\Payment_Adapter_PayPalAutoPay|\Payment_Adapter_PayPalEmail> the gateways that charge saved methods */
+    /** @return list<\FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards> the gateways that charge saved methods */
     public function adapters(): array
     {
         return array_values(array_filter([$this->stripe(), $this->autopay(), $this->paypal()]));
     }
 
     /** The enabled PayPal Email gateway's adapter when clients can save their PayPal account, or null. */
-    public function paypal(): ?\Payment_Adapter_PayPalEmail
+    public function paypal(): ?PayPalEmailGateway
     {
         $gateway = $this->di['em']->getRepository(PayGateway::class)->findEnabledByGateway('PayPalEmail');
         if (!$gateway instanceof PayGateway) {
@@ -118,7 +120,7 @@ class ServiceSavedCards implements InjectionAwareInterface
         }
         $adapter = $this->di['mod_service']('Invoice', 'PayGateway')->getPaymentAdapter($gateway);
 
-        return $adapter instanceof \Payment_Adapter_PayPalEmail && $adapter->canVault() ? $adapter : null;
+        return $adapter instanceof PayPalEmailGateway && $adapter->canVault() ? $adapter : null;
     }
 
     /** The enabled PayPal Auto-Pay gateway's adapter (billing agreements), or null. */
@@ -339,7 +341,7 @@ class ServiceSavedCards implements InjectionAwareInterface
      *
      * @return array{paid: bool, error: string|null}
      */
-    public function charge(Invoice $invoice, \Payment_Adapter_Stripe|\Payment_Adapter_PayPalAutoPay|\Payment_Adapter_PayPalEmail $adapter, bool $byStaff, bool $byClient = false): array
+    public function charge(Invoice $invoice, \FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards $adapter, bool $byStaff, bool $byClient = false): array
     {
         if ($this->di['em']->getConnection()->isTransactionActive()) {
             throw new \LogicException('Saved payments cannot run inside a transaction.');
@@ -357,7 +359,7 @@ class ServiceSavedCards implements InjectionAwareInterface
     }
 
     /** @return array{paid: bool, error: string|null} */
-    private function chargeUnderLock(Invoice $invoice, \Payment_Adapter_Stripe|\Payment_Adapter_PayPalAutoPay|\Payment_Adapter_PayPalEmail $adapter, bool $byStaff, bool $byClient = false): array
+    private function chargeUnderLock(Invoice $invoice, \FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards $adapter, bool $byStaff, bool $byClient = false): array
     {
         $connection = $this->di['em']->getConnection();
         $row = $connection->fetchAssociative('SELECT status, gateway_id, issued FROM invoice WHERE id = ?', [(int) $invoice->getId()]) ?: [];
@@ -408,7 +410,7 @@ class ServiceSavedCards implements InjectionAwareInterface
             throw new InformationException('The payment gateway for the saved method is not available.');
         }
         $this->di['mod_service']('Invoice', 'GatewayFees')->apply($invoice, $gateway);
-        $card = (string) ($adapter->savedCard((int) $invoice->getClientId())['card'] ?? '');
+        $card = $adapter->savedCard((int) $invoice->getClientId())['card'] ?? '';
 
         $ownerToken = null;
         $attemptId = GatewayChargeAttempts::begin($connection, (int) $invoice->getId(), $adapter->gatewayId(), $ownerToken);
@@ -422,7 +424,7 @@ class ServiceSavedCards implements InjectionAwareInterface
         }
     }
 
-    private function chargePrepared(Invoice $invoice, \Payment_Adapter_Stripe|\Payment_Adapter_PayPalAutoPay|\Payment_Adapter_PayPalEmail $adapter, bool $byStaff, string $card, int $attempt, string $attemptId): array
+    private function chargePrepared(Invoice $invoice, \FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards $adapter, bool $byStaff, string $card, int $attempt, string $attemptId): array
     {
         $connection = $this->di['em']->getConnection();
 

@@ -161,6 +161,25 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
     }
 
     /**
+     * Pay an invoice using the signed-in client's account balance.
+     *
+     * @throws \FOSSBilling\Core\Exception\BaseException
+     */
+    #[RequiredParams(['hash' => 'Invoice hash was not passed'])]
+    public function pay_with_credit($data): bool
+    {
+        $identity = $this->getIdentity();
+        $model = $this->getService()->getInvoiceRepository()->findOneBy(['hash' => $data['hash'], 'clientId' => $identity->getId()]);
+        if (!$model) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Invoice was not found');
+        }
+
+        $this->getService()->payInvoiceFromClientBalance($model);
+
+        return true;
+    }
+
+    /**
      * The client's saved payment methods for the Payment methods page:
      * {available, bank, cards: [{id, card, default}], paypal: {account, default} or null,
      * autopay: {account, default, add} or null}. default marks the method that pays the invoices.
@@ -173,7 +192,7 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
         $paying = $savedCards->method($clientId)['adapter'] ?? null;
         $cards = $stripe?->cards($clientId) ?? [];
         foreach ($cards as &$card) {
-            $card['default'] = $card['default'] && $paying instanceof \Payment_Adapter_Stripe;
+            $card['default'] = $card['default'] && $paying instanceof \FOSSBilling\Extension\Gateway\Stripe\Stripe;
         }
         $autopay = $savedCards->autopay();
         $agreement = $autopay?->savedCard($clientId);
@@ -184,7 +203,7 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
             'available' => $stripe !== null,
             'bank' => $stripe?->bankDebit($clientId) ?? false,
             'cards' => $cards,
-            'paypal' => $paypal === null ? null : ['account' => $account['card'] ?? null, 'default' => $account !== null && $paying instanceof \Payment_Adapter_PayPalEmail],
+            'paypal' => $paypal === null ? null : ['account' => $account['card'] ?? null, 'default' => $account !== null && $paying instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail],
             'autopay' => $autopay === null ? null : ['account' => $agreement['card'] ?? null, 'default' => $agreement !== null && $paying instanceof \Payment_Adapter_PayPalAutoPay, 'add' => $autopay->option('save_only')],
         ];
     }
@@ -245,7 +264,7 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
         $adapter = $gateway instanceof PayGateway
             ? $this->getDi()['mod_service']('Invoice', 'PayGateway')->getPaymentAdapter($gateway)
             : null;
-        if (!$adapter instanceof \Payment_Adapter_Stripe) {
+        if (!$adapter instanceof \FOSSBilling\Extension\Gateway\Stripe\Stripe) {
             throw new \FOSSBilling\Core\Exception\InformationException('Saved cards are not available.');
         }
         $adapter->cardSaveChoice($clientId, (int) $invoice->getId(), (string) $data['intent'], !empty($data['save']), !empty($data['make_default']));
@@ -343,13 +362,13 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
         return ['paid' => $result['paid'], 'message' => (string) ($result['error'] ?? '')];
     }
 
-    private function paypalAdapter(): \Payment_Adapter_PayPalEmail
+    private function paypalAdapter(): \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail
     {
         return $this->getDi()['mod_service']('Invoice', 'SavedCards')->paypal()
             ?? throw new \FOSSBilling\Core\Exception\InformationException('Saved PayPal accounts are not available.');
     }
 
-    private function cardAdapter(): \Payment_Adapter_Stripe
+    private function cardAdapter(): \FOSSBilling\Extension\Gateway\Stripe\Stripe
     {
         return $this->getDi()['mod_service']('Invoice', 'SavedCards')->stripe()
             ?? throw new \FOSSBilling\Core\Exception\InformationException('Saved cards are not available.');

@@ -27,6 +27,7 @@ use Doctrine\ORM\Tools\SchemaTool;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Enums\ExtensionType;
 use FOSSBilling\Core\Events\EventDispatcher;
+use FOSSBilling\Extension\ExtensionType as BundleType;
 use Symfony\Component\EventDispatcher\EventDispatcher as SymfonyEventDispatcher;
 use Symfony\Component\Filesystem\Path;
 
@@ -528,6 +529,37 @@ test('activate activates an extension', function (): void {
     expect($cache->deleted)->toBe([WidgetsService::CACHE_KEY]);
 });
 
+test('activate persists the manifest version for a gateway extension and does not crash when it has no lifecycle hook', function (): void {
+    $service = new Service();
+    $ext = extensionCreateEntity(1, 'gateway', 'Custom', 'deactivated', null);
+
+    $staffService = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')->atLeast()->once();
+
+    $dependencyInstaller = Mockery::mock();
+    $dependencyInstaller->shouldReceive('hasDependencies')->andReturn(false);
+
+    // ExtensionLocator is final, so it is exercised for real against the
+    // bundled Custom gateway on disk rather than mocked — Custom does not
+    // implement HasLifecycle, which is exactly the "skip gracefully" path
+    // this test is for.
+    $extensionLocator = new FOSSBilling\Extension\ExtensionLocator(new Symfony\Component\Filesystem\Filesystem());
+    $expectedVersion = $extensionLocator->manifest(BundleType::Gateway, 'Custom')->version;
+
+    $em = extensionBuildEm();
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $staffService);
+    $di['extension_dependencies'] = $dependencyInstaller;
+    $di['extension_locator'] = $extensionLocator;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $service->setDi($di);
+    $service->activate($ext);
+
+    expect($ext->getVersion())->toBe($expectedVersion);
+});
 test('activate installs a module whose requirements are satisfied', function (): void {
     [$service, $modMock] = requiresActivateService([
         'id' => 'testExtension',
@@ -970,6 +1002,9 @@ test('getExtensionPath rejects unsafe extension IDs', function (string $type, st
     [ExtensionType::Theme->value, '../admin_default'],
     [ExtensionType::Translation->value, '/tmp/language'],
     [ExtensionType::PaymentGateway->value, 'Paypal/../../Adapter'],
+    [BundleType::Gateway->value, 'Paypal/../../Adapter'],
+    [BundleType::Registrar->value, 'Namecheap/../../Adapter'],
+    [BundleType::Manager->value, 'CWP/../../Adapter'],
 ]);
 
 test('downloadAndExtract throws exception when download URL is missing', function (): void {

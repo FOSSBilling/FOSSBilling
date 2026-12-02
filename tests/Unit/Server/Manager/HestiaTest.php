@@ -7,8 +7,8 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 test('Hestia rejects missing hostnames during initialization', function (array $config): void {
-    expect(fn () => new Server_Manager_Hestia($config))->toThrow(
-        Server_Exception::class,
+    expect(fn () => new FOSSBilling\Extension\Manager\Hestia\Hestia($config))->toThrow(
+        FOSSBilling\Core\Extension\Contract\Server\Exception::class,
         'The HestiaCP server hostname is missing. Please configure it in the server settings.',
     );
 })->with([
@@ -22,7 +22,7 @@ test('Hestia rejects missing hostnames during initialization', function (array $
 test('Hestia connects to a configured host', function (string $host, ?int $port): void {
     $response = new MockResponse('0');
     $client = new MockHttpClient($response);
-    $manager = new class($client, $host, $port) extends Server_Manager_Hestia {
+    $manager = new class($client, $host, $port) extends FOSSBilling\Extension\Manager\Hestia\Hestia {
         public function __construct(private readonly HttpClientInterface $httpClient, string $host, ?int $port)
         {
             parent::__construct(['host' => $host, 'port' => $port, 'username' => 'test-user', 'accesshash' => 'test-key']);

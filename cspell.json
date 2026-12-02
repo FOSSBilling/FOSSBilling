@@ -140,9 +140,20 @@
         "chargeback",
         "gatewayfees",
         "savedcards",
-        "sepa"
+        "sepa",
+        "nelexa",
+        "WHMCS",
+        "Blesta",
+        "Nonmerchant",
+        "normalising",
+        "unrecognised",
+        "autoloading",
+        "unconfigured",
+        "Dedup",
+        "TOCTOU",
+        "opped",
+        "NONTRANSITIONAL"
     ],
-
     "ignoreWords": [
         "thead",
         "tbody",
@@ -461,6 +472,7 @@
         "FileCacheExcption",
         "Autoloader",
         "autoloader",
+        "autoloaders",
         "autoloading",
         "autoloaded",
         "qwertyuiopasdfghjklzxccvbnm",
@@ -675,7 +687,12 @@
         "emailaddr",
         "telno",
         "telnocc",
-        "actionstatus"
+        "actionstatus",
+        "classmap",
+        "blocklist",
+        "introspectable",
+        "renamespacing",
+        "embeddability"
     ],
     "overrides": [
         {
@@ -684,11 +701,19 @@
         },
         {
             "filename": "tools/tests/I18n/GettextTest.php",
-            "words": ["objets", "Profil", "Salut", "Supprimé", "Valeur"]
+            "words": [
+                "objets",
+                "Profil",
+                "Salut",
+                "Supprimé",
+                "Valeur"
+            ]
         },
         {
             "filename": "tools/tests/I18n/fixtures/extraction.php",
-            "words": ["mple"]
+            "words": [
+                "mple"
+            ]
         },
         {
             "filename": "tests/Unit/Payment/Adapter/PayPalAutoPayTest.php",
@@ -781,6 +806,11 @@
         "src/.htaccess",
         "Dockerfile",
         ".ddev/**",
-        ".agents/skills/**"
+        ".agents/skills/**",
+        "src/extensions/registrars/**",
+        "src/extensions/managers/**",
+        "src/library/Box/**",
+        "src/extensions/gateways/**",
+        "src/core/Extension/Contract/Server/Package.php"
     ]
 }

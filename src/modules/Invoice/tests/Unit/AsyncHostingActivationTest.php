@@ -57,13 +57,13 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
     $di['session'] = new Session(new SymfonySession(new MockArraySessionStorage()));
     $di['event_dispatcher'] = new EventDispatcher(static fn (): array => ['invoice'], $di['mod_service']);
     $serverManager = $di['server_manager'];
-    $di['server_manager'] = $di->protect(static function (string $name, array $config) use ($connection, $http, $serverManager): Server_Manager {
+    $di['server_manager'] = $di->protect(static function (string $name, array $config) use ($connection, $http, $serverManager): FOSSBilling\Core\Extension\Contract\Server\Manager {
         expect($connection->isTransactionActive())->toBeFalse();
         if ($name !== 'Whm') {
             return $serverManager($name, $config);
         }
 
-        return new class($config, $http) extends Server_Manager_Whm {
+        return new class($config, $http) extends FOSSBilling\Extension\Manager\Whm\Whm {
             public function __construct(array $config, private readonly HttpClientInterface $http)
             {
                 parent::__construct($config);

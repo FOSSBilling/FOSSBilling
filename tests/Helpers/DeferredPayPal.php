@@ -150,7 +150,7 @@ function deferredPayPalReceiptContext(?string $databasePath = null, bool $earlie
     $c['em']->persist($receipt);
     $c['em']->flush();
     DeletionRecovery::setState($c['connection'], $c['order']->getId(), DeletionRecovery::STARTED);
-    $adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+    $adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(['email' => 'merchant@example.com']);
     $adapter->setDi($c['di']);
     $api = deferredPayPalApi($c);
     $payload = [

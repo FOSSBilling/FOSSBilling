@@ -32,9 +32,9 @@ function makeSyncWhoisEntityManagerSpy(): object
 /**
  * A fully populated registrar contact, as syncWhois() copies every field.
  */
-function makeSyncWhoisContact(): Registrar_Domain_Contact
+function makeSyncWhoisContact(): FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact
 {
-    $contact = new Registrar_Domain_Contact();
+    $contact = new FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
     $contact->setFirstName('Jane');
     $contact->setLastName('Doe');
     $contact->setEmail('jane@example.com');
@@ -55,29 +55,28 @@ function makeSyncWhoisContact(): Registrar_Domain_Contact
  * Build a Servicedomain service whose registrar adapter returns $whois
  * from getDomainDetails(), bypassing the real registrar stack.
  */
-function makeSyncWhoisService(Registrar_Domain $whois, object $em): Service
+function makeSyncWhoisService(FOSSBilling\Core\Extension\Contract\Registrar\Domain $whois, object $em): Service
 {
     $service = new class($whois) extends Service {
-        public function __construct(private readonly Registrar_Domain $whois)
+        public function __construct(private readonly FOSSBilling\Core\Extension\Contract\Registrar\Domain $whois)
         {
-            parent::__construct();
         }
 
         protected function _getD(ServiceDomain $model): array
         {
             $whois = $this->whois;
             $adapter = new readonly class($whois) {
-                public function __construct(private Registrar_Domain $whois)
+                public function __construct(private FOSSBilling\Core\Extension\Contract\Registrar\Domain $whois)
                 {
                 }
 
-                public function getDomainDetails(Registrar_Domain $domain): Registrar_Domain
+                public function getDomainDetails(FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): FOSSBilling\Core\Extension\Contract\Registrar\Domain
                 {
                     return $this->whois;
                 }
             };
 
-            return [new Registrar_Domain(), $adapter];
+            return [new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $adapter];
         }
     };
 
@@ -91,7 +90,7 @@ function makeSyncWhoisService(Registrar_Domain $whois, object $em): Service
 test('syncWhois does not clear registered_at when the registrar returns no registration timestamp', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     // No registration time set: many registrars omit it.
 
@@ -110,7 +109,7 @@ test('syncWhois does not clear registered_at when the registrar returns no regis
 test('syncWhois updates registered_at when the registrar returns a registration timestamp', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     $whois->setRegistrationTime(1_551_676_767); // 2019-03-04 05:19:27 UTC
 
@@ -127,7 +126,7 @@ test('syncWhois updates registered_at when the registrar returns a registration 
 test('syncWhois persists nameservers reported by the registrar', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     $whois->setNs1('ns1.registrar.test');
     $whois->setNs2('ns2.registrar.test');
@@ -149,7 +148,7 @@ test('syncWhois persists nameservers reported by the registrar', function (): vo
 test('syncWhois keeps stored nameservers the registrar does not report', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     $whois->setNs1('ns1.registrar.test');
     // ns2-ns4 not reported by the registrar.
@@ -173,7 +172,7 @@ test('syncWhois keeps stored nameservers the registrar does not report', functio
 test('syncWhois still refreshes expires_at and synced_at', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     $whois->setExpirationTime(1_800_000_000); // 2027-01-15 08:00:00 UTC
 
@@ -191,7 +190,7 @@ test('syncWhois still refreshes expires_at and synced_at', function (): void {
 test('syncWhois keeps stored nameservers when the registrar reports empty strings', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     $whois->setNs1('');
     $whois->setNs2('');
@@ -211,7 +210,7 @@ test('syncWhois keeps stored nameservers when the registrar reports empty string
 test('syncWhois skips non-string nameserver values without interrupting the sync', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     // Some adapters pass through API responses that return nameservers as arrays.
     $whois->setNs1(['ns1.registrar.test']);
@@ -232,7 +231,7 @@ test('syncWhois skips non-string nameserver values without interrupting the sync
 test('syncWhois does not clear expires_at when the registrar returns no expiration timestamp', function (): void {
     $em = makeSyncWhoisEntityManagerSpy();
 
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setContactRegistrar(makeSyncWhoisContact());
     // No expiration time set.
 

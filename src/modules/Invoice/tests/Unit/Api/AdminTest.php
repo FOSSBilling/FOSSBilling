@@ -863,7 +863,7 @@ test('processing a manual transaction directs the admin to approve', function ()
     $transactionService->shouldNotReceive('preProcessTransaction');
     $transactionService->shouldReceive('manualApprovalException')
         ->once()
-        ->andReturnUsing(fn (PayGateway $gateway): Payment_Exception => new Payment_Exception('Custom payments must be approved by an administrator.', [], 7002));
+        ->andReturnUsing(fn (PayGateway $gateway): FOSSBilling\Core\Extension\Contract\Payment\Exception => new FOSSBilling\Core\Extension\Contract\Payment\Exception('Custom payments must be approved by an administrator.', [], 7002));
 
     $gateway = createEntity(PayGateway::class, ['id' => 1]);
     $gateway->setGateway('Custom');
@@ -883,7 +883,7 @@ test('processing a manual transaction directs the admin to approve', function ()
     $api->setDi($di);
 
     expect(fn () => $api->transaction_process(['id' => 1]))
-        ->toThrow(Payment_Exception::class, 'approved by an administrator');
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'approved by an administrator');
 });
 
 test('processing an already processed manual transaction stays a success', function (): void {
@@ -2219,7 +2219,7 @@ describe('saved cards', function (): void {
         $api->setDi($di);
 
         expect($api->card_charge(['id' => 21]))->toBeTrue();
-    })->with([Payment_Adapter_Stripe::class, Payment_Adapter_PayPalAutoPay::class, Payment_Adapter_PayPalEmail::class]);
+    })->with([FOSSBilling\Extension\Gateway\Stripe\Stripe::class, Payment_Adapter_PayPalAutoPay::class, FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class]);
 
     test('refuses to charge without a saved method', function (): void {
         $api = apiEndpoint(new Admin());
@@ -2251,7 +2251,7 @@ describe('saved cards', function (): void {
         $invoiceRepo->shouldReceive('find')->once()->with(21)->andReturn($invoice);
         $api->setService($serviceMock);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
         $savedCards->shouldReceive('method')->once()->with(7)->andReturn(['adapter' => $adapter]);
         $savedCards->shouldReceive('charge')->once()->andReturn(['paid' => false, 'error' => 'The card was declined.']);
@@ -2267,7 +2267,7 @@ describe('saved cards', function (): void {
     test('finds saved cards at Stripe for clients without one', function (): void {
         $api = apiEndpoint(new Admin());
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('findCards')->once()->with(0, 25)->andReturn(['checked' => 25, 'found' => 3, 'next' => 40]);
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
         $savedCards->shouldReceive('stripe')->once()->andReturn($adapter);

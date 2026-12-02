@@ -25,9 +25,8 @@ use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Exception\BaseException;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\SortOptions;
-use Symfony\Component\Filesystem\Filesystem;
+use FOSSBilling\Extension\ExtensionType;
 use Symfony\Component\Filesystem\Path;
-use Symfony\Component\Finder\Finder;
 
 class Service implements InjectionAwareInterface
 {
@@ -36,19 +35,10 @@ class Service implements InjectionAwareInterface
     public const string CREDENTIAL_KEEP_SENTINEL = '__KEEP__';
 
     protected ?\Pimple\Container $di = null;
-    private Filesystem $filesystem;
-
-    public function __construct()
-    {
-        $this->filesystem = new Filesystem();
-    }
 
     public function setDi(\Pimple\Container $di): void
     {
         $this->di = $di;
-        if (isset($di['filesystem'])) {
-            $this->filesystem = $di['filesystem'];
-        }
     }
 
     public function getDi(): ?\Pimple\Container
@@ -340,7 +330,7 @@ class Service implements InjectionAwareInterface
             }
 
             $this->applySync($model, $adapter, $account);
-        } catch (\Server_UnsupportedOperationException) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\UnsupportedOperationException) {
             // Synchronization is optional for server managers.
         } catch (\Exception $e) {
             $this->di['logger']->warning('Skipped post-activation sync of hosting account {model_id}: {error}', ['model_id' => $model->getId(), 'error' => $e->getMessage()]);
@@ -470,7 +460,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    private function provisionAccount(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    private function provisionAccount(ServiceHosting $model, \FOSSBilling\Core\Extension\Contract\Server\Manager $adapter, \FOSSBilling\Core\Extension\Contract\Server\Account $account): void
     {
         $step = $model->getProvisioningStep();
         if ($step === null && $adapter->prepareAccountCreation($account)) {
@@ -485,7 +475,7 @@ class Service implements InjectionAwareInterface
             } elseif ($adapter->createAccount($account) === false) {
                 throw new BaseException('The server manager did not create the hosting account.');
             }
-        } catch (\Server_PartialProvisioningException $e) {
+        } catch (\FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException $e) {
             $model->setUsername($account->getUsername());
             $model->setProvisioningStep($e->nextStep);
             // Uncancel has no order-level failure flush, so save this checkpoint here.
@@ -634,7 +624,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    private function applySync(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    private function applySync(ServiceHosting $model, \FOSSBilling\Core\Extension\Contract\Server\Manager $adapter, \FOSSBilling\Core\Extension\Contract\Server\Account $account): void
     {
         $updated = $adapter->synchronizeAccount($account);
 
@@ -711,7 +701,7 @@ class Service implements InjectionAwareInterface
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
             ?? throw new BaseException('Client not found');
 
-        $server_client = new \Server_Client();
+        $server_client = new \FOSSBilling\Core\Extension\Contract\Server\Client();
         $server_client
             ->setEmail($client->getEmail())
             ->setFirstName($client->getFirstName())
@@ -726,7 +716,7 @@ class Service implements InjectionAwareInterface
             ->setTelephone($client->getPhone());
 
         $package = $this->getServerPackage($hp);
-        $server_account = new \Server_Account();
+        $server_account = new \FOSSBilling\Core\Extension\Contract\Server\Account();
         $server_account
             ->setClient($server_client)
             ->setPackage($package)
@@ -1022,49 +1012,31 @@ class Service implements InjectionAwareInterface
 
     private function _getServerManagers(): array
     {
-        $files = [];
-
-        $finder = new Finder();
-        $finder->files()->in(Path::join(PATH_LIBRARY, 'Server', 'Manager'))->name('*.php');
-        $finder->sortByName();
-
-        foreach ($finder as $file) {
-            $files[] = $file->getFilenameWithoutExtension();
-        }
-
-        return $files;
+        return $this->di['extension_locator']->listInstalled(ExtensionType::Manager);
     }
 
     public function getServerManagerConfig($manager)
     {
-        // Only ever load files belonging to a known server manager. $manager
-        // ultimately comes from admin-supplied input (server_create/server_update),
-        // so without this whitelist check a path-traversal value could reach
-        // require_once below.
-        if (!in_array($manager, $this->_getServerManagers(), true)) {
+        $classname = $this->resolveServerManagerClass($manager);
+        if ($classname === null || !is_callable($classname . '::getForm')) {
             return [];
         }
 
-        $filename = Path::join(PATH_LIBRARY, 'Server', 'Manager', "{$manager}.php");
-        if (!$this->filesystem->exists($filename)) {
-            return [];
-        }
+        return call_user_func([$classname, 'getForm']);
+    }
 
-        $classname = 'Server_Manager_' . $manager;
-        if (!class_exists($classname)) {
-            try {
-                require_once $filename;
-            } catch (\Throwable) {
-                return [];
-            }
+    /**
+     * Resolves the class for an installed server manager, or null when the
+     * manager is unknown. $manager is admin-supplied (server_create and
+     * server_update), so it is never used to build a path directly.
+     */
+    private function resolveServerManagerClass(string $manager): ?string
+    {
+        try {
+            return $this->di['extension_locator']->resolveClass(ExtensionType::Manager, $manager);
+        } catch (InformationException) {
+            return null;
         }
-
-        $method = 'getForm';
-        if (!is_callable($classname . '::' . $method)) {
-            return [];
-        }
-
-        return call_user_func([$classname, $method]);
     }
 
     /**
@@ -1079,24 +1051,9 @@ class Service implements InjectionAwareInterface
     {
         $secrets = ['password', 'accesshash'];
 
-        // Same whitelist requirement as getServerManagerConfig() — $manager is
-        // admin-supplied and must not be usable to require_once an arbitrary file.
-        if (!in_array($manager, $this->_getServerManagers(), true)) {
+        $classname = $this->resolveServerManagerClass($manager);
+        if ($classname === null) {
             return array_values(array_unique($secrets));
-        }
-
-        $filename = Path::join(PATH_LIBRARY, 'Server', 'Manager', "{$manager}.php");
-        if (!$this->filesystem->exists($filename)) {
-            return array_values(array_unique($secrets));
-        }
-
-        $classname = 'Server_Manager_' . $manager;
-        if (!class_exists($classname)) {
-            try {
-                require_once $filename;
-            } catch (\Throwable) {
-                return array_values(array_unique($secrets));
-            }
         }
 
         if (is_callable($classname . '::getSecretFields')) {
@@ -1323,7 +1280,7 @@ class Service implements InjectionAwareInterface
 
         $manager = $this->di['server_manager']($model->getManager(), $config);
 
-        if (!$manager instanceof \Server_Manager) {
+        if (!$manager instanceof \FOSSBilling\Core\Extension\Contract\Server\Manager) {
             throw new BaseException('Server manager :adapter is invalid.', [':adapter' => $model->getManager()]);
         }
 
@@ -1331,7 +1288,7 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @throws \Server_Exception
+     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception
      * @throws BaseException
      */
     public function testConnection(ServiceHostingServer $model)
@@ -1590,14 +1547,14 @@ class Service implements InjectionAwareInterface
         return $newId;
     }
 
-    public function getServerPackage(ServiceHostingHp $model): \Server_Package
+    public function getServerPackage(ServiceHostingHp $model): \FOSSBilling\Core\Extension\Contract\Server\Package
     {
         $config = $model->getConfig();
         if (!is_array($config)) {
             $config = [];
         }
 
-        $p = new \Server_Package();
+        $p = new \FOSSBilling\Core\Extension\Contract\Server\Package();
         $p->setCustomValues($config)
             ->setMaxFtp($model->getMaxFtp())
             ->setMaxSql($model->getMaxSql())
@@ -1620,8 +1577,7 @@ class Service implements InjectionAwareInterface
         $manager = $this->getServerManager($model);
 
         $order_service = $this->di['mod_service']('order');
-        $log = $order_service->getLogger($order);
-        $manager->setLog($log);
+        $manager->setLog($order_service->getLogger($order));
 
         return $manager;
     }
@@ -1660,9 +1616,9 @@ class Service implements InjectionAwareInterface
     {
         [$adapter, $account] = $this->_getAM($model);
 
-        // IP-bound SSO is opt-in: only adapters declaring Server_SsoClientIpInterface
+        // IP-bound SSO is opt-in: only adapters declaring SsoClientIpInterface
         // consume the visitor address, whichever flow binds its SSO session to it.
-        if ($adapter instanceof \Server_SsoClientIpInterface) {
+        if ($adapter instanceof \FOSSBilling\Core\Extension\Contract\Server\SsoClientIpInterface) {
             $adapter->setSsoClientIp($this->di['request']->getClientIp());
         }
 

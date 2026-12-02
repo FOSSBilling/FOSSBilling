@@ -19,6 +19,8 @@ define('PATH_CACHE', PATH_DATA . '/cache');
 define('PATH_CONFIG', PATH_ROOT . '/config.php');
 define('PATH_MODS', PATH_ROOT . '/modules');
 define('PATH_THEMES', PATH_ROOT . '/themes');
+// Mirrors src/load.php: update patches may clean up extension bundles.
+define('PATH_EXTENSIONS', PATH_ROOT . '/extensions');
 define('PATH_LIBRARY', PATH_ROOT . '/library');
 define('PATH_CORE', PATH_ROOT . '/core');
 define('PATH_VENDOR', dirname(__DIR__, 2) . '/src/vendor');
@@ -72,6 +74,10 @@ try {
     $di = new Pimple\Container([
         'em' => EntityManagerFactory::create($db), 'pdo' => $pdo, 'crypt' => new Crypt(),
         'cache' => new Symfony\Component\Cache\Adapter\ArrayAdapter(),
+        // Upgrade migrations resolve gateway adapters through the extension
+        // locator; nothing is installed under the fixture root, so unknown
+        // gateways degrade to the deferred-encryption path as designed.
+        'extension_locator' => new FOSSBilling\Extension\ExtensionLocator(),
     ]);
     $di['logger'] = new class extends Psr\Log\NullLogger {
         public function log($level, string|Stringable $message, array $context = []): void
