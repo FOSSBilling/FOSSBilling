@@ -2693,17 +2693,20 @@ class Service implements InjectionAwareInterface
                 $this->di['em']->persist($entry);
                 $this->di['em']->flush();
             }
+        } else {
+            if ($invoice->getGateway() instanceof PayGateway && $this->getBalanceDue($invoice) > 0.0) {
+                // The receipt has already been flushed. Reprice the fee on the
+                // remaining balance before attempting settlement, under the same
+                // client and invoice locks. A fully paid external charge keeps
+                // the fee that was included in its checkout amount.
+                $this->di['mod_service']('Invoice', 'GatewayFees')->apply($invoice, $invoice->getGateway());
+            }
+            $paid = $this->payWithCreditsInTransaction($invoice, true);
+        }
 
-            return;
+        if ($paid && $invoice->getStatus() === Invoice::STATUS_PAID) {
+            $this->queuePaidHostingActivations($invoice);
         }
-        if ($invoice->getGateway() instanceof PayGateway && $this->getBalanceDue($invoice) > 0.0) {
-            // The receipt has already been flushed. Reprice the fee on the
-            // remaining balance before attempting settlement, under the same
-            // client and invoice locks. A fully paid external charge keeps
-            // the fee that was included in its checkout amount.
-            $this->di['mod_service']('Invoice', 'GatewayFees')->apply($invoice, $invoice->getGateway());
-        }
-        $paid = $this->payWithCreditsInTransaction($invoice, true);
     }
 
     /** Staff may link a verified legacy receipt after checking the provider record. */
