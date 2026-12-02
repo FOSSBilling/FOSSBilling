@@ -267,7 +267,7 @@ class Server_Manager_Directadmin extends Server_Manager
             'passwd' => $account->getPassword(),
             'passwd2' => $account->getPassword(),
             'domain' => $account->getDomain(),
-            'ip' => $reseller ? 'shared' : $this->getProvisioningIp($account),
+            'ip' => $reseller ? 'shared' : $this->getProvisioningIp(),
             'notify' => 'no',
         ];
 
@@ -420,17 +420,14 @@ class Server_Manager_Directadmin extends Server_Manager
         return $package->getCustomValue('package') ?: $package->getName();
     }
 
-    private function getProvisioningIp(Server_Account $account): string
+    private function getProvisioningIp(): string
     {
         $ips = $this->getIps();
         if ($ips === []) {
             throw new Server_Exception('There are no available IPs on this server.');
         }
 
-        // Keep the IP stable across retries while the available pool stays the same.
-        sort($ips, SORT_STRING);
-
-        return $ips[crc32((string) $account->getUsername()) % count($ips)];
+        return $ips[array_rand($ips)];
     }
 
     /**

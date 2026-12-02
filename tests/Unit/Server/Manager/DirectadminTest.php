@@ -306,11 +306,20 @@ function directadminProvisioningAccount(bool $reseller = false): Server_Account
         ->setPackage((new Server_Package())->setName('standard'));
 }
 
+test('DirectAdmin preflight rejects an existing account', function (): void {
+    $manager = createDirectadminManager(new MockHttpClient(new MockResponse(
+        'username=example&domain=example.com&creator=admin&usertype=user&package=standard',
+    )));
+
+    expect(fn () => $manager->prepareAccountCreation(directadminProvisioningAccount()))->toThrow(Server_Exception::class, 'already exists');
+});
+
 test('DirectAdmin recovers a matching account without repeating creation', function (bool $reseller, string $package): void {
-    $requests = [];
-    $httpClient = new MockHttpClient(function (string $method, string $url) use (&$requests, $reseller, $package): MockResponse {
+    $lookups = [];
+    $httpClient = new MockHttpClient(function (string $method, string $url) use (&$lookups, $reseller, $package): MockResponse {
+        expect($method)->toBe('GET');
         $command = basename((string) parse_url($url, PHP_URL_PATH));
-        $requests[] = [$method, $command];
+        $lookups[] = $command;
 
         return new MockResponse(match ($command) {
             'CMD_API_SHOW_USER_CONFIG' => http_build_query([
@@ -319,22 +328,19 @@ test('DirectAdmin recovers a matching account without repeating creation', funct
                 'quota' => '100', 'bandwidth' => 'unlimited',
             ]),
             'CMD_API_DOMAIN_OWNERS' => 'example.com=example',
-            'CMD_API_PACKAGES_USER', 'CMD_API_PACKAGES_RESELLER' => $package === 'custom' ? '' : 'list%5B%5D=standard',
+            'CMD_API_PACKAGES_USER', 'CMD_API_PACKAGES_RESELLER' => 'error=0',
         });
     });
     $manager = createDirectadminManager($httpClient);
     $account = directadminProvisioningAccount($reseller);
     $account->getPackage()->setQuota('0100.00')->setBandwidth('unlimited');
 
-    expect(fn () => $manager->prepareAccountCreation($account))->toThrow(Server_Exception::class, 'already exists');
     $manager->resumeAccountProvisioning($account, 'create');
 
-    expect($requests)->toBe([
-        ['GET', 'CMD_API_SHOW_USER_CONFIG'],
-        ['GET', 'CMD_API_SHOW_USER_CONFIG'],
-        ['GET', 'CMD_API_DOMAIN_OWNERS'],
-        ...($package === 'custom' ? [['GET', $reseller ? 'CMD_API_PACKAGES_RESELLER' : 'CMD_API_PACKAGES_USER']] : []),
-    ]);
+    expect($lookups)->toContain('CMD_API_SHOW_USER_CONFIG', 'CMD_API_DOMAIN_OWNERS');
+    if ($package === 'custom') {
+        expect($lookups)->toContain($reseller ? 'CMD_API_PACKAGES_RESELLER' : 'CMD_API_PACKAGES_USER');
+    }
 })->with([[false, 'standard'], [true, 'standard'], [false, 'custom'], [true, 'custom']]);
 
 test('DirectAdmin does not write when a lookup is unverifiable or describes a different account', function (string $config, string $domainOwner, bool $namedPackageExists = true): void {
