@@ -322,7 +322,7 @@ class Server_Manager_Directadmin extends Server_Manager
             || $existing['creator'] !== end($login)
             || $existing['usertype'] !== ($account->getReseller() ? 'reseller' : 'user')
             || $owner !== $account->getUsername()
-            || !$this->matchesProvisioningPackage($account, $existing['package'])) {
+            || !$this->matchesProvisioningPackage($account, $existing)) {
             throw new Server_Exception('The existing DirectAdmin account does not match this order. Check the server before retrying.');
         }
     }
@@ -386,10 +386,31 @@ class Server_Manager_Directadmin extends Server_Manager
         return in_array($name, $packages, true) ? $name : null;
     }
 
-    private function matchesProvisioningPackage(Server_Account $account, string $actual): bool
+    private function matchesProvisioningPackage(Server_Account $account, array $existing): bool
     {
-        return $actual === $this->getConfiguredPackageName($account)
-            || ($actual === 'custom' && $this->getProvisioningPackage($account) === null);
+        if ($existing['package'] !== 'custom') {
+            return $existing['package'] === $this->getConfiguredPackageName($account);
+        }
+
+        if ($this->getProvisioningPackage($account) !== null) {
+            return false;
+        }
+
+        $fields = $this->getCustomPackageFields($account->getPackage());
+        foreach (['bandwidth', 'quota', 'vdomains', 'nsubdomains', 'domainptr', 'ftp', 'mysql', 'nemails', 'nemailf', 'nemailml', 'nemailr'] as $field) {
+            $expected = $fields[$field];
+            if ($expected === null || trim($expected) === '') {
+                continue;
+            }
+
+            $actual = $existing[$field] ?? null;
+            // DirectAdmin can return canonical numeric strings for limits entered with decimals or leading zeroes.
+            if (!is_string($actual) || strtolower(trim($actual)) != strtolower(trim($expected))) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function getConfiguredPackageName(Server_Account $account): ?string

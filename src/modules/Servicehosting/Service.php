@@ -298,6 +298,12 @@ class Service implements InjectionAwareInterface
     {
         // Retrieve the service associated with the order
         $model = $this->_getOrderService($order);
+        $step = $model->getProvisioningStep();
+        $target = $model->getProvisioningTarget();
+        if ($step !== null && $target !== null && $target !== $this->getProvisioningTarget($model)) {
+            throw new InformationException('The hosting server connection changed after account creation was attempted. Restore the original connection settings before retrying.');
+        }
+
         $model->setPass(self::PASSWORD_PLACEHOLDER);
 
         // Retrieve the order's configuration
@@ -307,7 +313,6 @@ class Service implements InjectionAwareInterface
         // Retrieve the server manager for the order
         $serverManager = $this->_getServerManagerForOrder($model);
 
-        $step = $model->getProvisioningStep();
         $username = $model->getUsername();
 
         $adapter = null;
@@ -498,6 +503,21 @@ class Service implements InjectionAwareInterface
 
         $model->setUsername($account->getUsername());
         $model->setProvisioningStep(null);
+        $model->setProvisioningTarget(null);
+    }
+
+    private function getProvisioningTarget(ServiceHosting $model): string
+    {
+        $server = $model->getServiceHostingServer();
+
+        // Pin the configured endpoint and API identity while allowing credential rotation.
+        return hash('sha256', json_encode([
+            $server?->getManager(),
+            strtolower((string) $server?->getHostname()),
+            \FOSSBilling\Core\Utils\Normalizer::normalizePort($server?->getPort()),
+            (bool) $server?->isSecure(),
+            $server?->getUsername(),
+        ], JSON_THROW_ON_ERROR));
     }
 
     private function prepareAccountProvisioning(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
@@ -506,6 +526,7 @@ class Service implements InjectionAwareInterface
             if ($adapter->prepareAccountCreation($account)) {
                 $model->setUsername($account->getUsername());
                 $model->setProvisioningStep('create');
+                $model->setProvisioningTarget($this->getProvisioningTarget($model));
                 $this->di['em']->flush();
             }
         };

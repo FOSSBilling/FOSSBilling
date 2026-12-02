@@ -316,6 +316,7 @@ test('DirectAdmin recovers a matching account without repeating creation', funct
             'CMD_API_SHOW_USER_CONFIG' => http_build_query([
                 'username' => 'example', 'domain' => 'example.com', 'creator' => 'admin',
                 'usertype' => $reseller ? 'reseller' : 'user', 'package' => $package,
+                'quota' => '100', 'bandwidth' => 'unlimited',
             ]),
             'CMD_API_DOMAIN_OWNERS' => 'example.com=example',
             'CMD_API_PACKAGES_USER', 'CMD_API_PACKAGES_RESELLER' => $package === 'custom' ? '' : 'list%5B%5D=standard',
@@ -323,6 +324,7 @@ test('DirectAdmin recovers a matching account without repeating creation', funct
     });
     $manager = createDirectadminManager($httpClient);
     $account = directadminProvisioningAccount($reseller);
+    $account->getPackage()->setQuota('0100.00')->setBandwidth('unlimited');
 
     expect(fn () => $manager->prepareAccountCreation($account))->toThrow(Server_Exception::class, 'already exists');
     $manager->resumeAccountProvisioning($account, 'create');
@@ -335,21 +337,25 @@ test('DirectAdmin recovers a matching account without repeating creation', funct
     ]);
 })->with([[false, 'standard'], [true, 'standard'], [false, 'custom'], [true, 'custom']]);
 
-test('DirectAdmin does not write when a lookup is unverifiable or describes a different account', function (string $config, string $domainOwner): void {
+test('DirectAdmin does not write when a lookup is unverifiable or describes a different account', function (string $config, string $domainOwner, bool $namedPackageExists = true): void {
     $httpClient = new MockHttpClient(static fn (string $method, string $url): MockResponse => new MockResponse(match (basename((string) parse_url($url, PHP_URL_PATH))) {
         'CMD_API_SHOW_USER_CONFIG' => $config,
         'CMD_API_USER_EXISTS' => 'error=0&exists=1',
         'CMD_API_DOMAIN_OWNERS' => $domainOwner,
-        'CMD_API_PACKAGES_USER' => 'list%5B%5D=standard',
+        'CMD_API_PACKAGES_USER' => $namedPackageExists ? 'list%5B%5D=standard' : '',
     }));
     $manager = createDirectadminManager($httpClient);
+    $account = directadminProvisioningAccount();
+    $account->getPackage()->setQuota('100');
 
-    expect(fn () => $manager->resumeAccountProvisioning(directadminProvisioningAccount(), 'create'))->toThrow(Server_Exception::class);
+    expect(fn () => $manager->resumeAccountProvisioning($account, 'create'))->toThrow(Server_Exception::class);
 })->with([
     'partial record' => ['username=example&domain=example.com', 'example.com=example'],
     'wrong creator' => ['username=example&domain=example.com&creator=someone&usertype=user&package=standard', 'example.com=example'],
     'wrong account type' => ['username=example&domain=example.com&creator=admin&usertype=reseller&package=standard', 'example.com=example'],
     'wrong package' => ['username=example&domain=example.com&creator=admin&usertype=user&package=other', 'example.com=example'],
+    'wrong custom limit' => ['username=example&domain=example.com&creator=admin&usertype=user&package=custom&quota=25', 'example.com=example', false],
+    'missing custom limit' => ['username=example&domain=example.com&creator=admin&usertype=user&package=custom', 'example.com=example', false],
     'domain conflict' => ['username=example&domain=example.com&creator=admin&usertype=user&package=standard', 'example.com=someone'],
     'provider error' => ['error=1&text=Internal+error', 'error=1&text=Cannot+find+that+domain'],
     'admin cannot read existing account' => ['error=1&text=Unable+to+show+user&details=Error+reading+their+user+files', 'error=1&text=Cannot+find+that+domain'],
