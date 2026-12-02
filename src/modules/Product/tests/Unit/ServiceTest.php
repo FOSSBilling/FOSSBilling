@@ -650,8 +650,16 @@ test('get related product discount uses domain pricing implementation', function
 
     $tldService = productTestCreateDomainTldServiceMock($tld);
 
+    $offerProduct = productTestCreateProductEntity(2)
+        ->setType(Service::HOSTING)
+        ->setConfig(json_encode(['free_domain' => true, 'free_domain_periods' => ['2Y'], 'free_tlds' => []]));
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('find')->with(2)->andReturn($offerProduct);
+
     $di = container();
     $di['period'] = $di->protect(fn (string $period): Box_Period => new Box_Period($period));
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
     $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
         if ($serviceName === 'servicedomain' && $sub === 'Tld') {
             return $tldService;
@@ -664,6 +672,7 @@ test('get related product discount uses domain pricing implementation', function
     $product = productTestCreateProductEntity(1)->setType(Service::DOMAIN);
 
     $discount = $service->getRelatedProductDiscount($product, [[
+        'product_id' => 2,
         'config' => [
             'action' => 'register',
             'domain' => [
@@ -671,8 +680,6 @@ test('get related product discount uses domain pricing implementation', function
                 'register_sld' => 'example',
                 'register_tld' => '.com',
             ],
-            'free_domain' => true,
-            'free_domain_periods' => ['2Y'],
             'period' => '2Y',
         ],
     ]], [
@@ -683,6 +690,120 @@ test('get related product discount uses domain pricing implementation', function
     ]);
 
     expect($discount)->toBe(33.0);
+});
+
+test('get related product discount ignores injected cart-item free domain keys', function (): void {
+    $service = new Service();
+    $tld = productTestCreateTldModel([
+        'tld' => '.com',
+        'price_registration' => 13,
+        'price_renew' => 20,
+        'price_transfer' => 15,
+    ]);
+
+    // Hosting product offers no free domain; cart item smuggles the offer.
+    $offerProduct = productTestCreateProductEntity(2)
+        ->setType(Service::HOSTING)
+        ->setConfig(json_encode([]));
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('find')->with(2)->andReturn($offerProduct);
+
+    $tldService = Mockery::mock(Box\Mod\Servicedomain\ServiceTld::class);
+    $tldService->shouldReceive('findOneByTld')->with('.com')->andReturn($tld)->byDefault();
+
+    $di = container();
+    $di['period'] = $di->protect(fn (string $period): Box_Period => new Box_Period($period));
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
+    $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
+        if ($serviceName === 'servicedomain' && $sub === 'Tld') {
+            return $tldService;
+        }
+
+        throw new RuntimeException('Unexpected service request');
+    });
+    $service->setDi($di);
+
+    $product = productTestCreateProductEntity(1)->setType(Service::DOMAIN);
+
+    $discount = $service->getRelatedProductDiscount($product, [[
+        'product_id' => 2,
+        'config' => [
+            'action' => 'register',
+            'domain' => [
+                'action' => 'register',
+                'register_sld' => 'example',
+                'register_tld' => '.com',
+            ],
+            'free_domain' => true,
+            'free_domain_periods' => ['2Y'],
+            'free_tlds' => [],
+            'period' => '2Y',
+        ],
+    ]], [
+        'action' => 'register',
+        'register_sld' => 'example',
+        'register_tld' => '.com',
+        'period' => '2Y',
+    ]);
+
+    expect($discount)->toBe(0.0);
+});
+
+test('get related product discount denies self-discount from a domain row', function (): void {
+    $service = new Service();
+    $tld = productTestCreateTldModel([
+        'tld' => '.com',
+        'price_registration' => 13,
+        'price_renew' => 20,
+        'price_transfer' => 15,
+    ]);
+
+    $tldService = Mockery::mock(Box\Mod\Servicedomain\ServiceTld::class);
+    $tldService->shouldReceive('findOneByTld')->with('.com')->andReturn($tld)->byDefault();
+
+    $domainProduct = productTestCreateProductEntity(1)->setType(Service::DOMAIN);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('find')->with(1)->andReturn($domainProduct);
+
+    $di = container();
+    $di['period'] = $di->protect(fn (string $period): Box_Period => new Box_Period($period));
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
+    $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
+        if ($serviceName === 'servicedomain' && $sub === 'Tld') {
+            return $tldService;
+        }
+
+        throw new RuntimeException('Unexpected service request');
+    });
+    $service->setDi($di);
+
+    $discount = $service->getRelatedProductDiscount($domainProduct, [[
+        'product_id' => 1,
+        'config' => [
+            'free_domain' => true,
+            'free_domain_periods' => ['1Y'],
+            'free_tlds' => [],
+            'period' => '1Y',
+            'tld' => '.com',
+            'domain' => [
+                'action' => 'register',
+                'register_sld' => 'example',
+                'register_tld' => '.com',
+            ],
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+        ],
+    ]], [
+        'action' => 'register',
+        'register_sld' => 'example',
+        'register_tld' => '.com',
+        'period' => '1Y',
+    ]);
+
+    expect($discount)->toBe(0.0);
 });
 
 test('get domain pricing array returns active tlds', function (): void {

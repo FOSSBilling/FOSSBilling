@@ -1836,3 +1836,83 @@ test('previews legacy hosting settings without writing', function (bool $hasUser
     expect($preview['proposed']['reseller'])->toBeTrue();
     expect($preview['can_refresh'])->toBe(!$hasUsername);
 })->with([true, false]);
+
+test('attachOrderConfig strips nested free domain keys from client input', function (): void {
+    $service = new Service();
+    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock->shouldReceive('checkRequiredParamsForArray')->atLeast()->once();
+
+    $di = container();
+    $di['validator'] = $validatorMock;
+    $service->setDi($di);
+
+    $product = createEntity(Box\Mod\Product\Entity\Product::class, [
+        'config' => json_encode(['server_id' => 1, 'hosting_plan_id' => 2]),
+    ]);
+
+    $data = [
+        'period' => '1Y',
+        'domain' => [
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+            'free_domain' => true,
+            'free_transfer' => true,
+            'free_tlds' => [],
+            'free_domain_periods' => ['1Y'],
+        ],
+    ];
+
+    $result = $service->attachOrderConfig($product, $data);
+
+    expect($result['domain'])->not->toHaveKey('free_domain');
+    expect($result['domain'])->not->toHaveKey('free_transfer');
+    expect($result['domain'])->not->toHaveKey('free_tlds');
+    expect($result['domain'])->not->toHaveKey('free_domain_periods');
+    expect($result['domain'])->toHaveKey('action', 'register');
+});
+
+test('getDomainProductFromConfig drops client offer keys without product offer', function (): void {
+    $service = new Service();
+    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock->shouldReceive('checkRequiredParamsForArray')->atLeast()->once();
+
+    $domainProduct = createEntity(Box\Mod\Product\Entity\Product::class, ['type' => Box\Mod\Product\Service::DOMAIN]);
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('getMainDomainProduct')->once()->andReturn($domainProduct);
+    $domainService = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $domainService->shouldReceive('validateOrderData')->once()->andReturnNull();
+
+    $di = container();
+    $di['validator'] = $validatorMock;
+    $di['mod_service'] = $di->protect(fn (string $name): object => match ($name) {
+        'servicedomain' => $domainService,
+        'product' => $productService,
+        default => throw new RuntimeException('Unexpected service request ' . $name),
+    });
+    $service->setDi($di);
+
+    $product = createEntity(Box\Mod\Product\Entity\Product::class, [
+        'title' => 'Hosting',
+        'config' => json_encode(['server_id' => 1, 'hosting_plan_id' => 2]),
+    ]);
+
+    $data = [
+        'period' => '1Y',
+        'domain' => [
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+            'register_years' => 1,
+            'free_domain' => true,
+            'free_domain_periods' => ['1Y'],
+            'free_tlds' => [],
+        ],
+    ];
+
+    $result = $service->getDomainProductFromConfig($product, $data);
+
+    expect($result)->toBeArray();
+    expect($result['config'])->not->toHaveKey('free_domain');
+    expect($result['config'])->not->toHaveKey('free_domain_periods');
+});

@@ -2376,13 +2376,17 @@ class Service implements InjectionAwareInterface
     private function getDomainRelatedDiscount(array $items, array $config): float
     {
         foreach ($items as $addon) {
+            $offerConfig = $this->getFreeDomainOfferConfig($addon);
+            if ($offerConfig === null) {
+                continue;
+            }
             if (
                 $this->isDomainActionNameSet($addon, 'register')
-                && $this->isFreeDomainEnabled($addon)
+                && $this->isFreeDomainEnabled($addon, $offerConfig)
                 && $this->registerDomainMatches($addon, $config)
             ) {
-                if ($this->hasFreeDomainPeriod($addon)) {
-                    $discountYears = $this->getFreeDomainDiscountYears($addon, (string) ($config['period'] ?? ''));
+                if ($this->hasFreeDomainPeriod($addon, $offerConfig)) {
+                    $discountYears = $this->getFreeDomainDiscountYears($addon, (string) ($config['period'] ?? ''), $offerConfig);
                     $tld = $this->getDomainTldModel($config);
 
                     return $this->getDomainRegistrationTotal($tld, $discountYears);
@@ -2393,7 +2397,7 @@ class Service implements InjectionAwareInterface
 
             if (
                 $this->isDomainActionNameSet($addon, 'transfer')
-                && $this->isFreeTransferEnabled($addon)
+                && $this->isFreeTransferEnabled($offerConfig)
                 && $this->transferDomainMatches($addon, $config)
             ) {
                 return $this->getDomainProductPrice($config);
@@ -2403,15 +2407,37 @@ class Service implements InjectionAwareInterface
         return 0.0;
     }
 
-    private function hasFreeDomainPeriod(array $addon): bool
+    /**
+     * Free-domain offer for a cart item, read from the hosting product
+     * entity. Cart-item config carries client input and is never trusted
+     * for the offer itself.
+     *
+     * @return array<string, mixed>|null null when the item cannot offer a free domain
+     */
+    private function getFreeDomainOfferConfig(array $item): ?array
     {
-        $freeDomainPeriods = $addon['config']['free_domain_periods'] ?? [];
+        $productId = (int) ($item['product_id'] ?? 0);
+        if ($productId <= 0) {
+            return null;
+        }
+
+        $product = $this->getProductRepository()->find($productId);
+        if (!$product instanceof Product || $product->getType() !== self::HOSTING) {
+            return null;
+        }
+
+        return json_decode($product->getConfig() ?? '', true) ?? [];
+    }
+
+    private function hasFreeDomainPeriod(array $addon, array $offerConfig): bool
+    {
+        $freeDomainPeriods = $offerConfig['free_domain_periods'] ?? [];
         $addonPeriod = $addon['config']['period'] ?? null;
 
         return $addonPeriod !== null && in_array($addonPeriod, $freeDomainPeriods, true);
     }
 
-    private function getFreeDomainDiscountYears(array $addon, string $period): int
+    private function getFreeDomainDiscountYears(array $addon, string $period, array $offerConfig): int
     {
         $referencePeriod = $this->di['period']($period);
         $referenceQty = $referencePeriod->getQty();
@@ -2419,7 +2445,7 @@ class Service implements InjectionAwareInterface
         $addonPeriod = $addon['config']['period'];
         $addonQty = $this->di['period']($addonPeriod)->getQty();
 
-        $freeDomainPeriods = $addon['config']['free_domain_periods'] ?? [];
+        $freeDomainPeriods = $offerConfig['free_domain_periods'] ?? [];
         if (\FOSSBilling\Tools::safeCount($freeDomainPeriods) > 0) {
             if ($addonPeriod === $period && in_array($addonPeriod, $freeDomainPeriods, true)) {
                 return $referenceQty;
@@ -2452,15 +2478,15 @@ class Service implements InjectionAwareInterface
         return isset($item['config']['domain']['action']) && $item['config']['domain']['action'] === $actionName;
     }
 
-    private function isFreeDomainEnabled(array $item): bool
+    private function isFreeDomainEnabled(array $item, array $offerConfig): bool
     {
-        $freeDomain = $item['config']['free_domain'] ?? false;
+        $freeDomain = $offerConfig['free_domain'] ?? false;
         if (!$freeDomain) {
             return false;
         }
 
         $tld = $item['config']['tld'] ?? null;
-        $freeTlds = $item['config']['free_tlds'] ?? [];
+        $freeTlds = $offerConfig['free_tlds'] ?? [];
         if ($freeTlds === []) {
             return true;
         }
@@ -2488,9 +2514,9 @@ class Service implements InjectionAwareInterface
             && ($item['config']['domain']['transfer_tld'] ?? null) === ($config['transfer_tld'] ?? null);
     }
 
-    private function isFreeTransferEnabled(array $item): bool
+    private function isFreeTransferEnabled(array $offerConfig): bool
     {
-        return !empty($item['config']['free_transfer']);
+        return !empty($offerConfig['free_transfer']);
     }
 
     /**
