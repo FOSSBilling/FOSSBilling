@@ -23,7 +23,7 @@ test('toApiArray conditional fields remain intentional', function (): void {
 
     expect($auditor->audit())->toBe([
         'modules/Order/Service.php' => [
-            'addon_activation_pending' => ['if'],
+            'addon_activation_attempt' => ['if'],
             'plugin' => ['if'],
             'product_suspension_grace_days' => ['if'],
         ],

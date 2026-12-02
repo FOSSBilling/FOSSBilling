@@ -278,9 +278,24 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             throw new \LogicException('Hosting activation requires a committed payment before provisioning.');
         }
 
+        $item = $em->find(InvoiceItem::class, $job->invoiceItemId);
+        $invoice = $item?->getInvoice();
+        if ($invoice instanceof Invoice) {
+            // Take the refund lock before the order locks and keep it through provider calls.
+            $this->di['mod_service']('Invoice')->withInvoiceRefundLock($invoice, fn () => $this->processQueuedHostingOrder($job, $invoice->getId()));
+
+            return;
+        }
+
+        $this->processQueuedHostingOrder($job, null);
+    }
+
+    private function processQueuedHostingOrder(ActivatePaidHostingOrder $job, ?int $lockedInvoiceId): void
+    {
+        $em = $this->di['em'];
         $orderService = $this->di['mod_service']('order');
         $hostingOrderId = $job->parentOrderId ?? $job->orderId;
-        $orderService->withLifecycleLock($hostingOrderId, function () use ($em, $hostingOrderId, $orderService, $job): void {
+        $orderService->withLifecycleLock($hostingOrderId, function () use ($em, $hostingOrderId, $orderService, $job, $lockedInvoiceId): void {
             $addons = $job->addonItemIds === [] ? [] : $this->invoiceItemRepository->findBy([
                 'id' => $job->addonItemIds,
                 'status' => InvoiceItem::STATUS_QUEUED,
@@ -306,6 +321,9 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             if (!$invoice instanceof Invoice || $item->getTask() !== InvoiceItem::TASK_ACTIVATE || $this->getOrderId($item) !== $job->orderId) {
                 throw new \FOSSBilling\Core\Exception\InformationException('The queued hosting order no longer matches a paid activation item.');
             }
+            if ($invoice->getId() !== $lockedInvoiceId) {
+                throw new \FOSSBilling\Core\Exception\InformationException('The invoice changed while activation was being queued. Please retry.');
+            }
             $em->refresh($invoice);
             if ($invoice->getStatus() !== Invoice::STATUS_PAID) {
                 throw new \FOSSBilling\Core\Exception\InformationException('The queued hosting activation invoice is no longer paid.');
@@ -321,7 +339,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
                 return;
             }
 
-            if ($isQueued && $order->getStatus() !== Order::STATUS_ACTIVE) {
+            if ($isQueued && !in_array($order->getStatus(), [Order::STATUS_ACTIVE, Order::STATUS_SUSPENDED], true)) {
                 if ($this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP) === null) {
                     throw new \FOSSBilling\Core\Exception\InformationException('The queued order is no longer eligible for resumable hosting activation.');
                 }
@@ -359,11 +377,18 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         }
         $em = $this->di['em'];
         $em->refresh($invoice);
-        if ($invoice->getStatus() === Invoice::STATUS_PAID && $parent->getStatus() === Order::STATUS_ACTIVE
-            && $this->di['mod_service']('Order')->activateQueuedHostingAddon($parent, $this->getOrderId($item))) {
-            $this->markAsExecuted($item);
+        if ($invoice->getStatus() === Invoice::STATUS_PAID) {
+            if ($parent->getStatus() === Order::STATUS_SUSPENDED) {
+                $item->setStatus(InvoiceItem::STATUS_PENDING_SETUP);
+                $em->flush();
 
-            return;
+                return;
+            }
+            if ($this->di['mod_service']('Order')->activateQueuedHostingAddon($parent, $this->getOrderId($item))) {
+                $this->markAsExecuted($item);
+
+                return;
+            }
         }
         $item->setStatus(InvoiceItem::STATUS_FAILED);
         $em->flush();

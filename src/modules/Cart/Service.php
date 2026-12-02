@@ -465,13 +465,15 @@ class Service implements InjectionAwareInterface
 
         if ($removeAddons) {
             $config_main = $cartProduct->getConfig();
+            $family = $config_main[self::CART_FAMILY_KEY] ?? null;
             $domain_name = $config_main['domain_name'] ?? '';
             $allCartProducts = $this->findCartProducts($cart);
             foreach ($allCartProducts as $cProduct) {
                 $config = $cProduct->getConfig();
                 if (isset($config['parent_id']) && $config['parent_id'] == $cartProduct->getProductId()) {
+                    $addonFamily = $config[self::CART_FAMILY_KEY] ?? null;
                     $domain_name_addon = $config['domain_name'] ?? '';
-                    if ($domain_name && $domain_name != $domain_name_addon) {
+                    if ($family !== $addonFamily || ($family === null && $domain_name && $domain_name != $domain_name_addon)) {
                         continue;
                     }
                     $this->di['em']->remove($cProduct);

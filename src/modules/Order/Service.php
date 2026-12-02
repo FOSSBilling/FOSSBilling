@@ -700,7 +700,7 @@ class Service implements InjectionAwareInterface
 
         if ($identity instanceof Admin) {
             $data['config'] = $this->getConfig($model);
-            $data['addon_activation_pending'] = ($data['meta'][self::META_ADDON_ACTIVATION_PENDING] ?? null) === '1';
+            $data['addon_activation_attempt'] = $data['meta'][self::META_ADDON_ACTIVATION_PENDING] ?? null;
             $productService = $this->di['mod_service']('product');
             $productId = $model->getProductId();
             $hasProduct = $productId !== null && $productId > 0;
@@ -1125,7 +1125,8 @@ class Service implements InjectionAwareInterface
         }
 
         $queued = false;
-        $id = $this->di['em']->wrapInTransaction(function () use (
+        $hostingParent = $activate && $parent_order instanceof Order && $this->supportsQueuedHostingActivation($parent_order) ? $parent_order : null;
+        $create = function () use (
             $activate,
             $client,
             $config,
@@ -1133,6 +1134,7 @@ class Service implements InjectionAwareInterface
             $currencyRepository,
             $data,
             $generatedOrderTitle,
+            $hostingParent,
             $invoiceOption,
             $parent_order,
             $period,
@@ -1294,12 +1296,33 @@ class Service implements InjectionAwareInterface
                 );
             }
 
-            if ($activate) {
+            if ($hostingParent instanceof Order) {
+                $this->assertOrderNotDeleting($hostingParent);
+                $addonIds = [(int) $orderId];
+                if ($hostingParent->getStatus() === Order::STATUS_ACTIVE) {
+                    if (!$this->queueHostingActivation($hostingParent, $addonIds)) {
+                        throw new InformationException('The parent order no longer supports queued hosting activation.');
+                    }
+                } elseif (in_array($hostingParent->getStatus(), [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_SUSPENDED], true)) {
+                    $this->deferHostingAddons($hostingParent, $addonIds);
+                } else {
+                    throw new InformationException('Activate the parent order before activating this add-on.');
+                }
+                $queued = true;
+            } elseif ($activate) {
                 $queued = $this->queueHostingActivation($order);
             }
 
             return $orderId;
-        });
+        };
+        $persist = fn (): int => $this->di['em']->wrapInTransaction($create);
+        $id = $hostingParent instanceof Order
+            ? $this->withLifecycleLock($hostingParent, function () use ($hostingParent, $persist): int {
+                $this->refreshLockedOrder($hostingParent);
+
+                return $persist();
+            })
+            : $persist();
 
         if ($invoice instanceof Invoice) {
             $invoiceService = $this->di['mod_service']('invoice');
@@ -1434,7 +1457,17 @@ class Service implements InjectionAwareInterface
         if (!$this->di['em']->getConnection()->isTransactionActive()) {
             throw new \LogicException('Defer hosting add-ons in the transaction that creates the orders.');
         }
+        $existing = $this->getDeferredHostingAddons($parent) ?? [];
+        $addonOrderIds = array_values(array_unique([...$existing, ...$addonOrderIds]));
         $this->updateOrderMeta($parent, [self::META_DEFERRED_HOSTING_ADDONS => json_encode($addonOrderIds, JSON_THROW_ON_ERROR)]);
+    }
+
+    /** @return list<int>|null */
+    private function getDeferredHostingAddons(Order $parent): ?array
+    {
+        $deferred = $this->getOrderMetaRepository()->getPairsForOrder($this->orderId($parent))[self::META_DEFERRED_HOSTING_ADDONS] ?? null;
+
+        return $deferred === null ? null : json_decode($deferred, true, flags: JSON_THROW_ON_ERROR);
     }
 
     /** @param list<int> $addonOrderIds */
@@ -1450,6 +1483,18 @@ class Service implements InjectionAwareInterface
                 return;
             }
             $this->refreshLockedOrder($order);
+            if ($order->getStatus() === Order::STATUS_SUSPENDED && $addonOrderIds !== []) {
+                $addons = $this->getOrderRepository()->findBy([
+                    'id' => $addonOrderIds,
+                    'status' => [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP],
+                ]);
+                if ($addons !== []) {
+                    $pendingIds = array_map($this->orderId(...), $addons);
+                    $this->di['em']->wrapInTransaction(fn () => $this->deferHostingAddons($order, $pendingIds));
+                }
+
+                return;
+            }
             if (in_array($order->getStatus(), [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP], true)) {
                 $this->assertOrderNotDeleting($order);
                 if (!$this->supportsQueuedHostingActivation($order)) {
@@ -1463,7 +1508,7 @@ class Service implements InjectionAwareInterface
                 $failure = null;
                 foreach ($addonOrderIds as $addonOrderId) {
                     try {
-                        $this->activateQueuedHostingAddon($order, $addonOrderId);
+                        $this->activateQueuedHostingAddon($order, $addonOrderId, allowManualSetup: true);
                     } catch (\Throwable $error) {
                         if (!$em->isOpen() || $em->getConnection()->getTransactionNestingLevel() > 0) {
                             throw $error;
@@ -1478,7 +1523,7 @@ class Service implements InjectionAwareInterface
         });
     }
 
-    public function activateQueuedHostingAddon(Order $parent, int $addonOrderId): bool
+    public function activateQueuedHostingAddon(Order $parent, int $addonOrderId, bool $allowManualSetup = false): bool
     {
         if ($this->di['em']->getConnection()->isTransactionActive()) {
             throw new \LogicException('Add-on activation requires a committed order before provisioning.');
@@ -1488,7 +1533,7 @@ class Service implements InjectionAwareInterface
         }
         $this->assertOrderNotDeleting($parent);
 
-        return $this->withLifecycleLock($addonOrderId, function () use ($parent, $addonOrderId): bool {
+        return $this->withLifecycleLock($addonOrderId, function () use ($parent, $addonOrderId, $allowManualSetup): bool {
             $addon = $this->getOrderRepository()->find($addonOrderId);
             if (!$addon instanceof Order) {
                 return false;
@@ -1505,14 +1550,14 @@ class Service implements InjectionAwareInterface
             }
             $this->assertOrderNotDeleting($addon);
             $product = $addon->getProductId() === null ? null : $this->di['em']->find(Product::class, $addon->getProductId());
-            if (!$product instanceof Product || $product->getSetup() === \Box\Mod\Product\Service::SETUP_MANUAL) {
+            if (!$product instanceof Product || (!$allowManualSetup && $product->getSetup() === \Box\Mod\Product\Service::SETUP_MANUAL)) {
                 return false;
             }
             $resumable = $this->supportsResumableActivation($addon);
             $pending = $this->isAddonActivationPending($addon);
             if ($pending || (!$resumable && $addon->getStatus() === Order::STATUS_FAILED_SETUP)) {
                 if (!$pending) {
-                    $this->updateOrderMeta($addon, [self::META_ADDON_ACTIVATION_PENDING => '1']);
+                    $this->startAddonActivationAttempt($addon);
                 }
                 $this->flagAddonForReview($addon, 'Confirm the add-on provider outcome before retrying activation.');
 
@@ -1520,7 +1565,7 @@ class Service implements InjectionAwareInterface
             }
             if (!$resumable) {
                 // Persist the attempt before a provider that cannot safely replay it is called.
-                $this->updateOrderMeta($addon, [self::META_ADDON_ACTIVATION_PENDING => '1']);
+                $this->startAddonActivationAttempt($addon);
             }
 
             $this->activateOrderLocked($addon, [], []);
@@ -1534,35 +1579,51 @@ class Service implements InjectionAwareInterface
 
     public function isAddonActivationPending(Order $addon): bool
     {
-        return ($this->getOrderMetaRepository()->getPairsForOrder($this->orderId($addon))[self::META_ADDON_ACTIVATION_PENDING] ?? null) === '1';
+        return $this->getAddonActivationAttempt($addon) !== null;
     }
 
-    public function confirmAddonActivation(Order $addon): bool
+    private function getAddonActivationAttempt(Order $addon): ?string
+    {
+        return $this->getOrderMetaRepository()->getPairsForOrder($this->orderId($addon))[self::META_ADDON_ACTIVATION_PENDING] ?? null;
+    }
+
+    private function startAddonActivationAttempt(Order $addon): void
+    {
+        if ($this->di['em']->getConnection()->isTransactionActive()) {
+            throw new \LogicException('Add-on activation requires a committed order before provisioning.');
+        }
+        $this->updateOrderMeta($addon, [self::META_ADDON_ACTIVATION_PENDING => bin2hex(random_bytes(16))]);
+    }
+
+    private function assertAddonActivationAttempt(?string $current, mixed $submitted): void
+    {
+        if ($current === null || !is_string($submitted) || !hash_equals($current, $submitted)) {
+            throw new InformationException('Reload the order and review the current add-on activation attempt.');
+        }
+    }
+
+    public function confirmAddonActivation(Order $addon, mixed $attempt): bool
     {
         $em = $this->di['em'];
 
-        return $this->withLifecycleLock($addon, fn (): bool => $em->wrapInTransaction(function () use ($addon): bool {
+        return $this->withLifecycleLock($addon, function () use ($em, $addon, $attempt): bool {
             $this->refreshLockedOrder($addon);
             $this->assertOrderNotDeleting($addon);
-            if (!$this->isAddonActivationPending($addon)) {
-                if ($addon->getStatus() === Order::STATUS_ACTIVE) {
-                    return true;
-                }
-
-                throw new InformationException('This add-on has no activation awaiting confirmation.');
-            }
+            $this->assertAddonActivationAttempt($this->getAddonActivationAttempt($addon), $attempt);
             if (!in_array($addon->getStatus(), [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_ACTIVE], true)
                 || !$this->getOrderService($addon)) {
                 throw new InformationException('The add-on must have a linked service and be eligible for activation.');
             }
-            if ($addon->getStatus() !== Order::STATUS_ACTIVE) {
-                $this->recordOrderActivation($addon);
-            }
-            $this->finishConfirmedAddonActivation($addon);
-            $this->saveStatusChange($addon, 'Staff confirmed that the add-on provider completed activation.');
+            $em->wrapInTransaction(function () use ($addon): void {
+                if ($addon->getStatus() !== Order::STATUS_ACTIVE) {
+                    $this->recordOrderActivation($addon);
+                }
+                $this->finishConfirmedAddonActivation($addon);
+                $this->saveStatusChange($addon, 'Staff confirmed that the add-on provider completed activation.');
+            });
 
             return true;
-        }));
+        });
     }
 
     private function finishConfirmedAddonActivation(Order $addon): void
@@ -1630,9 +1691,14 @@ class Service implements InjectionAwareInterface
             throw new \FOSSBilling\Core\Exception\BaseException('Order :id not found', [':id' => $orderId]);
         }
         $force = !empty($data['force']);
+        $approval = $data['addon_activation_attempt'] ?? null;
 
         $orderStatus = $order->getStatus();
         if ($orderStatus === Order::STATUS_ACTIVE && !$force) {
+            if ($approval !== null) {
+                $this->assertAddonActivationAttempt($this->getAddonActivationAttempt($order), $approval);
+            }
+
             return true;
         }
 
@@ -1643,16 +1709,20 @@ class Service implements InjectionAwareInterface
         if (!in_array($orderStatus, $statues) && !$force) {
             throw new \FOSSBilling\Core\Exception\BaseException('Only pending setup or failed orders can be activated');
         }
-        $pending = $queuedAddonOrderIds === null && $this->isAddonActivationPending($order);
-        if ($pending && !\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['confirm_addon_activation'] ?? false)) {
+        $attempt = $queuedAddonOrderIds === null ? $this->getAddonActivationAttempt($order) : null;
+        if ($attempt !== null && $approval === null) {
             throw new InformationException('Confirm the provider outcome before retrying add-on activation.');
+        }
+        if ($approval !== null) {
+            $this->assertAddonActivationAttempt($attempt, $approval);
+            $this->startAddonActivationAttempt($order);
         }
 
         $this->di['event_dispatcher']->dispatch(new BeforeAdminOrderActivateEvent($orderId));
         $result = $this->createFromOrder($order, $queuedAddonOrderIds ?? []);
         $this->di['event_dispatcher']->dispatch(new AfterAdminOrderActivateEvent($orderId, is_array($result) ? $result : []));
 
-        if ($pending) {
+        if ($attempt !== null) {
             $this->di['em']->wrapInTransaction(fn () => $this->finishConfirmedAddonActivation($order));
         }
         if ($queuedAddonOrderIds === null) {
@@ -1760,19 +1830,26 @@ class Service implements InjectionAwareInterface
         $order->setCanceledAt(null);
         $order->setUpdatedAt(new \DateTimeImmutable());
 
+        $this->persistActiveOrderAndQueueAddons($order, $queuedAddonOrderIds);
+    }
+
+    /** @param list<int>|null $queuedAddonOrderIds Null when resuming a suspended order. */
+    private function persistActiveOrderAndQueueAddons(Order $order, ?array $queuedAddonOrderIds = null): void
+    {
         if ($order->isGroupMaster() && $order->getServiceType() === \Box\Mod\Product\Service::HOSTING) {
-            $orderId = $this->orderId($order);
-            $meta = $this->getOrderMetaRepository();
-            $deferred = $meta->getPairsForOrder($orderId)[self::META_DEFERRED_HOSTING_ADDONS] ?? null;
-            if ($deferred !== null) {
-                $this->di['em']->wrapInTransaction(function () use ($deferred, $meta, $order, $orderId, $queuedAddonOrderIds): void {
-                    $addons = array_values(array_diff(json_decode($deferred, true, flags: JSON_THROW_ON_ERROR), $queuedAddonOrderIds));
-                    if ($addons !== []) {
-                        $claimed = $this->di['em']->getRepository(InvoiceItem::class)->findQueuedPaidActivationOrderIds($addons);
-                        $addons = array_values(array_diff($addons, $claimed));
-                    }
+            $addons = $this->getDeferredHostingAddons($order);
+            if ($addons === null && $queuedAddonOrderIds !== null && $this->supportsQueuedHostingActivation($order)) {
+                $addons = $this->findLegacyFreeHostingAddons($order);
+            }
+            if ($addons !== null) {
+                $addons = array_values(array_diff($addons, $queuedAddonOrderIds ?? []));
+                if ($addons !== []) {
+                    $claimed = $this->di['em']->getRepository(InvoiceItem::class)->findQueuedPaidActivationOrderIds($addons);
+                    $addons = array_values(array_diff($addons, $claimed));
+                }
+                $this->di['em']->wrapInTransaction(function () use ($addons, $order): void {
                     if ($addons === [] || $this->queueHostingActivation($order, $addons)) {
-                        $meta->deleteByOrderIdAndName($orderId, self::META_DEFERRED_HOSTING_ADDONS);
+                        $this->getOrderMetaRepository()->deleteByOrderIdAndName($this->orderId($order), self::META_DEFERRED_HOSTING_ADDONS);
                     }
                     $this->persistOrder($order);
                 });
@@ -1782,6 +1859,28 @@ class Service implements InjectionAwareInterface
         }
 
         $this->persistOrder($order);
+    }
+
+    /** @return list<int>|null */
+    private function findLegacyFreeHostingAddons(Order $parent): ?array
+    {
+        $em = $this->di['em'];
+        $addons = [];
+        foreach ($this->getOrderAddonsList($parent) as $addon) {
+            if ($addon->getStatus() !== Order::STATUS_PENDING_SETUP || $addon->getInvoiceOption() !== 'issue-invoice'
+                || $addon->getUnpaidInvoiceId() !== null || $this->getTotal($addon) - ($addon->getDiscount() ?? 0) > 0
+                || $this->getAddonParent($addon)?->getId() !== $parent->getId()) {
+                continue;
+            }
+            $product = $addon->getProductId() === null ? null : $em->find(Product::class, $addon->getProductId());
+            if ($product instanceof Product
+                && in_array($product->getSetup(), [\Box\Mod\Product\Service::SETUP_AFTER_ORDER, \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT], true)
+                && !$em->getRepository(InvoiceItem::class)->hasActivationInvoice($this->orderId($addon))) {
+                $addons[] = $this->orderId($addon);
+            }
+        }
+
+        return $addons === [] ? null : $addons;
     }
 
     public function getOrderAddonsList(Order $order): array
@@ -2303,6 +2402,19 @@ class Service implements InjectionAwareInterface
 
     public function suspendFromOrder(Order $order, $reason = null, $skipEvent = false): bool
     {
+        if (!$order->isGroupMaster() || $order->getServiceType() !== \Box\Mod\Product\Service::HOSTING) {
+            return $this->suspendFromOrderLocked($order, $reason, $skipEvent);
+        }
+
+        return $this->withLifecycleLock($order, function () use ($order, $reason, $skipEvent): bool {
+            $this->refreshLockedOrder($order);
+
+            return $this->suspendFromOrderLocked($order, $reason, $skipEvent);
+        });
+    }
+
+    private function suspendFromOrderLocked(Order $order, $reason, $skipEvent): bool
+    {
         $orderId = $this->orderId($order);
         $orderStatus = $order->getStatus();
 
@@ -2365,7 +2477,7 @@ class Service implements InjectionAwareInterface
         $order->setSuspendedAt(null);
         $order->setUnsuspendedAt(new \DateTimeImmutable());
         $order->setUpdatedAt(new \DateTimeImmutable());
-        $this->persistOrder($order);
+        $this->persistActiveOrderAndQueueAddons($order);
 
         $this->saveStatusChange($order, 'Order unsuspended');
 
