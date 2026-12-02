@@ -157,15 +157,21 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         return $this->executeTaskLocked($item);
     }
 
-    /** The invoice item and job commit with the payment. */
-    public function queuePaidHostingActivation(InvoiceItem $item): void
+    /** The caller commits the invoice item and job together. */
+    public function queuePaidHostingActivation(InvoiceItem $item): bool
     {
-        if ($item->getStatus() === InvoiceItem::STATUS_PENDING_SETUP) {
-            $order = $this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP);
-            if ($order instanceof Order) {
-                $this->enqueueHostingActivation($item, $order);
-            }
+        if (!in_array($item->getStatus(), [InvoiceItem::STATUS_PENDING_PAYMENT, InvoiceItem::STATUS_PENDING_SETUP], true)) {
+            return false;
         }
+
+        $order = $this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP);
+        if (!$order instanceof Order) {
+            return false;
+        }
+
+        $this->enqueueHostingActivation($item, $order);
+
+        return true;
     }
 
     private function findResumableHostingOrder(InvoiceItem $item, string ...$statuses): ?Order
@@ -176,19 +182,13 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         }
         $em = $this->di['em'];
         $order = $em->find(Order::class, $this->getOrderId($item));
-        if (!$order instanceof Order || $order->getServiceType() !== \Box\Mod\Product\Service::HOSTING || !in_array($order->getStatus(), $statuses, true)
-            || (!empty($order->getGroupId()) && !$order->isGroupMaster())) {
+        if (!$order instanceof Order || $order->getServiceType() !== \Box\Mod\Product\Service::HOSTING || !in_array($order->getStatus(), $statuses, true)) {
             return null;
         }
 
         $product = $order->getProductId() === null ? null : $em->find(Product::class, $order->getProductId());
         if (!$product instanceof Product || $product->getSetup() !== \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT
-            || !$this->di['mod_service']('servicehosting')->supportsResumableAccountCreation($order)) {
-            return null;
-        }
-
-        // Activating a group master can also activate other products inline.
-        if ($order->isGroupMaster() && $this->di['mod_service']('order')->getOrderAddonsList($order) !== []) {
+            || !$this->di['mod_service']('Order')->supportsQueuedHostingActivation($order)) {
             return null;
         }
 

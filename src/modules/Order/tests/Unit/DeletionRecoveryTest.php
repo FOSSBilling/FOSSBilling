@@ -649,7 +649,8 @@ test('creation keeps deletion and client removal locked through service linkage 
         expect($worker->getOutput())->toStartWith("locked\n");
     };
     $service->afterCreate = $batch ? static function (): void {} : $startWorker;
-    $items = Mockery::mock(Box\Mod\Invoice\ServiceInvoiceItem::class);
+    $items = Mockery::mock(Box\Mod\Invoice\ServiceInvoiceItem::class)->makePartial();
+    $items->setDi($c['di']);
     $c['di']['mod_service'] = $c['di']->protect(fn (string $name): object => match (strtolower($name)) {
         'order' => $service, 'servicelicense' => $backend, 'invoice' => $items,
     });
