@@ -198,18 +198,6 @@ test('merge preserves source replies with foreign keys enabled', function (): vo
     expect($connection->fetchOne('SELECT support_ticket_id FROM support_ticket_message WHERE id = 4'))->toBe(1);
 });
 
-test('merge requests row locks on databases that support them', function (Doctrine\DBAL\Platforms\AbstractPlatform $platform, bool $expected): void {
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
-    $connection->shouldReceive('getDatabasePlatform')->once()->andReturn($platform);
-    $method = new ReflectionMethod(TicketMerge::class, 'supportsRowLocks');
-
-    expect($method->invoke(null, $connection))->toBe($expected);
-})->with([
-    [new Doctrine\DBAL\Platforms\PostgreSQLPlatform(), true],
-    [new Doctrine\DBAL\Platforms\MySQLPlatform(), true],
-    [new Doctrine\DBAL\Platforms\SQLitePlatform(), false],
-]);
-
 test('merge rolls back when secret history cannot be purged', function (): void {
     [$di, $connection] = ticketMergeConnection();
     ticketMergeTicket($connection, 10, 1, 'First', 'open', '2026-01-01 10:00:00');

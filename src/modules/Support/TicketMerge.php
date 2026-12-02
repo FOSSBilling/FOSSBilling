@@ -15,6 +15,7 @@ use Box\Mod\Support\Entity\SupportTicket;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\RowLock;
 
 /**
  * Ticket merging (ticket list bulk action, the ticket page's Manage tab,
@@ -63,10 +64,7 @@ final class TicketMerge
 
         try {
             $sql = 'SELECT id, client_id, author_email, subject, status, rel_type, rel_id, rel_task, rel_new_value, rel_status, access_hash, updated_at
-                      FROM support_ticket WHERE id IN (?) ORDER BY id';
-            if (self::supportsRowLocks($db)) {
-                $sql .= ' FOR UPDATE';
-            }
+                      FROM support_ticket WHERE id IN (?) ORDER BY id' . RowLock::suffix($db);
             $tickets = [];
             foreach ($db->fetchAllAssociative($sql, [$ids], [ArrayParameterType::INTEGER]) as $row) {
                 $tickets[(int) $row['id']] = $row;
@@ -320,14 +318,6 @@ final class TicketMerge
         }
 
         return $move;
-    }
-
-    private static function supportsRowLocks(Connection $db): bool
-    {
-        $platform = $db->getDatabasePlatform();
-
-        return $platform instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform
-            || $platform instanceof \Doctrine\DBAL\Platforms\PostgreSQLPlatform;
     }
 
     private static function db(\Pimple\Container $di): Connection

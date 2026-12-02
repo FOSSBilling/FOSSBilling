@@ -6,6 +6,8 @@ namespace Box\Mod\Cart\Repository;
 
 use Box\Mod\Cart\Entity\Cart;
 use Doctrine\ORM\EntityRepository;
+use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\SortOptions;
 
 class CartRepository extends EntityRepository
 {
@@ -16,10 +18,10 @@ class CartRepository extends EntityRepository
         return $cart instanceof Cart ? $cart : null;
     }
 
-    public function getSearchQueryBuilder(array $data): \Doctrine\ORM\QueryBuilder
+    public function getSearchQueryBuilder(array $data): QueryBuilder
     {
-        return $this->createQueryBuilder('cart')
-            ->leftJoin(\Box\Mod\Currency\Entity\Currency::class, 'currency', 'WITH', 'currency.id = cart.currencyId')
-            ->leftJoin(\Box\Mod\Product\Entity\Promo::class, 'promo', 'WITH', 'promo.id = cart.promoId');
+        $sort = SortOptions::fromArray($data, ['id' => 'cart.id']);
+
+        return $this->createQueryBuilder('cart')->orderBy('cart.id', $sort->isSorted() ? $sort->direction : \SortDirection::Ascending);
     }
 }

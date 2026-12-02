@@ -13,9 +13,48 @@ namespace Box\Mod\Staff\Repository;
 
 use Box\Mod\Staff\Entity\Admin;
 use Doctrine\ORM\EntityRepository;
+use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\SortOptions;
+use FOSSBilling\Core\Utils\Normalizer;
 
 class AdminRepository extends EntityRepository
 {
+    public function getSearchQueryBuilder(array $data): QueryBuilder
+    {
+        $query = $this->createQueryBuilder('a');
+        if (isset($data['id']) && $data['id'] !== '') {
+            $query->andWhere('a.id = :id')->setParameter('id', (int) $data['id']);
+        }
+        if (!empty($data['search'])) {
+            $query->andWhere('(a.name LIKE :search OR a.email LIKE :search)')
+                ->setParameter('search', '%' . $data['search'] . '%');
+        }
+        if (!empty($data['status'])) {
+            $query->andWhere('a.status = :status')->setParameter('status', $data['status']);
+        }
+        if (Normalizer::normalizeBoolean($data['no_cron'] ?? null, true)) {
+            $query->andWhere('(a.systemName IS NULL OR a.systemName != :cron)')
+                ->setParameter('cron', Admin::SYSTEM_CRON);
+        }
+
+        $sort = SortOptions::fromArray($data, [
+            'id' => 'a.id',
+            'email' => 'a.email',
+            'name' => 'a.name',
+            'status' => 'a.status',
+            'created_at' => 'a.createdAt',
+            'updated_at' => 'a.updatedAt',
+        ]);
+        $column = $sort->expression ?? 'a.id';
+        $direction = $sort->isSorted() ? $sort->direction : \SortDirection::Ascending;
+        $query->orderBy($column, $direction);
+        if ($column !== 'a.id') {
+            $query->addOrderBy('a.id', $direction);
+        }
+
+        return $query;
+    }
+
     public function findOneByEmailAndActive(string $email): ?Admin
     {
         $admin = $this->findOneBy(['email' => $email, 'status' => Admin::STATUS_ACTIVE]);
