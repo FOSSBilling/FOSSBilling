@@ -2761,6 +2761,10 @@ test('clientSettableConfigKeys allows domain fields but not free domain offer', 
     expect($allowed)->toContain('transfer_tld');
     expect($allowed)->toContain('owndomain_sld');
     expect($allowed)->toContain('owndomain_tld');
+    expect($allowed)->toContain('ns1');
+    expect($allowed)->toContain('ns2');
+    expect($allowed)->toContain('ns3');
+    expect($allowed)->toContain('ns4');
     expect($allowed)->not->toContain('free_domain');
     expect($allowed)->not->toContain('free_transfer');
     expect($allowed)->not->toContain('free_tlds');

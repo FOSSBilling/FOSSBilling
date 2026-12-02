@@ -79,6 +79,10 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             'transfer_code',
             'owndomain_sld',
             'owndomain_tld',
+            'ns1',
+            'ns2',
+            'ns3',
+            'ns4',
             'period',
             'quantity',
         ];
