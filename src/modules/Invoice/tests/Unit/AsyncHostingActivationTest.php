@@ -6,17 +6,25 @@ declare(strict_types=1);
  * SPDX-License-Identifier: Apache-2.0.
  */
 
+use Box\Mod\Cart\Entity\Cart;
+use Box\Mod\Cart\Entity\CartProduct;
 use Box\Mod\Client\Entity\Client;
+use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Currency\Entity\Currency;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Box\Mod\Invoice\Entity\PayGateway;
+use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Job\ActivatePaidHostingOrder;
+use Box\Mod\Invoice\ServiceInvoiceItem;
 use Box\Mod\Order\Entity\Order;
+use Box\Mod\Order\Event\BeforeAdminOrderActivateEvent;
+use Box\Mod\Order\Job\ActivateHostingOrder;
 use Box\Mod\Product\Entity\Product;
+use Box\Mod\Product\Entity\ProductPayment;
+use Box\Mod\Product\Service as ProductService;
 use Box\Mod\Servicehosting\Entity\ServiceHostingHp;
 use Box\Mod\Servicehosting\Entity\ServiceHostingServer;
-use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DriverException;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\SchemaInstaller;
@@ -24,6 +32,7 @@ use FOSSBilling\Core\Events\EventDispatcher;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Logging\Logger;
 use FOSSBilling\Core\Security\Session;
+use Symfony\Component\EventDispatcher\EventDispatcher as SymfonyEventDispatcher;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -32,6 +41,8 @@ use Symfony\Component\HttpFoundation\Session\Session as SymfonySession;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\Messenger\Exception\TransportException as MessengerTransportException;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+
+use function Tests\Helpers\fencedConnection;
 
 function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientInterface $http): Pimple\Container
 {
@@ -64,10 +75,63 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
     return $di;
 }
 
+function paidWhmStripeCallback(Pimple\Container $di, Invoice $invoice): array
+{
+    $secret = 'whsec_whm_test';
+    $gateway = $invoice->getGateway();
+    $gateway->setGateway('Stripe')->setTestMode(true)->setConfig([
+        'test_api_key' => 'sk_test_dummy',
+        'test_pub_key' => 'pk_test_dummy',
+        'test_webhook_secret' => $secret,
+    ]);
+    $di['em']->flush();
+    $body = json_encode([
+        'id' => 'evt_whm_test',
+        'object' => 'event',
+        'type' => 'payment_intent.succeeded',
+        'data' => ['object' => [
+            'id' => 'pi_whm_test',
+            'object' => 'payment_intent',
+            'status' => 'succeeded',
+            'amount' => 1000,
+            'currency' => 'usd',
+            'metadata' => ['invoice_id' => (string) $invoice->getId(), 'gateway_id' => (string) $gateway->getId()],
+        ]],
+    ], JSON_THROW_ON_ERROR);
+    $timestamp = time();
+
+    return [
+        'gateway_id' => $gateway->getId(),
+        'skip_validation' => true,
+        'http_raw_post_data' => $body,
+        'server' => [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $body, $secret),
+            'REQUEST_TIME_FLOAT' => (float) $timestamp,
+        ],
+    ];
+}
+
+function whmCheckoutCart(Doctrine\ORM\EntityManagerInterface $em, Order $order, string $setup, int $price): Cart
+{
+    $currency = $em->getRepository(Currency::class)->findOneBy(['code' => 'USD']);
+    $product = $em->find(Product::class, $order->getProductId());
+    $pricing = (new ProductPayment())->setType(ProductPayment::ONCE)->setOncePrice($price);
+    $product->setProductPayment($pricing)->setSetup($setup)->setStatus('enabled')->setTitle('WHM hosting');
+    $cart = (new Cart())->setCurrencyId($currency->getId())->setSessionId('whm-checkout');
+    $item = (new CartProduct())->setCart($cart)->setProductId($product->getId())->setConfig($order->getConfig());
+    $em->persist($pricing);
+    $em->persist($cart);
+    $em->persist($item);
+    $em->flush();
+
+    return $cart;
+}
+
 beforeEach(function (): void {
     $this->database = (new Filesystem())->tempnam(sys_get_temp_dir(), 'fossbilling-whm-');
     $this->parameters = ['driver' => 'pdo_sqlite', 'path' => $this->database];
-    $this->connection = DriverManager::getConnection($this->parameters);
+    $this->connection = fencedConnection($this->parameters);
     $this->remoteAccount = null;
     $this->calls = [];
     $this->failure = null;
@@ -89,7 +153,9 @@ beforeEach(function (): void {
         }
 
         return new MockResponse(json_encode(match ($action) {
-            'listaccts' => ['metadata' => ['result' => 1], 'data' => ['acct' => $this->remoteAccount === null ? [] : [$this->remoteAccount]]],
+            'listaccts' => $this->remoteAccount === null
+                ? ['metadata' => ['command' => 'listaccts', 'result' => 0, 'reason' => 'No accounts found.']]
+                : ['metadata' => ['result' => 1], 'data' => ['acct' => [$this->remoteAccount]]],
             'listpkgs' => ['package' => [['name' => 'admin_basic']]],
             'createacct' => ['result' => [['status' => 1]]],
             'accountsummary' => ['acct' => [$this->remoteAccount + ['suspended' => 0, 'ip' => '203.0.113.10']]],
@@ -113,7 +179,7 @@ beforeEach(function (): void {
     $this->order = (new Order())->setClientId($client->getId())->setProductId($product->getId())->setServiceType('hosting')
         ->setGroupId('whm-family')->setGroupMaster(true)
         ->setStatus(Order::STATUS_PENDING_SETUP)->setConfig(['server_id' => $server->getId(), 'hosting_plan_id' => $plan->getId(), 'sld' => 'example', 'tld' => '.test', 'username' => 'example']);
-    $this->invoice = (new Invoice())->setClientId($client->getId())->setGateway($gateway)->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true);
+    $this->invoice = (new Invoice())->setClientId($client->getId())->setGateway($gateway)->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)->setNr(1);
     $em->persist($this->order);
     $em->persist($this->invoice);
     $em->flush();
@@ -143,6 +209,50 @@ test('admin payment queues WHM activation atomically and ignores a duplicate pay
         ->and($this->calls)->toBe([]);
 })->with(['Custom', 'Stripe']);
 
+test('a replayed Stripe payment callback leaves one receipt and one WHM activation job', function (): void {
+    $callback = paidWhmStripeCallback($this->di, $this->invoice);
+    $transactions = $this->di['mod_service']('Invoice', 'Transaction');
+    $id = $transactions->createAndProcess($callback);
+    $transaction = $this->di['em']->find(Transaction::class, $id);
+    expect($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_COMPLETION_DONE)
+        ->and($this->invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($this->order->getStatus())->toBe(Order::STATUS_PENDING_SETUP)
+        ->and($this->calls)->toBe([]);
+
+    // Simulate a second HTTP delivery so the adapter sees the same PaymentIntent again.
+    ++$callback['server']['REQUEST_TIME_FLOAT'];
+    expect($transactions->createAndProcess($callback))->toBeInt()->not->toBe($id)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_receipt_key IS NOT NULL'))->toBe(1)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
+        ->and($this->calls)->toBe([]);
+
+    $queue = $this->di['job_queue'];
+    expect($queue->run(10, 60))->toBeTrue()
+        ->and($queue->run(10, 60))->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM client_order'))->toBe(Order::STATUS_ACTIVE)
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_EXECUTED)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0)
+        ->and(array_count_values($this->calls)['createacct'] ?? 0)->toBe(1);
+});
+
+test('an interrupted Stripe settlement rolls back the invoice, receipt and WHM job', function (): void {
+    $callback = paidWhmStripeCallback($this->di, $this->invoice);
+    $this->connection->executeStatement("CREATE TRIGGER reject_queue_handoff BEFORE UPDATE OF status ON invoice_item
+        WHEN NEW.status = 'queued' AND EXISTS (SELECT 1 FROM job_message WHERE queue_name = 'jobs')
+        AND EXISTS (SELECT 1 FROM client_balance WHERE gateway_receipt_key IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT, 'interrupted handoff'); END");
+
+    expect(fn () => $this->di['mod_service']('Invoice', 'Transaction')->createAndProcess($callback))
+        ->toThrow(DriverException::class, 'interrupted handoff');
+    expect($this->connection->fetchOne('SELECT status FROM invoice'))->toBe(Invoice::STATUS_UNPAID)
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_PENDING_PAYMENT)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(0)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0)
+        ->and($this->calls)->toBe([]);
+});
+
 test('an adapter without resumable account creation still activates inline', function (): void {
     $this->server->setManager('Custom');
     $this->di['em']->flush();
@@ -154,11 +264,167 @@ test('an adapter without resumable account creation still activates inline', fun
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
 });
 
-test('admin payment without execution leaves the item available to legacy cron', function (): void {
+test('wallet settlement queues WHM activation with the invoice payment', function (): void {
+    $em = $this->di['em'];
+    $client = $em->find(Client::class, $this->invoice->getClientId());
+    $credit = (new ClientBalance())->setClient($client)->setType('deposit')->setAmount('10');
+    $em->persist($credit);
+    $em->flush();
+
+    $billing = $this->di['mod_service']('invoice');
+    expect($billing->tryPayWithCredits($this->invoice))->toBeTrue()
+        ->and($billing->tryPayWithCredits($this->invoice))->toBeFalse()
+        ->and($this->invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($billing->getFreeCredit((int) $client->getId()))->toBe(0.0)
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
+        ->and($this->calls)->toBe([]);
+});
+
+test('approving an offline payment queues WHM activation once', function (): void {
+    $em = $this->di['em'];
+    $transaction = (new Transaction())->setInvoice($this->invoice)->setGateway($this->invoice->getGateway())
+        ->setTxnId('offline-whm')->setStatus(Transaction::STATUS_RECEIVED);
+    $em->persist($transaction);
+    $em->flush();
+
+    $transactions = $this->di['mod_service']('Invoice', 'Transaction');
+    expect($transactions->approveTransaction($transaction))->toBeTrue()
+        ->and($transactions->approveTransaction($transaction))->toBeTrue()
+        ->and($this->invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_COMPLETION_DONE)
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
+        ->and($this->calls)->toBe([]);
+});
+
+test('marking an invoice paid through the service queues WHM when execution is requested', function (): void {
+    expect($this->di['mod_service']('invoice')->markAsPaid($this->invoice, false, true))->toBeTrue()
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
+        ->and($this->calls)->toBe([]);
+});
+
+test('automatic checkout queues WHM account creation with the new order', function (string $setup, int $price, ?string $invoiceStatus): void {
+    $em = $this->di['em'];
+    $client = $em->find(Client::class, $this->order->getClientId());
+    $cart = whmCheckoutCart($em, $this->order, $setup, $price);
+
+    [$order, $invoice] = $this->di['mod_service']('Cart')->createOrdersFromCart($cart, $client);
+    $id = (int) $order->getId();
+    expect($invoice?->getStatus())->toBe($invoiceStatus)
+        ->and($order->getStatus())->toBe(Order::STATUS_PENDING_SETUP)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
+        ->and($this->calls)->toBe([]);
+
+    $queue = $this->di['job_queue'];
+    $queue->enqueue(new ActivateHostingOrder($id));
+    expect($queue->run(10, 60))->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$id]))->toBe(Order::STATUS_ACTIVE)
+        ->and(array_count_values($this->calls)['createacct'] ?? 0)->toBe(1);
+})->with([
+    'provision on order before payment' => [ProductService::SETUP_AFTER_ORDER, 10, Invoice::STATUS_UNPAID],
+    'provision a free order' => [ProductService::SETUP_AFTER_PAYMENT, 0, null],
+]);
+
+test('checkout rolls back before starting inline activation when a WHM job cannot be saved', function (): void {
+    $em = $this->di['em'];
+    $client = $em->find(Client::class, $this->order->getClientId());
+    $cart = whmCheckoutCart($em, $this->order, ProductService::SETUP_AFTER_ORDER, 0);
+    $firstItem = $em->getRepository(CartProduct::class)->findOneBy(['cart' => $cart]);
+    $hosting = $em->find(Product::class, $firstItem->getProductId());
+    $custom = (new Product())->setType(ProductService::CUSTOM)->setSetup(ProductService::SETUP_AFTER_ORDER)
+        ->setStatus('enabled')->setTitle('Custom service')->setProductPayment($hosting->getProductPayment());
+    $em->persist($custom);
+    $em->flush();
+    $em->persist((new CartProduct())->setCart($cart)->setProductId($hosting->getId())->setConfig($firstItem->getConfig()));
+    $firstItem->setProductId($custom->getId())->setConfig([]);
+    $em->flush();
+
+    $activated = false;
+    $events = new SymfonyEventDispatcher();
+    $events->addListener(BeforeAdminOrderActivateEvent::class, static function () use (&$activated): void {
+        $activated = true;
+    });
+    $this->di['event_dispatcher'] = $events;
+    $this->connection->executeStatement("CREATE TRIGGER reject_checkout_handoff BEFORE INSERT ON job_message
+        BEGIN SELECT RAISE(ABORT, 'interrupted checkout handoff'); END");
+
+    expect(fn () => $this->di['mod_service']('Cart')->createOrdersFromCart($cart, $client))
+        ->toThrow(MessengerTransportException::class, 'interrupted checkout handoff');
+    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM client_order'))->toBe(1)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0)
+        ->and($activated)->toBeFalse()
+        ->and($this->calls)->toBe([]);
+});
+
+test('an exhausted checkout job leaves the order available for staff recovery', function (): void {
+    $em = $this->di['em'];
+    $client = $em->find(Client::class, $this->order->getClientId());
+    $cart = whmCheckoutCart($em, $this->order, ProductService::SETUP_AFTER_ORDER, 0);
+    [$order] = $this->di['mod_service']('Cart')->createOrdersFromCart($cart, $client);
+    $id = $order->getId();
+    $config = $order->getConfig();
+    unset($config['hosting_plan_id']);
+    $order->setConfig($config);
+    $em->flush();
+
+    $queue = $this->di['job_queue'];
+    for ($attempt = 0; $attempt < 3; ++$attempt) {
+        $queue->run(10, 60);
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00' WHERE queue_name = 'jobs'");
+    }
+    expect($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$id]))->toBe(Order::STATUS_PENDING_SETUP)
+        ->and($queue->run(10, 60))->toBeFalse()
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['failed'])
+        ->and($this->connection->fetchOne('SELECT status FROM client_order WHERE id = ?', [$id]))->toBe(Order::STATUS_FAILED_SETUP)
+        ->and($this->calls)->toBe([]);
+});
+
+test('cron queues a deferred WHM activation when it becomes eligible for recovery', function (): void {
     $invoiceService = $this->di['mod_service']('invoice');
-    expect($invoiceService->markAsPaidByAdmin($this->invoice, ['execute' => false] + $this->payment))->toBeTrue()
+    $payment = ['execute' => false, 'paid_at' => date('Y-m-d H:i:s')] + $this->payment;
+    expect($invoiceService->markAsPaidByAdmin($this->invoice, $payment))->toBeTrue()
+        ->and($invoiceService->doBatchPaidInvoiceActivation())->toBeTrue()
         ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_PENDING_SETUP)
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0)
+        ->and($this->calls)->toBe([]);
+
+    $this->invoice->setPaidAt(new DateTimeImmutable('-11 minutes'));
+    $this->order->setStatus(Order::STATUS_FAILED_SETUP);
+    $this->item->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+    $this->di['em']->flush();
+    expect($invoiceService->doBatchPaidInvoiceActivation())->toBeTrue()
+        ->and($invoiceService->doBatchPaidInvoiceActivation())->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs'])
+        ->and($this->calls)->toBe([]);
+
+    expect($this->di['job_queue']->run(10, 60))->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_EXECUTED)
+        ->and(array_count_values($this->calls)['createacct'] ?? 0)->toBe(1);
+});
+
+test('cron skips activation when payment is reversed after selecting the item', function (): void {
+    $billing = $this->di['mod_service']('invoice');
+    $billing->markAsPaidByAdmin($this->invoice, ['execute' => false] + $this->payment);
+    $this->invoice->setPaidAt(new DateTimeImmutable('-11 minutes'));
+    $this->di['em']->flush();
+
+    $resolveService = $this->di['mod_service'];
+    $items = Mockery::mock(ServiceInvoiceItem::class)->makePartial();
+    $items->setDi($this->di);
+    $items->shouldReceive('getAllNotExecutePaidItems')->once()->andReturnUsing(function () use ($resolveService): array {
+        $selected = $resolveService('Invoice', 'InvoiceItem')->getAllNotExecutePaidItems();
+        $this->connection->update('invoice', ['status' => Invoice::STATUS_REFUNDED], ['id' => $this->invoice->getId()]);
+
+        return $selected;
+    });
+    $this->di['mod_service'] = $this->di->protect(static fn (string $name, string $sub = '') => $name === 'Invoice' && $sub === 'InvoiceItem' ? $items : $resolveService($name, $sub));
+
+    expect($billing->doBatchPaidInvoiceActivation())->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_PENDING_SETUP)
+        ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe([])
         ->and($this->calls)->toBe([]);
 });
 
@@ -183,7 +449,7 @@ test('a fresh worker recovers a lost WHM response without creating the account a
         ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_QUEUED);
 
     $this->connection->close();
-    $this->connection = DriverManager::getConnection($this->parameters);
+    $this->connection = fencedConnection($this->parameters);
     $worker = paidWhmTestContainer($this->connection, $this->http);
     $worker['session'] = static function (): never {
         throw new LogicException('A provisioning worker must be able to run without a browser session.');

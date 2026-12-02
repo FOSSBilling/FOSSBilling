@@ -1188,8 +1188,13 @@ class Service implements InjectionAwareInterface
     {
         /** @var InvoiceItem[] $invoiceItems */
         $invoiceItems = [];
-        $paid = $this->di['em']->wrapInTransaction(function () use (&$invoiceItems, $invoice, $charge, $paidAtOverride): bool {
-            return $this->markAsPaidInTransaction($invoice, $charge, $invoiceItems, $paidAtOverride);
+        $paid = $this->di['em']->wrapInTransaction(function () use (&$invoiceItems, $invoice, $charge, $execute, $paidAtOverride): bool {
+            $paid = $this->markAsPaidInTransaction($invoice, $charge, $invoiceItems, $paidAtOverride);
+            if ($paid && $execute) {
+                $this->queuePaidHostingActivations($invoice, $invoiceItems);
+            }
+
+            return $paid;
         });
         $actuallyPaid = $paid;
 
@@ -1453,10 +1458,11 @@ class Service implements InjectionAwareInterface
         return $paid;
     }
 
-    private function queuePaidHostingActivations(Invoice $invoice): void
+    /** @param InvoiceItem[]|null $invoiceItems */
+    private function queuePaidHostingActivations(Invoice $invoice, ?array $invoiceItems = null): void
     {
         $items = $this->di['mod_service']('Invoice', 'InvoiceItem');
-        foreach ($this->getInvoiceItemRepository()->findByInvoiceId((int) $invoice->getId()) as $item) {
+        foreach ($invoiceItems ?? $this->getInvoiceItemRepository()->findByInvoiceId((int) $invoice->getId()) as $item) {
             $items->queuePaidHostingActivation($item);
         }
     }
@@ -1483,6 +1489,7 @@ class Service implements InjectionAwareInterface
             }
             $this->creditDepositBalanceIfNeeded($invoice, $gateway, $transaction->getTxnId());
             $this->consumeInvoiceWalletFunds($invoice);
+            $this->queuePaidHostingActivations($invoice);
             $gatewayName = $gateway->getName() ?: $gateway->getGateway();
             $transaction->setStatus(Transaction::STATUS_PROCESSED);
             $transaction->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
@@ -2412,6 +2419,9 @@ class Service implements InjectionAwareInterface
         // transaction, so it commits atomically with the payment; a
         // journal failure still cannot fail the payment itself.
         $this->markAsPaid($invoice, false, false, true);
+        if ($invoice->getStatus() === Invoice::STATUS_PAID) {
+            $this->queuePaidHostingActivations($invoice);
+        }
 
         return true;
     }
@@ -2692,6 +2702,9 @@ class Service implements InjectionAwareInterface
                     ->setAmount((string) $adjustment);
                 $this->di['em']->persist($entry);
                 $this->di['em']->flush();
+            }
+            if ($paid && $invoice->getStatus() === Invoice::STATUS_PAID) {
+                $this->queuePaidHostingActivations($invoice);
             }
 
             return;
@@ -6219,39 +6232,54 @@ class Service implements InjectionAwareInterface
         $connection = $this->di['em']->getConnection();
         foreach ($invoiceItems as $item) {
             try {
+                $itemId = (int) ($item['id'] ?? 0);
+                $model = $this->getInvoiceItemRepository()->find($itemId);
+                if (!$model instanceof InvoiceItem) {
+                    continue;
+                }
+
                 // Renewal owns its order transaction and cancellation lock;
                 // free domain renewals also commit a claim before provider I/O.
                 // The shared executor owns the item lock for callbacks and cron.
-                if (($item['type'] ?? null) === InvoiceItem::TYPE_ORDER
-                    && ($item['task'] ?? null) === InvoiceItem::TASK_RENEW) {
+                if ($model->getType() === InvoiceItem::TYPE_ORDER && $model->getTask() === InvoiceItem::TASK_RENEW) {
                     if ($connection->isTransactionActive()) {
                         throw new InformationException('Renewal recovery requires a committed transaction before external actions.');
                     }
-                    $model = $this->getInvoiceItemRepository()->find((int) ($item['id'] ?? 0));
-                    if ($model instanceof InvoiceItem) {
-                        $invoiceItemService->executeTask($model);
-                    }
+                    $invoiceItemService->executeTask($model);
 
                     continue;
                 }
-                $model = $this->getInvoiceItemRepository()->find((int) ($item['id'] ?? 0));
-                $process = fn () => $connection->transactional(function () use ($connection, $item, $invoiceItemService, $model): void {
-                    // Claim the row so concurrent cron processes cannot execute the same item twice.
+                $process = fn () => $connection->transactional(function () use ($connection, $itemId, $invoiceItemService, $model): void {
+                    // Claim the item after waiting for the order lock.
                     $status = $connection->fetchOne(
                         'SELECT status FROM invoice_item WHERE id = :id' . RowLock::suffix($connection),
-                        ['id' => (int) ($item['id'] ?? 0)]
+                        ['id' => $itemId]
                     );
-                    if (in_array($status, [InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_FAILED, InvoiceItem::STATUS_QUEUED], true)) {
+                    if ($status === false || in_array($status, [InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_FAILED, InvoiceItem::STATUS_QUEUED], true)) {
                         return;
                     }
 
-                    if (!$model instanceof InvoiceItem) {
-                        throw new InformationException('Invoice item was not found');
+                    if ($model->getType() === InvoiceItem::TYPE_ORDER && $model->getTask() === InvoiceItem::TASK_ACTIVATE) {
+                        $em = $this->di['em'];
+                        $em->refresh($model);
+                        $invoice = $model->getInvoice();
+                        if (!$invoice instanceof Invoice) {
+                            return;
+                        }
+                        $em->refresh($invoice);
+                        if ($invoice->getStatus() !== Invoice::STATUS_PAID) {
+                            return;
+                        }
+                        if ($invoiceItemService->queuePaidHostingActivation($model)) {
+                            $em->flush();
+
+                            return;
+                        }
                     }
                     $invoiceItemService->executeTask($model);
                 });
-                $order = $model instanceof InvoiceItem && $model->getType() === InvoiceItem::TYPE_ORDER
-                    ? $this->di['em']->getRepository(Order::class)->find((int) $model->getRelId()) : null;
+                $order = $model->getType() === InvoiceItem::TYPE_ORDER
+                    ? $this->di['em']->getRepository(Order::class)->find($invoiceItemService->getOrderId($model)) : null;
                 if ($order instanceof Order) {
                     // Keep provisioning and its outer commit under one lifecycle lock.
                     $this->di['mod_service']('Order')->withLifecycleLock($order, $process);

@@ -1079,6 +1079,7 @@ test('marks invoice as paid', function (): void {
     $itemInvoiceServiceMock = Mockery::mock(ServiceInvoiceItem::class);
     $itemInvoiceServiceMock->shouldReceive('markAsPaid')
         ->atLeast()->once();
+    $itemInvoiceServiceMock->shouldReceive('queuePaidHostingActivation')->once()->with($invoiceItemModel)->andReturnFalse();
     $itemInvoiceServiceMock->shouldReceive('executeTask')
         ->atLeast()->once();
 
