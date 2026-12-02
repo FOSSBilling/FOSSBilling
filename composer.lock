@@ -162,20 +162,20 @@
         },
         {
             "name": "dicebear/core",
-            "version": "v11.1.0",
+            "version": "v11.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/dicebear/dicebear-php.git",
-                "reference": "320907c5f99aed64bf6c03136c58b38aaab30629"
+                "reference": "d505f9987d981f00e6986e3ec8d731c4c3aec167"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/dicebear/dicebear-php/zipball/320907c5f99aed64bf6c03136c58b38aaab30629",
-                "reference": "320907c5f99aed64bf6c03136c58b38aaab30629",
+                "url": "https://api.github.com/repos/dicebear/dicebear-php/zipball/d505f9987d981f00e6986e3ec8d731c4c3aec167",
+                "reference": "d505f9987d981f00e6986e3ec8d731c4c3aec167",
                 "shasum": ""
             },
             "require": {
-                "dicebear/schema": "^3.1.0",
+                "dicebear/schema": "^3.2.0",
                 "ext-mbstring": "*",
                 "opis/json-schema": "^2.6",
                 "php": ">=8.2"
@@ -202,23 +202,23 @@
                 "svg"
             ],
             "support": {
-                "source": "https://github.com/dicebear/dicebear-php/tree/v11.1.0"
+                "source": "https://github.com/dicebear/dicebear-php/tree/v11.2.0"
             },
-            "time": "2026-12-01T07:52:28+00:00",
-            "published-time": "2026-12-01T08:25:12+00:00"
+            "time": "2026-12-02T21:24:54+00:00",
+            "published-time": "2026-12-02T22:16:01+00:00"
         },
         {
             "name": "dicebear/schema",
-            "version": "v3.1.0",
+            "version": "v3.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/dicebear/schema.git",
-                "reference": "827ff53b31ed6282e6797d20fd621e462cbad8ad"
+                "reference": "5112c3d670bbfc2330e2c036b209c8a700c294c8"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/dicebear/schema/zipball/827ff53b31ed6282e6797d20fd621e462cbad8ad",
-                "reference": "827ff53b31ed6282e6797d20fd621e462cbad8ad",
+                "url": "https://api.github.com/repos/dicebear/schema/zipball/5112c3d670bbfc2330e2c036b209c8a700c294c8",
+                "reference": "5112c3d670bbfc2330e2c036b209c8a700c294c8",
                 "shasum": ""
             },
             "type": "library",
@@ -238,8 +238,8 @@
                 "issues": "https://github.com/dicebear/schema/issues",
                 "source": "https://github.com/dicebear/schema"
             },
-            "time": "2026-11-30T21:24:18+00:00",
-            "published-time": "2026-11-30T21:25:10+00:00"
+            "time": "2026-12-02T19:07:25+00:00",
+            "published-time": "2026-12-02T19:07:37+00:00"
         },
         {
             "name": "dicebear/styles",
