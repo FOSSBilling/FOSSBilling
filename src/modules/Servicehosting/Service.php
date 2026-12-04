@@ -485,11 +485,12 @@ class Service implements InjectionAwareInterface
     private function provisionAccount(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account, bool $queuedProvisioning = false): void
     {
         $step = $model->getProvisioningStep();
-        if ($step === null) {
-            $this->prepareAccountProvisioning($model, $adapter, $account, $queuedProvisioning);
-        }
 
         try {
+            if ($step === null) {
+                $this->startAccountProvisioning($model, $adapter, $account, $queuedProvisioning);
+            }
+
             if ($adapter instanceof \Server_ProvisioningCheckpointInterface && $model->getProvisioningStep() !== null) {
                 $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity) use ($model): void {
                     $model->setProvisioningStep($nextStep)->setProvisioningIdentity($identity);
@@ -497,8 +498,8 @@ class Service implements InjectionAwareInterface
                 });
             } elseif ($step !== null) {
                 $adapter->resumeAccountProvisioning($account, $step);
-            } elseif ($adapter->createAccount($account) === false) {
-                throw new BaseException('The server manager did not create the hosting account.');
+            } elseif ($model->getProvisioningStep() !== null) {
+                $this->createHostingAccount($adapter, $account);
             }
         } catch (\Server_PartialProvisioningException $e) {
             $model->setUsername($account->getUsername());
@@ -529,9 +530,16 @@ class Service implements InjectionAwareInterface
         ], JSON_THROW_ON_ERROR));
     }
 
-    private function prepareAccountProvisioning(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account, bool $queuedProvisioning): void
+    private function createHostingAccount(\Server_Manager $adapter, \Server_Account $account): void
     {
-        $prepare = function () use ($model, $adapter, $account, $queuedProvisioning): void {
+        if ($adapter->createAccount($account) === false) {
+            throw new BaseException('The server manager did not create the hosting account.');
+        }
+    }
+
+    private function startAccountProvisioning(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account, bool $queuedProvisioning): void
+    {
+        $start = function () use ($model, $adapter, $account, $queuedProvisioning): void {
             $prepared = $queuedProvisioning ? $adapter->prepareQueuedAccountCreation($account) : $adapter->prepareAccountCreation($account);
             if ($prepared) {
                 $model->setUsername($account->getUsername());
@@ -540,13 +548,15 @@ class Service implements InjectionAwareInterface
                 $this->di['em']->flush();
             } elseif ($queuedProvisioning) {
                 throw new InformationException('The hosting server could not prepare resumable account creation for the queued order.');
+            } else {
+                $this->createHostingAccount($adapter, $account);
             }
         };
 
         $server = $model->getServiceHostingServer();
         $serverId = $server?->getId();
-        if ($serverId === null || (!$queuedProvisioning && !$adapter::isResumableAccountCreationEnabled($server->getConfig() ?? []))) {
-            $prepare();
+        if ($serverId === null || !$adapter::supportsResumableAccountCreation()) {
+            $start();
 
             return;
         }
@@ -569,7 +579,7 @@ class Service implements InjectionAwareInterface
             ) !== false) {
                 throw new InformationException('This hosting username is already reserved by an unfinished setup.');
             }
-            $prepare();
+            $start();
         } finally {
             NamedLock::release($connection, $lock);
         }

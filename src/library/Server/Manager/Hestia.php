@@ -204,7 +204,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         $enabled = $step === null ? $this->preparedDomainServices : null;
         $this->preparedDomainServices = null;
         $username = (string) $account->getUsername();
-        $domain = $this->provisioningDomain($account);
+        [$requestedDomain, $domain] = $this->provisioningDomainNames($account);
 
         if ($step === null || $step === 'create') {
             if ($step === 'create') {
@@ -225,7 +225,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
             $accountIdentity = $this->accountIdentity($user, $username, $domain);
             $checkpoint('domain', $accountIdentity);
-        } elseif (in_array($step, ['domain', 'mail-created'], true) && $identity !== null) {
+        } elseif (in_array($step, ['domain', 'dns-created', 'mail-created'], true) && $identity !== null) {
             $user = $this->confirmedUser($account);
             $accountIdentity = $this->accountIdentity($user, $username, $domain);
             if ($step === 'domain' && !hash_equals($identity, $accountIdentity)) {
@@ -244,14 +244,26 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
         }
 
-        $mail = $domains['mail'] ?? null;
-        if ($step === 'mail-created') {
-            if ($mail === null || in_array(null, $domains, true) || !hash_equals($identity, $this->mailIdentity($accountIdentity, $mail))) {
-                throw new Server_Exception('The HestiaCP user or domain setup changed after mail creation. Check the server before retrying.');
+        // HestiaCP lists DNS and mail records before it finishes setting up BIND or Exim.
+        $confirmedComponents = match ($step) {
+            'dns-created' => ['dns'],
+            'mail-created' => array_key_exists('dns', $domains) ? ['dns', 'mail'] : ['mail'],
+            default => [],
+        };
+        $confirmedIdentity = $accountIdentity;
+        foreach ($confirmedComponents as $component) {
+            if (isset($domains[$component])) {
+                $confirmedIdentity = $this->domainIdentity($confirmedIdentity, $component, $domains[$component]);
             }
-        } elseif ($mail !== null) {
-            // HestiaCP saves the mail record before configuring Exim and DKIM.
-            throw new Server_Exception('HestiaCP lists a mail domain whose creation was not confirmed. Review the mail domain on the server before retrying.');
+        }
+        if ($confirmedComponents !== [] && (!hash_equals($identity, $confirmedIdentity)
+            || (array_key_exists('web', $domains) && $domains['web'] === null))) {
+            throw new Server_Exception('The HestiaCP user or domain setup changed during provisioning. Check the server before retrying.');
+        }
+        foreach (['dns', 'mail'] as $component) {
+            if (isset($domains[$component]) && !in_array($component, $confirmedComponents, true)) {
+                throw new Server_Exception('HestiaCP lists a :component: domain whose creation was not confirmed. Review the domain on the server before retrying.', [':component:' => $component]);
+            }
         }
 
         $webApplied = false;
@@ -260,7 +272,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
                 continue;
             }
 
-            $args = [$username, $domain];
+            $args = [$username, $requestedDomain];
             if ($component === 'web') {
                 // HestiaCP reloads the domain's PHP backend before saving the web record.
                 $args = [...$args, '', 'yes'];
@@ -272,8 +284,8 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
                 $args = [...$args, 'no', 'yes', 'yes', '2048', 'no'];
             }
             $code = $this->provisioningWrite($this->commandParameters("v-add-$component-domain", $args));
-            if ($component === 'mail' && $code !== 0) {
-                throw new Server_Exception('HestiaCP did not confirm mail domain creation. Review the mail domain on the server before retrying.');
+            if ($component !== 'web' && $code !== 0) {
+                throw new Server_Exception('HestiaCP did not confirm :component: domain creation. Review the domain on the server before retrying.', [':component:' => $component]);
             }
             $domains[$component] = in_array($code, [0, 4], true) ? $this->domainComponent($component, $username, $domain) : null;
             if ($domains[$component] === null) {
@@ -285,8 +297,9 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
             if ($component === 'web' && $code === 0) {
                 $webApplied = true;
-            } elseif ($component === 'mail') {
-                $checkpoint('mail-created', $this->mailIdentity($accountIdentity, $domains[$component]));
+            } elseif ($component !== 'web') {
+                $confirmedIdentity = $this->domainIdentity($confirmedIdentity, $component, $domains[$component]);
+                $checkpoint("$component-created", $confirmedIdentity);
             }
         }
 
@@ -311,7 +324,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             throw new Server_Exception('The configured HestiaCP package does not exist.');
         }
 
-        $domain = $this->provisioningDomain($account);
+        [, $domain] = $this->provisioningDomainNames($account);
         $enabled = $this->enabledDomainServices();
         $components = $this->requiredDomainComponents($limits, $enabled);
         foreach ($components as $component) {
@@ -339,7 +352,8 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return $account->getPackage()->getName() ?: 'default';
     }
 
-    private function provisioningDomain(Server_Account $account): string
+    /** @return array{string, string} The command argument and the name HestiaCP stores. */
+    private function provisioningDomainNames(Server_Account $account): array
     {
         $domain = idn_to_ascii(trim((string) $account->getDomain(), '.'));
         if ($domain === false || $domain === '') {
@@ -347,12 +361,9 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         }
 
         $domain = strtolower($domain);
-        // Send the stored name to both create and lookup commands so HestiaCP cannot strip another label.
-        while (str_starts_with($domain, 'www.')) {
-            $domain = substr($domain, 4);
-        }
 
-        return $domain;
+        // The create commands remove one leading www label. The lookups use the stored name.
+        return [$domain, str_starts_with($domain, 'www.') ? substr($domain, 4) : $domain];
     }
 
     private function userCreateParameters(Server_Account $account): array
@@ -392,13 +403,13 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return hash('sha256', json_encode([$username, $user['DATE'], $user['TIME'], $domain], JSON_THROW_ON_ERROR));
     }
 
-    private function mailIdentity(string $accountIdentity, array $mail): string
+    private function domainIdentity(string $identity, string $component, array $record): string
     {
-        if (!is_string($mail['DATE'] ?? null) || $mail['DATE'] === '' || !is_string($mail['TIME'] ?? null) || $mail['TIME'] === '') {
-            throw new Server_Exception('The HestiaCP response did not identify the mail domain. Check the server before retrying.');
+        if (!is_string($record['DATE'] ?? null) || $record['DATE'] === '' || !is_string($record['TIME'] ?? null) || $record['TIME'] === '') {
+            throw new Server_Exception('The HestiaCP response did not identify the :component: domain. Check the server before retrying.', [':component:' => $component]);
         }
 
-        return hash('sha256', json_encode([$accountIdentity, $mail['DATE'], $mail['TIME']], JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$identity, $record['DATE'], $record['TIME']], JSON_THROW_ON_ERROR));
     }
 
     private function enabledDomainServices(): array

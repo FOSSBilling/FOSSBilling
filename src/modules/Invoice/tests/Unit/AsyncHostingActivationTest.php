@@ -24,6 +24,7 @@ use Box\Mod\Order\Job\ActivateHostingOrder;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\ProductPayment;
 use Box\Mod\Product\Service as ProductService;
+use Box\Mod\Servicehosting\Entity\ServiceHosting;
 use Box\Mod\Servicehosting\Entity\ServiceHostingHp;
 use Box\Mod\Servicehosting\Entity\ServiceHostingServer;
 use Doctrine\DBAL\Exception\DriverException;
@@ -77,6 +78,21 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
     });
 
     return $di;
+}
+
+function setHestiaActivationHttpClient(Pimple\Container $di, HttpClientInterface $http): void
+{
+    $di['server_manager'] = $di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $http) extends Server_Manager_Hestia {
+        public function __construct(array $config, private readonly HttpClientInterface $http)
+        {
+            parent::__construct($config);
+        }
+
+        public function getHttpClient(): HttpClientInterface
+        {
+            return $this->http;
+        }
+    });
 }
 
 function paidWhmStripeCallback(Pimple\Container $di, Invoice $invoice): array
@@ -928,17 +944,7 @@ test('queued Hestia orders and their hosting add-ons finish after background pro
             ? new MockResponse('Does not exist', ['http_code' => 400, 'response_headers' => ['Hestia-Exit-Code: 3']])
             : new MockResponse(is_array($body) ? json_encode($body, JSON_THROW_ON_ERROR) : $body, ['response_headers' => ['Hestia-Exit-Code: 0']]);
     });
-    $this->di['server_manager'] = $this->di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $http) extends Server_Manager_Hestia {
-        public function __construct(array $config, private readonly HttpClientInterface $http)
-        {
-            parent::__construct($config);
-        }
-
-        public function getHttpClient(): HttpClientInterface
-        {
-            return $this->http;
-        }
-    });
+    setHestiaActivationHttpClient($this->di, $http);
     $queue = $this->di['job_queue'];
     expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment))->toBeTrue()
         ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
@@ -969,6 +975,39 @@ test('queued Hestia orders and their hosting add-ons finish after background pro
             ['v-add-user', 'addon'], ['v-add-web-domain', 'addon'],
         ]);
 })->with(['before the first attempt, then add-on response lost' => [false], 'after saving the parent checkpoint' => [true]]);
+
+test('direct Hestia creation respects queued username reservations after opt-out', function (): void {
+    $em = $this->di['em'];
+    $this->server->setManager('Hestia')->setConfig(['async_provisioning' => false]);
+    $reservation = (new ServiceHosting())->setServiceHostingServer($this->server)->setUsername('Example')->setProvisioningStep('create');
+    $em->persist($reservation);
+    $em->flush();
+
+    $commands = [];
+    $lock = 'fb:hosting-account:' . hash('sha1', $this->server->getId() . ':example');
+    setHestiaActivationHttpClient($this->di, new MockHttpClient(function (string $method, string $url, array $options) use (&$commands, $lock): MockResponse {
+        parse_str($options['body'], $params);
+        $commands[] = $params['cmd'];
+        if ($params['cmd'] === 'v-add-user') {
+            $acquired = NamedLock::acquire($this->connection, $lock, 0);
+            if ($acquired) {
+                NamedLock::release($this->connection, $lock);
+            }
+            expect($acquired)->toBeFalse('The username lock must cover the direct create');
+        }
+
+        return new MockResponse('0');
+    }));
+
+    $activate = fn () => $this->di['mod_service']('Order')->activateOrder($this->order);
+    expect($activate)->toThrow(InformationException::class, 'already reserved by an unfinished setup')
+        ->and($commands)->toBe([]);
+
+    $em->remove($reservation);
+    $em->flush();
+    expect($activate())->toBeTrue()
+        ->and($commands)->toBe(['v-add-user', 'v-add-domain']);
+});
 
 test('staff can requeue an exhausted WHM activation without running it inline', function (): void {
     $this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment);
