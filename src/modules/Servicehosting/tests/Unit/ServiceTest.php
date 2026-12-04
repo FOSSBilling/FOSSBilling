@@ -1769,7 +1769,7 @@ test('updateServer keeps the existing secret when the incoming value is blank', 
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -1804,7 +1804,7 @@ test('updateServer replaces the stored secret when a new value is submitted', fu
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
