@@ -208,11 +208,14 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
 
             $user = $this->confirmedUser($account);
-            $identity = $this->accountIdentity($user, $domain);
+            if (!is_string($user['CONTACT'] ?? null) || strcasecmp($user['CONTACT'], (string) $account->getClient()->getEmail()) !== 0) {
+                throw new Server_Exception('The HestiaCP user could not be confirmed for this order. Check the server before retrying.');
+            }
+            $identity = $this->accountIdentity($user, $username, $domain);
             $checkpoint('domain', $identity);
         } elseif ($step === 'domain' && $identity !== null) {
             $user = $this->confirmedUser($account);
-            if (!hash_equals($identity, $this->accountIdentity($user, $domain))) {
+            if (!hash_equals($identity, $this->accountIdentity($user, $username, $domain))) {
                 throw new Server_Exception('The HestiaCP user or requested domain changed during provisioning. Check the server before retrying.');
             }
         } else {
@@ -234,7 +237,8 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
 
             $args = [$username, $domain];
             if ($component === 'dns') {
-                $args[] = $this->domainIp($username, $domains['web'] ?? null);
+                // Leave the nameserver overrides empty and defer the reload until all records are present.
+                $args = [...$args, $this->domainIp($username, $domains['web'] ?? null), ...array_fill(0, 8, ''), 'no'];
             } elseif ($component === 'mail') {
                 // Match the defaults used by HestiaCP's combined domain command.
                 $args[] = 'no';
@@ -244,6 +248,12 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             if ($domains[$component] === null) {
                 throw new Server_Exception('Could not verify the HestiaCP :component: domain after creation. Check the server before retrying.', [':component:' => $component]);
             }
+        }
+
+        // HestiaCP can store a zone even if its reload fails. Retry the reload without recreating the zone.
+        if (isset($domains['dns']) && (($domains['dns']['SUSPENDED'] ?? null) !== 'no'
+            || $this->provisioningWrite($this->commandParameters('v-restart-dns', ['yes'])) !== 0)) {
+            throw new Server_Exception('Could not apply the HestiaCP DNS zone. Check the server before retrying.');
         }
     }
 
@@ -269,6 +279,10 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
             if ($component === 'dns') {
                 $this->provisioningRead('v-list-user-ips', [$username, 'json']);
+                // Check the key's reload permission before account creation without restarting DNS.
+                if ($this->provisioningWrite($this->commandParameters('v-restart-dns', ['no'])) !== 0) {
+                    throw new Server_Exception('Could not verify the HestiaCP DNS reload command.');
+                }
             }
         }
 
@@ -311,24 +325,23 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         $username = (string) $account->getUsername();
         $user = $this->provisioningRecord('v-list-user', [$username, 'json'], $username);
         if ($user === null || ($user['ROLE'] ?? null) !== 'user' || ($user['SUSPENDED'] ?? null) !== 'no'
-            || ($user['PACKAGE'] ?? null) !== $this->provisioningPackage($account)
-            || !is_string($user['CONTACT'] ?? null) || strcasecmp($user['CONTACT'], (string) $account->getClient()->getEmail()) !== 0) {
+            || ($user['PACKAGE'] ?? null) !== $this->provisioningPackage($account)) {
             throw new Server_Exception('The HestiaCP user could not be confirmed for this order. Check the server before retrying.');
         }
 
         return $user;
     }
 
-    private function accountIdentity(array $user, string $domain): string
+    private function accountIdentity(array $user, string $username, string $domain): string
     {
-        // A replacement user can have the same name, contact and package. Do not persist the reset key itself.
-        foreach (['RKEY', 'DATE', 'TIME'] as $field) {
+        // HestiaCP sets DATE and TIME at account creation and rotates RKEY with the password.
+        foreach (['DATE', 'TIME'] as $field) {
             if (!is_string($user[$field] ?? null) || $user[$field] === '') {
                 throw new Server_Exception('The HestiaCP response did not identify the hosting user.');
             }
         }
 
-        return hash('sha256', json_encode([$user['RKEY'], $user['DATE'], $user['TIME'], $domain], JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$username, $user['DATE'], $user['TIME'], $domain], JSON_THROW_ON_ERROR));
     }
 
     private function enabledDomainServices(): array
