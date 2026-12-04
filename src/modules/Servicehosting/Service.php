@@ -322,7 +322,7 @@ class Service implements InjectionAwareInterface
                 throw new BaseException('Cannot resume provisioning without an account username.');
             }
             [$adapter, $account] = $this->_getAM($model);
-            if ($step === 'create' || $model->getProvisioningContext() !== null) {
+            if ($step === 'create') {
                 $account->setPassword(!empty($config['password']) ? $config['password'] : \FOSSBilling\Core\Security\Credential::generatePassword($serverManager->getPasswordLength(), true));
             }
             $this->provisionAccount($model, $adapter, $account);
@@ -492,10 +492,23 @@ class Service implements InjectionAwareInterface
             }
 
             if ($adapter instanceof \Server_ProvisioningCheckpointInterface && $model->getProvisioningStep() !== null) {
-                $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity, ?array $context = null) use ($model): void {
-                    $model->setProvisioningStep($nextStep)->setProvisioningIdentity($identity)->setProvisioningContext($context);
+                $context = $model->getProvisioningContext();
+                $encryptedPassword = $context['encrypted_password'] ?? null;
+                if ($context !== null) {
+                    if (!is_string($encryptedPassword) || ($password = $this->di['crypt']->decrypt($encryptedPassword)) === false) {
+                        throw new InformationException('The saved provisioning password could not be read. Review the hosting order before retrying.');
+                    }
+                    $account->setPassword($password);
+                    unset($context['encrypted_password']);
+                }
+                $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity, ?array $nextContext = null) use ($model, $account, &$encryptedPassword): void {
+                    if ($nextContext !== null) {
+                        $encryptedPassword ??= $this->di['crypt']->encrypt((string) $account->getPassword());
+                        $nextContext['encrypted_password'] = $encryptedPassword;
+                    }
+                    $model->setProvisioningStep($nextStep)->setProvisioningIdentity($identity)->setProvisioningContext($nextContext);
                     $this->di['em']->flush();
-                }, $model->getProvisioningContext());
+                }, $context);
             } elseif ($step !== null) {
                 $adapter->resumeAccountProvisioning($account, $step);
             } elseif ($model->getProvisioningStep() !== null) {
@@ -511,6 +524,7 @@ class Service implements InjectionAwareInterface
         }
 
         $model->setUsername($account->getUsername());
+        $model->setIp($account->getIp() ?? $model->getIp());
         $model->setProvisioningStep(null);
         $model->setProvisioningTarget(null);
         $model->setProvisioningIdentity(null);
@@ -1379,7 +1393,11 @@ class Service implements InjectionAwareInterface
         }
         $username = $this->normalizeCredential('username', $data['username'] ?? null, $model->getUsername(), $model->getId(), false);
         $accesshash = $this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), false);
+        $managerChanged = $manager !== $model->getManager();
         $config = $data['config'] ?? $model->getConfig() ?? [];
+        if ($managerChanged && !isset($data['config']['async_provisioning'])) {
+            unset($config['async_provisioning']);
+        }
         $port = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
         $secure = array_key_exists('secure', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure']) : $model->isSecure();
         if ($manager !== null) {
@@ -1394,7 +1412,7 @@ class Service implements InjectionAwareInterface
                     'password' => $this->normalizeCredential('password', $data['password'] ?? null, $model->getPassword(), $model->getId(), false),
                     'accesshash' => $accesshash,
                 ];
-                if ($manager !== $model->getManager()
+                if ($managerChanged
                     || !$this->requiresProvisioningConnectionTest($manager, $existing['config'])
                     || array_replace($existing, $updated) !== $existing
                     || \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['tls_verify'] ?? true, true)
@@ -1424,8 +1442,8 @@ class Service implements InjectionAwareInterface
             $model->setManager($manager);
         }
         $model->setPort($port !== null ? (string) $port : $model->getPort());
-        if (isset($data['config'])) {
-            $model->setConfig($data['config']);
+        if (isset($data['config']) || $managerChanged) {
+            $model->setConfig($config);
         }
         $model->setSecure($secure);
         $model->setUsername($username);

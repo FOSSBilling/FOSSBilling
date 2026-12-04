@@ -284,7 +284,10 @@
                                             <span class="form-check-label">{{ 'No'|trans }}</span>
                                         </label>
                                     </div>
-                                    <div class="form-text">{{ 'Controls whether HTTPS or HTTP is used for API requests.'|trans }}</div>
+                                    <div class="form-text">
+                                        <span id="new-server-api-connection-help">{{ 'Controls whether HTTPS or HTTP is used for API requests.'|trans }}</span>
+                                        <span id="new-server-plesk-connection-help" hidden>{{ 'Plesk API requests always use HTTPS. This setting controls the panel link without single sign-on.'|trans }}</span>
+                                    </div>
                                 </div>
                                 <div class="col-12">
                                     <label class="form-label">{{ 'Verify TLS Certificate'|trans }}</label>
@@ -398,6 +401,8 @@
         };
         var credentialsAnchor = document.getElementById('credentials-anchor');
         var manager = select.value;
+        document.getElementById('new-server-api-connection-help').hidden = manager === 'Plesk';
+        document.getElementById('new-server-plesk-connection-help').hidden = manager !== 'Plesk';
         var backgroundProvisioning = document.getElementById('new-server-background-provisioning');
         backgroundProvisioning.hidden = manager !== 'Plesk';
         document.getElementById('new-server-async-provisioning').disabled = backgroundProvisioning.hidden;

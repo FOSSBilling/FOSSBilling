@@ -53,8 +53,8 @@ class InvoiceItemRepository extends EntityRepository
         return $this->findBy(['invoice' => $this->getEntityManager()->getReference(Invoice::class, $invoiceId)]);
     }
 
-    /** @param list<string> $statuses */
-    public function hasActivationInvoice(int $orderId, array $statuses = []): bool
+    /** @return list<string|null> */
+    public function getActivationInvoiceStatuses(int $orderId): array
     {
         $connection = $this->getEntityManager()->getConnection();
         $legacy = self::normalizedLegacyPaidOrderReference($connection, 'rel_id');
@@ -65,21 +65,13 @@ class InvoiceItemRepository extends EntityRepository
             'orderId' => $orderId,
             'reference' => (string) $orderId,
         ];
-        $statusFilter = '';
-        $types = [];
-        if ($statuses !== []) {
-            $params['statuses'] = $statuses;
-            $types['statuses'] = ArrayParameterType::STRING;
-            $statusFilter = ' AND status IN (:statuses)';
-        }
 
-        return $connection->fetchOne(
-            "SELECT 1 FROM invoice_item
+        return $connection->fetchFirstColumn(
+            "SELECT DISTINCT status FROM invoice_item
              WHERE invoice_id IS NOT NULL AND type = :type AND task = :task
-               AND (order_id = :orderId OR (order_id IS NULL AND $legacy = $reference))$statusFilter LIMIT 1",
+               AND (order_id = :orderId OR (order_id IS NULL AND $legacy = $reference))",
             $params,
-            $types,
-        ) !== false;
+        );
     }
 
     /**

@@ -929,19 +929,24 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             throw new \FOSSBilling\Core\Exception\InformationException('The invoice item no longer matches a hosting setup attempt.');
         }
         if ($order instanceof Order) {
-            $this->di['mod_service']('Order')->withLifecycleLock($parentOrderId ?? $order, function () use ($em, $item, $order, $parentOrderId, $provisioningRetryToken): void {
+            $orders = $this->di['mod_service']('Order');
+            $orders->withActivationLocks($order, $parentOrderId !== null, function (?Order $parent) use ($orders, $em, $item, $order, $provisioningRetryToken): bool {
                 $em->refresh($item);
                 $this->assertItemFailed($item);
+                if ($parent !== null && !$orders->supportsQueuedHostingAddon($parent, $order)) {
+                    throw new \FOSSBilling\Core\Exception\InformationException('The parent server no longer supports this queued add-on activation.');
+                }
 
-                $em->wrapInTransaction(function () use ($em, $item, $order, $parentOrderId, $provisioningRetryToken): void {
+                $em->wrapInTransaction(function () use ($item, $order, $parent, $provisioningRetryToken): void {
                     if ($provisioningRetryToken !== null) {
-                        $em->refresh($order);
                         $this->di['mod_service']('Servicehosting')->approveProvisioningRetry($order, $provisioningRetryToken);
                     }
                     $item->setAttempts(0);
-                    $addons = $parentOrderId === null ? $this->findPendingAddonActivationItems($item, $order) : [];
-                    $this->enqueueHostingActivation($item, $order, $addons, $parentOrderId);
+                    $addons = $parent === null ? $this->findPendingAddonActivationItems($item, $order) : [];
+                    $this->enqueueHostingActivation($item, $order, $addons, $parent?->getId());
                 });
+
+                return true;
             });
         } else {
             $item->setStatus(InvoiceItem::STATUS_PENDING_SETUP);

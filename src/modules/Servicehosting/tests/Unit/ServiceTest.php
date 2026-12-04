@@ -1169,6 +1169,23 @@ test('Hestia server settings require access keys when enabling background provis
         ->and($server->getConfig())->toBe(['async_provisioning' => false]);
 });
 
+test('changing the server manager drops inherited background provisioning settings', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['server_manager_class'] = $di->protect(static fn (string $manager): string => match ($manager) {
+        'Hestia' => Server_Manager_Hestia::class,
+        'Plesk' => Server_Manager_Plesk::class,
+    });
+    $service->setDi($di);
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-key')
+        ->setConfig(['async_provisioning' => true, 'tls_verify' => true]);
+
+    expect($service->updateServer($server, ['name' => 'Updated server']))->toBeTrue()
+        ->and($server->getConfig())->toBe(['async_provisioning' => true, 'tls_verify' => true]);
+    expect($service->updateServer($server, ['manager' => 'Plesk']))->toBeTrue()
+        ->and($server->getConfig())->toBe(['tls_verify' => true]);
+});
+
 test('get server manager', function (): void {
     $service = new Service();
     $hostingServerModel = new ServiceHostingServer();

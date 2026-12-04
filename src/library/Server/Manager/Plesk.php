@@ -81,9 +81,8 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         $this->prepareQueuedAccountCreation($account);
         $login = (string) $account->getUsername();
         $domain = idn_to_ascii(rtrim((string) $account->getDomain(), '.'));
-        $ip = inet_pton((string) $account->getIp());
         $role = $account->getReseller() ? 'reseller' : 'customer';
-        if ($login === '' || !$domain || $ip === false) {
+        if ($login === '' || !$domain || !filter_var($account->getIp(), FILTER_VALIDATE_IP)) {
             throw new Server_Exception('Plesk background provisioning requires a username, domain, and configured hosting IP address.');
         }
         $domain = strtolower($domain);
@@ -105,11 +104,22 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
                 throw new Server_Exception('The configured Plesk hosting plan does not exist.');
             }
             $context = ['attempt' => Uuid::v4()->toRfc4122(), 'customer_plan' => $plan === null ? null : $this->pleskGuid($plan)];
+            if ($role === 'reseller') {
+                $context['ip'] = $this->selectResellerIp($account->getIp());
+            }
             $checkpoint('plesk', $expected, $context);
         } elseif ($step !== 'plesk' || $identity === null || !hash_equals($identity, $expected)
             || !is_string($context['attempt'] ?? null) || !Uuid::isValid($context['attempt'])) {
             throw new Server_Exception('The Plesk provisioning details have changed. Restore the original hosting configuration before retrying.');
         }
+
+        $hostingIp = $context['ip'] ?? $account->getIp();
+        if (!is_string($hostingIp) || ($ip = inet_pton($hostingIp)) === false) {
+            throw new Server_Exception('The Plesk provisioning checkpoint has an invalid hosting IP address. Review the hosting order.');
+        }
+        $account->setIp($hostingIp);
+        $subscription['gen_setup']['ip_address'] = $hostingIp;
+        $subscription['hosting']['vrt_hst']['ip_address'] = $hostingIp;
 
         $save = static function (array $state) use ($checkpoint, $expected): void {
             $checkpoint('plesk', $expected, $state);
@@ -183,7 +193,8 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
                 throw new Server_Exception('Plesk lists a partial or conflicting :resource:. Check it on the server before retrying.', [':resource:' => $operator]);
             }
 
-            return $marked;
+            // Plesk may omit the plan name from the external-ID response.
+            return $operator === 'service-plan' ? $named : $marked;
         };
         $remote = $find();
         if (isset($state[$stage])) {
@@ -513,10 +524,7 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         $this->getLog()->info('Creating account ' . $account->getUsername());
 
         if ($account->getReseller()) {
-            $ips = $this->getExclusiveIps();
-            if ($ips !== []) {
-                $account->setIp($ips[array_rand($ips)]);
-            }
+            $account->setIp($this->selectResellerIp($account->getIp()));
         }
 
         $this->createClient($account);
@@ -695,7 +703,7 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         return $this->pleskRestRequest('GET', '/domains?name=' . rawurlencode($domain));
     }
 
-    private function getExclusiveIps(): array
+    private function selectResellerIp(?string $configuredIp): ?string
     {
         $ips = [];
         foreach ($this->pleskRestRequest('GET', '/server/ips') as $ip) {
@@ -708,7 +716,7 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
             }
         }
 
-        return $ips;
+        return $ips === [] ? $configuredIp : $ips[array_rand($ips)];
     }
 
     private function createClient(Server_Account $account): void

@@ -349,6 +349,9 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $service = $this->getService();
 
         $existingConfig = $model->getConfig() ?? [];
+        if (isset($data['manager']) && $data['manager'] !== $model->getManager()) {
+            unset($existingConfig['async_provisioning']);
+        }
 
         $data['config'] = $existingConfig;
         $data['config']['userprefix'] = $data['userprefix'] ?? ($existingConfig['userprefix'] ?? null);

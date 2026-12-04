@@ -168,67 +168,99 @@ test('Plesk creates an inline reseller subscription with its own plan and dedica
     expect(pleskManagerWithHttpClient($client)->createAccount($this->account))->toBeTrue();
 });
 
-test('Plesk keeps a partial subscription on hold and only recreates it after approval and removal', function (): void {
-    $this->account->setIp('2001:0db8:0:0:0:0:0:42');
+test('Plesk retains the reseller address and plan when a partial subscription needs a retry', function (): void {
+    $this->account->setReseller(true);
     $accountGuid = 'b47a8902-4ce9-4ad4-843e-23b08d507e2a';
     $planGuid = '244eeabe-de5a-83db-257d-43587c85f65d';
     $domainGuid = '6637ec24-8aa6-427e-9b09-e35104ebe251';
-    $accountMarker = '';
-    $subscriptionMarker = '';
-    $partial = true;
+    $accountMarker = null;
+    $plan = null;
+    $subscriptionMarker = null;
+    $partial = false;
+    $subscriptionWrite = 'partial';
+    $ipLookups = 0;
     $writes = [];
     $client = new MockHttpClient(
-        static function (string $method, string $url, array $options) use ($accountGuid, $planGuid, $domainGuid, &$accountMarker, &$subscriptionMarker, &$partial, &$writes): MockResponse {
+        static function (string $method, string $url, array $options) use ($accountGuid, $planGuid, $domainGuid, &$accountMarker, &$plan, &$subscriptionMarker, &$partial, &$subscriptionWrite, &$ipLookups, &$writes): MockResponse {
+            if ($method === 'GET') {
+                if (str_ends_with($url, '/server/ips')) {
+                    ++$ipLookups;
+
+                    return new MockResponse('[{"ipv4":"192.0.2.10","type":"shared"},{"ipv6":"2001:db8::42","type":"exclusive"}]');
+                }
+
+                return new MockResponse('[]');
+            }
             $request = new SimpleXMLElement($options['body']);
             $resource = $request->children()[0];
             $operation = $resource->children()[0];
             $operator = $resource->getName();
             $action = $operation->getName();
-            $missing = '<status>error</status><errcode>1013</errcode>';
-            $response = match ($operator) {
-                'service-plan' => "<status>ok</status><guid>$planGuid</guid>",
-                'customer' => "<status>ok</status><id>2</id><data><gen_info><login>example</login><status>0</status><guid>$accountGuid</guid><external-id>$accountMarker</external-id></gen_info></data>",
-                'webspace' => $missing,
-            };
+            $response = '<status>error</status><errcode>1013</errcode>';
             if ($action === 'add') {
                 $writes[] = $operator;
-                $subscriptionMarker = (string) $operation->gen_setup->{'external-id'};
                 $response = '<status>ok</status>';
+                if ($operator === 'reseller') {
+                    $accountMarker = (string) $operation->{'gen-info'}->{'external-id'};
+                } elseif ($operator === 'service-plan') {
+                    $plan = $operation;
+                } else {
+                    expect((string) $operation->gen_setup->ip_address)->toBe('2001:db8::42')
+                        ->and((string) $operation->{'plan-guid'})->toBe($planGuid);
+                    if ($subscriptionWrite === 'success') {
+                        $subscriptionMarker = (string) $operation->gen_setup->{'external-id'};
+                    } else {
+                        $partial = $subscriptionWrite === 'partial';
+                        $response = '<status>error</status><errcode>1007</errcode>';
+                    }
+                }
+            } elseif ($operator === 'reseller' && $accountMarker !== null) {
+                $response = "<status>ok</status><id>2</id><data><gen-info><login>example</login><status>0</status><guid>$accountGuid</guid><external-id>$accountMarker</external-id></gen-info></data>";
+            } elseif ($operator === 'service-plan' && $plan !== null) {
+                $name = isset($operation->filter->name) ? '<name>' . $plan->name . '</name>' : '';
+                $response = "<status>ok</status><guid>$planGuid</guid><external-id>{$plan->{'external-id'}}</external-id>"
+                    . $name . $plan->limits->asXML() . $plan->permissions->asXML();
             } elseif ($operator === 'webspace' && $partial && isset($operation->filter->name)) {
                 $response = "<status>ok</status><data><gen_info><name>example.com</name><owner-id>2</owner-id><htype>none</htype><guid>$domainGuid</guid></gen_info></data>";
-            } elseif ($operator === 'webspace' && $subscriptionMarker !== '') {
-                $response = "<status>ok</status><data><gen_info><name>example.com</name><owner-id>2</owner-id><htype>vrt_hst</htype><status>0</status><dns_ip_address>203.0.113.5</dns_ip_address><guid>$domainGuid</guid><external-id>$subscriptionMarker</external-id></gen_info><hosting><vrt_hst><ip_address>2001:db8::42</ip_address></vrt_hst></hosting><subscriptions><subscription><plan><plan-guid>$planGuid</plan-guid></plan></subscription></subscriptions></data>";
+            } elseif ($operator === 'webspace' && $subscriptionMarker !== null) {
+                $response = "<status>ok</status><data><gen_info><name>example.com</name><owner-id>2</owner-id><htype>vrt_hst</htype><status>0</status><dns_ip_address>203.0.113.5</dns_ip_address><guid>$domainGuid</guid><external-id>$subscriptionMarker</external-id></gen_info><hosting><vrt_hst><ip_address>2001:0db8:0:0:0:0:0:42</ip_address></vrt_hst></hosting><subscriptions><subscription><plan><plan-guid>$planGuid</plan-guid></plan></subscription></subscriptions></data>";
             }
 
             return new MockResponse("<packet><$operator><$action><result>$response</result></$action></$operator></packet>");
         },
     );
     $manager = pleskManagerWithHttpClient($client);
+    $step = $identity = $context = null;
     $checkpoint = static function (string $nextStep, string $nextIdentity, array $nextContext) use (&$step, &$identity, &$context): void {
         $step = $nextStep;
         $identity = $nextIdentity;
         $context = $nextContext;
-        if (!isset($context['account'])) {
-            throw new LogicException('Stop after saving the initial checkpoint.');
-        }
     };
     $provision = function () use ($manager, $checkpoint, &$step, &$identity, &$context): void {
-        $manager->provisionWithCheckpoint($this->account, $step, $identity, $checkpoint, $context);
+        $manager->provisionWithCheckpoint(clone $this->account, $step, $identity, $checkpoint, $context);
     };
-    expect($provision)->toThrow(LogicException::class, 'initial checkpoint');
-    $accountMarker = Symfony\Component\Uid\Uuid::v5(Symfony\Component\Uid\Uuid::fromString($context['attempt']), 'account')->toRfc4122();
-    $context += ['account' => $accountGuid, 'pending' => 'subscription', 'retry_token' => 'review-token'];
-    expect($provision)->toThrow(Server_Exception::class, 'partial or conflicting')
-        ->and($writes)->toBe([]);
 
+    expect($provision)->toThrow(Server_Exception::class, 'did not confirm the webspace create request');
+    $firstToken = $context['retry_token'];
+    expect($provision)->toThrow(Server_Exception::class, 'partial or conflicting');
     $partial = false;
     expect($provision)->toThrow(Server_Exception::class, 'after an earlier request')
-        ->and($writes)->toBe([]);
+        ->and($writes)->toBe(['reseller', 'service-plan', 'webspace']);
 
     $context['retry_approved'] = true;
+    $subscriptionWrite = 'reject';
+    expect($provision)->toThrow(Server_Exception::class, 'did not confirm the webspace create request')
+        ->and($context['retry_token'])->not->toBe($firstToken)
+        ->and($context)->not->toHaveKey('retry_approved');
+    expect($provision)->toThrow(Server_Exception::class, 'after an earlier request')
+        ->and($writes)->toBe(['reseller', 'service-plan', 'webspace', 'webspace']);
+
+    $context['retry_approved'] = true;
+    $subscriptionWrite = 'success';
     $provision();
-    expect($writes)->toBe(['webspace'])
-        ->and($context['account'])->toBe($accountGuid)
+    expect($writes)->toBe(['reseller', 'service-plan', 'webspace', 'webspace', 'webspace'])
+        ->and($ipLookups)->toBe(1)
+        ->and($context['ip'])->toBe('2001:db8::42')
         ->and($context['subscription'])->toBe($domainGuid)
         ->and($context)->not->toHaveKey('retry_token');
 });

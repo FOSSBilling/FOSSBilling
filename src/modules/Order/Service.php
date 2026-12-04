@@ -711,7 +711,7 @@ class Service implements InjectionAwareInterface
             if ($model->getServiceType() === \Box\Mod\Product\Service::HOSTING && $model->getStatus() === Order::STATUS_FAILED_SETUP
                 && ($token = $this->di['mod_service']('Servicehosting')->getProvisioningRetryToken($model)) !== null) {
                 $data['provisioning_retry_token'] = $token;
-                $data['provisioning_retry_on_invoice'] = $this->mustRetryProvisioningFromInvoice($model, $product);
+                $data['provisioning_retry_invoice_status'] = $this->getProvisioningRetryInvoiceStatus($model, $product);
             }
         }
 
@@ -1445,9 +1445,18 @@ class Service implements InjectionAwareInterface
     public function supportsQueuedHostingAddon(Order $parent, Order $addon): bool
     {
         $service = $addon->getServiceType() === \Box\Mod\Product\Service::HOSTING ? $this->getOrderService($addon) : null;
-        $hasCheckpoint = $service instanceof \Box\Mod\Servicehosting\Entity\ServiceHosting && $service->getProvisioningStep() !== null;
+        if (!$service instanceof \Box\Mod\Servicehosting\Entity\ServiceHosting || $service->getProvisioningStep() === null) {
+            return $this->supportsQueuedHostingActivation($parent);
+        }
 
-        return $this->supportsQueuedHostingActivation($parent, alreadyQueued: $hasCheckpoint);
+        // An add-on checkpoint can only carry the opt-in for the server it used.
+        $parentService = $this->getOrderService($parent);
+        $parentServerId = $parentService instanceof \Box\Mod\Servicehosting\Entity\ServiceHosting
+            ? $parentService->getServiceHostingServer()?->getId()
+            : (int) ($parent->getConfig()['server_id'] ?? 0);
+        $sameServer = $parentServerId !== null && $parentServerId === $service->getServiceHostingServer()?->getId();
+
+        return $this->supportsQueuedHostingActivation($parent, alreadyQueued: $sameServer);
     }
 
     /**
@@ -1720,8 +1729,15 @@ class Service implements InjectionAwareInterface
     {
         return $this->withActivationLocks($order, $order->isGroupAddon(), function (?Order $parent) use ($order, $token): bool {
             $product = $order->getProductId() === null ? null : $this->di['em']->find(Product::class, $order->getProductId());
-            if ($this->mustRetryProvisioningFromInvoice($order, $product)) {
+            $invoiceStatus = $this->getProvisioningRetryInvoiceStatus($order, $product);
+            if ($invoiceStatus === InvoiceItem::STATUS_FAILED) {
                 throw new InformationException('Approve this hosting retry from the failed invoice item.');
+            }
+            if ($invoiceStatus !== null) {
+                throw new InformationException('Wait for the invoice activation item to finish before approving a retry.');
+            }
+            if ($parent !== null && !$this->supportsQueuedHostingAddon($parent, $order)) {
+                throw new InformationException('The parent server no longer supports this queued add-on activation.');
             }
 
             return $this->di['em']->wrapInTransaction(function () use ($parent, $order, $token): bool {
@@ -1736,12 +1752,20 @@ class Service implements InjectionAwareInterface
         });
     }
 
-    private function mustRetryProvisioningFromInvoice(Order $order, ?Product $product): bool
+    private function getProvisioningRetryInvoiceStatus(Order $order, ?Product $product): ?string
     {
-        return ($product?->getSetup() === \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT || $order->isGroupAddon())
-            && $this->di['em']->getRepository(InvoiceItem::class)->hasActivationInvoice($this->orderId($order), [
-                InvoiceItem::STATUS_PENDING_SETUP, InvoiceItem::STATUS_QUEUED, InvoiceItem::STATUS_FAILED,
-            ]);
+        if ($product?->getSetup() !== \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT && !$order->isGroupAddon()) {
+            return null;
+        }
+
+        $statuses = $this->di['em']->getRepository(InvoiceItem::class)->getActivationInvoiceStatuses($this->orderId($order));
+        foreach ([InvoiceItem::STATUS_QUEUED, InvoiceItem::STATUS_PENDING_SETUP, InvoiceItem::STATUS_FAILED] as $status) {
+            if (in_array($status, $statuses, true)) {
+                return $status;
+            }
+        }
+
+        return null;
     }
 
     private function activateOrderWithLifecycleLock(Order $order, $data): bool
@@ -1750,7 +1774,7 @@ class Service implements InjectionAwareInterface
     }
 
     /** @param \Closure(?Order): bool $operation */
-    private function withActivationLocks(Order $order, bool $lockParent, \Closure $operation): bool
+    public function withActivationLocks(Order $order, bool $lockParent, \Closure $operation): bool
     {
         $activate = fn (?Order $parent = null): bool => $this->withLifecycleLock($order, function () use ($order, $operation, $parent): bool {
             $this->refreshLockedOrder($order);
@@ -1985,7 +2009,7 @@ class Service implements InjectionAwareInterface
             $product = $addon->getProductId() === null ? null : $em->find(Product::class, $addon->getProductId());
             if ($product instanceof Product
                 && in_array($product->getSetup(), [\Box\Mod\Product\Service::SETUP_AFTER_ORDER, \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT], true)
-                && !$em->getRepository(InvoiceItem::class)->hasActivationInvoice($this->orderId($addon))) {
+                && $em->getRepository(InvoiceItem::class)->getActivationInvoiceStatuses($this->orderId($addon)) === []) {
                 $addons[] = $this->orderId($addon);
             }
         }
