@@ -364,6 +364,7 @@
                         <table class="table card-table table-vcenter table-striped text-nowrap">
                             <thead>
                             <tr>
+                                {{ include('partial_sortable_th.html.twig', { 'label': 'ID'|trans, 'sort_key': 'id', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC', 'th_class': 'w-1' }) }}
                                 {{ include('partial_sortable_th.html.twig', { 'label': 'Subject'|trans, 'sort_key': 'subject', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC', 'th_class': 'w-1' }) }}
                                 {{ include('partial_sortable_th.html.twig', { 'label': 'To'|trans, 'sort_key': 'to_name', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC' }) }}
                                 {{ include('partial_sortable_th.html.twig', { 'label': 'To (Email)'|trans, 'sort_key': 'recipient', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC' }) }}
@@ -380,6 +381,7 @@
                             {% set queue = admin.email_get_queue(request|merge({ 'page': queuePage, 'per_page': queuePerPage, 'sort': request.queue_sort|default(null), 'direction': request.queue_direction|default('ASC') })) %}
                             {% for i, queuedEmail in queue.list %}
                                 <tr>
+                                    <td class="text-muted">#{{ queuedEmail.id }}</td>
                                     <td>
                                         {{ queuedEmail.subject }}
                                     </td>
@@ -412,7 +414,7 @@
                                 </tr>
                             {% else %}
                                 <tr>
-                                    <td class="text-center text-muted py-3" colspan="8">{{ 'The list is empty.'|trans }}</td>
+                                    <td class="text-center text-muted py-3" colspan="9">{{ 'The list is empty.'|trans }}</td>
                                 </tr>
                             {% endfor %}
                             </tbody>
