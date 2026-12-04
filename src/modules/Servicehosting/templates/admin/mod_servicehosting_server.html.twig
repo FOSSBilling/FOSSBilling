@@ -30,7 +30,7 @@
         </div>
     </div>
     <div class="card-body">
-        <form method="post" action="{{ 'servicehosting/server_update'|api_url }}" id="server-update" {{ fb_api_form({message: 'Server Updated'|trans}) }}>
+        <form method="post" action="{{ 'servicehosting/server_update'|api_url }}" id="server-update">
             <div class="mb-5">
                 <div class="mb-3">
                     <h4 class="card-title mb-1">{{ 'Server Details'|trans }}</h4>
@@ -203,6 +203,8 @@
     const KEEP_SENTINEL = '{{ constant('Box\\Mod\\Servicehosting\\Service::CREDENTIAL_KEEP_SENTINEL')|e('js') }}';
     const KEEP_PLACEHOLDER = '{{ 'Leave blank to keep the saved credential.'|trans|e('js') }}';
     const CONFIGURED_BADGE = '{{ 'Configured'|trans|e('js') }}';
+    let savedManager = '{{ server.manager|e('js') }}';
+
     function handleManagerChange(select) {
         const pairs = {{ admin.servicehosting_manager_get_pairs|json_encode|raw }};
         const defaults = {
@@ -234,7 +236,7 @@
         const asyncProvisioning = document.getElementById('async-provisioning');
         background.hidden = manager !== 'Hestia' && manager !== 'Plesk';
         asyncProvisioning.disabled = background.hidden;
-        asyncProvisioning.value = manager === values.manager ? asyncProvisioning.dataset.savedValue : '0';
+        asyncProvisioning.value = manager === savedManager ? asyncProvisioning.dataset.savedValue : '0';
         document.getElementById('hestia-background-help').hidden = manager !== 'Hestia';
         document.getElementById('plesk-background-help').hidden = manager !== 'Plesk';
         document.getElementById('api-connection-help').hidden = manager === 'Plesk';
@@ -296,53 +298,53 @@
         });
     }
 
-    function fillKeepSentinels(formElement) {
-        const inputs = formElement.querySelectorAll('input[data-credential-keep="true"]');
-        inputs.forEach((input) => {
-            if (input.value === '') {
-                input.value = KEEP_SENTINEL;
-            }
-        });
-    }
-
     document.addEventListener('DOMContentLoaded', function() {
         const formElement = document.getElementById('server-update');
         const managerSelect = document.querySelector('select[name="manager"]');
         const testConnectionButton = document.getElementById('test-connection');
+        const asyncProvisioning = document.getElementById('async-provisioning');
 
         handleManagerChange(managerSelect);
 
-        formElement.addEventListener('submit', function() {
-            fillKeepSentinels(formElement);
-        });
+        async function saveServer(testConnection) {
+            const data = FOSSBilling.tools.serializeFormDataToObject(new FormData(formElement));
+            formElement.querySelectorAll('input[data-credential-keep="true"]').forEach((input) => {
+                if (data[input.name] === '') {
+                    data[input.name] = KEEP_SENTINEL;
+                }
+            });
 
-        testConnectionButton.addEventListener('click', function(event) {
-            event.preventDefault();
-
-            fillKeepSentinels(formElement);
-
-            const formData = new FormData(formElement);
-            const data = formElement.getAttribute('method').toLowerCase() !== 'get'
-                ? FOSSBilling.tools.serializeFormDataToJSON(formData)
-                : FOSSBilling.tools.serializeFormData(formData);
-            const showError = (error) => FOSSBilling.message(`${error.message} (${error.code})`, 'error');
-
-            FOSSBilling.api.makeRequest(
-                formElement.getAttribute('method'),
-                FOSSBilling.tools.getBaseURL(formElement.getAttribute('action')),
-                data,
-                (result) => {
-                    FOSSBilling.api._afterComplete(formElement, result);
-                    FOSSBilling.api.makeRequest(
+            const buttons = formElement.querySelectorAll('button:not([disabled])');
+            buttons.forEach((button) => { button.disabled = true; });
+            try {
+                await FOSSBilling.api.makeRequest('post', FOSSBilling.tools.getBaseURL(formElement.getAttribute('action')), data);
+                savedManager = data.manager;
+                asyncProvisioning.dataset.savedValue = data.async_provisioning ?? '0';
+                FOSSBilling.ui.notify('{{ 'Server Updated'|trans|e('js') }}', 'success');
+                if (testConnection) {
+                    await FOSSBilling.api.makeRequest(
                         'post',
                         FOSSBilling.tools.getBaseURL('admin/servicehosting/server_test_connection'),
-                        { id: {{ server.id }} },
-                        () => FOSSBilling.message('{{ 'Server connected'|trans|e('js') }}', 'message'),
-                        showError
+                        { id: data.id }
                     );
-                },
-                showError
-            );
+                    FOSSBilling.message('{{ 'Server connected'|trans|e('js') }}', 'message');
+                }
+            } catch (error) {
+                FOSSBilling.message(`${error.message} (${error.code})`, 'error');
+            } finally {
+                buttons.forEach((button) => { button.disabled = false; });
+            }
+        }
+
+        formElement.addEventListener('submit', function(event) {
+            event.preventDefault();
+            return saveServer(false);
+        });
+
+        testConnectionButton.addEventListener('click', function() {
+            if (formElement.reportValidity()) {
+                return saveServer(true);
+            }
         });
     });
 </script>

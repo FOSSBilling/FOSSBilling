@@ -348,14 +348,13 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $model = $this->_getServer((int) $data['id']);
         $service = $this->getService();
 
-        $existingConfig = $model->getConfig() ?? [];
-        if (isset($data['manager']) && $data['manager'] !== $model->getManager()) {
-            unset($existingConfig['async_provisioning']);
+        $data['config'] = [];
+        if (isset($data['userprefix'])) {
+            $data['config']['userprefix'] = $data['userprefix'];
         }
-
-        $data['config'] = $existingConfig;
-        $data['config']['userprefix'] = $data['userprefix'] ?? ($existingConfig['userprefix'] ?? null);
-        $data['config']['tls_verify'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['tls_verify'] ?? ($existingConfig['tls_verify'] ?? true), true);
+        if (isset($data['tls_verify'])) {
+            $data['config']['tls_verify'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['tls_verify'], true);
+        }
         if (isset($data['async_provisioning'])) {
             $data['config']['async_provisioning'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['async_provisioning']);
         }

@@ -237,10 +237,11 @@ test('Plesk retains the reseller address and plan when a partial subscription ne
         $context = $nextContext;
     };
     $provision = function () use ($manager, $checkpoint, &$step, &$identity, &$context): void {
-        $manager->provisionWithCheckpoint(clone $this->account, $step, $identity, $checkpoint, $context);
+        $manager->provisionWithCheckpoint($this->account, $step, $identity, $checkpoint, $context);
     };
 
-    expect($provision)->toThrow(Server_Exception::class, 'did not confirm the webspace create request');
+    expect($provision)->toThrow(Server_Exception::class, 'did not confirm the webspace create request')
+        ->and($this->account->getIp())->toBe('192.0.2.10');
     $firstToken = $context['retry_token'];
     expect($provision)->toThrow(Server_Exception::class, 'partial or conflicting');
     $partial = false;
@@ -261,6 +262,7 @@ test('Plesk retains the reseller address and plan when a partial subscription ne
     expect($writes)->toBe(['reseller', 'service-plan', 'webspace', 'webspace', 'webspace'])
         ->and($ipLookups)->toBe(1)
         ->and($context['ip'])->toBe('2001:db8::42')
+        ->and($this->account->getIp())->toBe('2001:db8::42')
         ->and($context['subscription'])->toBe($domainGuid)
         ->and($context)->not->toHaveKey('retry_token');
 });

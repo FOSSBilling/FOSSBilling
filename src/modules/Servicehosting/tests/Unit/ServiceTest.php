@@ -1180,10 +1180,10 @@ test('changing the server manager drops inherited background provisioning settin
     $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-key')
         ->setConfig(['async_provisioning' => true, 'tls_verify' => true]);
 
-    expect($service->updateServer($server, ['name' => 'Updated server']))->toBeTrue()
-        ->and($server->getConfig())->toBe(['async_provisioning' => true, 'tls_verify' => true]);
-    expect($service->updateServer($server, ['manager' => 'Plesk']))->toBeTrue()
-        ->and($server->getConfig())->toBe(['tls_verify' => true]);
+    expect($service->updateServer($server, ['config' => ['tls_verify' => false]]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['async_provisioning' => true, 'tls_verify' => false]);
+    expect($service->updateServer($server, ['manager' => 'Plesk', 'config' => ['userprefix' => 'hosting']]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['tls_verify' => false, 'userprefix' => 'hosting']);
 });
 
 test('get server manager', function (): void {

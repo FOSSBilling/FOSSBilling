@@ -117,7 +117,6 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         if (!is_string($hostingIp) || ($ip = inet_pton($hostingIp)) === false) {
             throw new Server_Exception('The Plesk provisioning checkpoint has an invalid hosting IP address. Review the hosting order.');
         }
-        $account->setIp($hostingIp);
         $subscription['gen_setup']['ip_address'] = $hostingIp;
         $subscription['hosting']['vrt_hst']['ip_address'] = $hostingIp;
 
@@ -179,6 +178,7 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
                     throw new Server_Exception('The Plesk subscription is incomplete or its owner, address, or plan differs. Check the subscription before retrying.');
                 }
             });
+        $account->setIp($hostingIp);
     }
 
     private function provisionPleskResource(array &$state, Closure $save, string $stage, string $operator, string $key, string $name, string $marker, array $scope, array $properties, ?Closure $verify = null): SimpleXMLElement

@@ -1394,10 +1394,12 @@ class Service implements InjectionAwareInterface
         $username = $this->normalizeCredential('username', $data['username'] ?? null, $model->getUsername(), $model->getId(), false);
         $accesshash = $this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), false);
         $managerChanged = $manager !== $model->getManager();
-        $config = $data['config'] ?? $model->getConfig() ?? [];
-        if ($managerChanged && !isset($data['config']['async_provisioning'])) {
+        $submittedConfig = $data['config'] ?? [];
+        $config = $model->getConfig() ?? [];
+        if ($managerChanged) {
             unset($config['async_provisioning']);
         }
+        $config = array_replace($config, $submittedConfig);
         $port = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
         $secure = array_key_exists('secure', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure']) : $model->isSecure();
         if ($manager !== null) {
@@ -1442,7 +1444,7 @@ class Service implements InjectionAwareInterface
             $model->setManager($manager);
         }
         $model->setPort($port !== null ? (string) $port : $model->getPort());
-        if (isset($data['config']) || $managerChanged) {
+        if ($submittedConfig !== [] || $managerChanged) {
             $model->setConfig($config);
         }
         $model->setSecure($secure);
