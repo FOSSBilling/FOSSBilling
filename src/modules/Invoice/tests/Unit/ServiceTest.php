@@ -72,7 +72,10 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Service as ProductService;
 use Box\Mod\System\Service as SystemService;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\MySQLPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Tools\SchemaTool;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 
 use function Tests\Helpers\container;
@@ -1349,7 +1352,7 @@ test('admin mark as paid with custom gateway records transaction and marks invoi
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -1455,7 +1458,7 @@ test('admin mark as paid credits client balance for a deposit invoice with custo
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -1551,7 +1554,7 @@ test('admin mark as paid credits client balance for a deposit invoice with a non
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -1644,7 +1647,7 @@ test('admin mark as paid credits only deposit lines on a mixed invoice', functio
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -1730,7 +1733,7 @@ test('admin mark as paid threads the paid_at override into the payment transacti
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -1800,7 +1803,7 @@ test('admin mark as paid with custom gateway rejects transaction linked to anoth
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -1866,7 +1869,7 @@ test('markAsPaidByAdmin applies a payment date override', function (): void {
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -2034,7 +2037,7 @@ test('markAsPaidByAdmin rejects an invalid payment date before any write', funct
     $em = Mockery::mock(EntityManagerInterface::class);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -2140,7 +2143,7 @@ test('admin mark as paid creates no transaction when the invoice is canceled und
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new SQLitePlatform());
     $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
@@ -3457,7 +3460,7 @@ test('refundInvoice in manual mode records an offline refund document', function
     $journalConnection->shouldReceive('fetchAssociative')->byDefault()->andReturn(false);
     $journalConnection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
     $journalConnection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(Mockery::mock(MySQLPlatform::class));
     $journalConnection->shouldReceive('fetchOne')
         ->andReturn(1);
     $journalConnection->shouldReceive('executeStatement')
@@ -4441,7 +4444,7 @@ test('batch activation continues past an item failure while the manager stays op
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(Mockery::mock(MySQLPlatform::class));
     $connection->shouldReceive('transactional')
         ->twice()
         ->andReturnUsing(fn (callable $func) => $func($connection));
@@ -4934,7 +4937,7 @@ test('activates paid invoices in batch', function (): void {
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(Mockery::mock(MySQLPlatform::class));
     $connection->shouldReceive('transactional')
         ->once()
         ->andReturnUsing(fn (callable $func) => $func($connection));
@@ -4972,7 +4975,7 @@ test('handles exception during batch paid invoice activation', function (): void
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(Mockery::mock(MySQLPlatform::class));
     $connection->shouldReceive('transactional')
         ->once()
         ->andReturnUsing(fn (callable $func) => $func($connection));
@@ -5018,7 +5021,7 @@ test('resets the EntityManager when it closes mid-batch so later consumers keep 
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(Mockery::mock(MySQLPlatform::class));
     $connection->shouldReceive('transactional')
         ->once()
         ->andReturnUsing(fn (callable $func) => $func($connection));
@@ -5099,7 +5102,7 @@ test('skips invoice items already finalized by another process during batch acti
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(Mockery::mock(MySQLPlatform::class));
     $connection->shouldReceive('transactional')
         ->once()
         ->andReturnUsing(fn (callable $func): mixed => $func($connection));
@@ -5191,7 +5194,7 @@ test('fires due events via the pending reminder fallback when the primary batch 
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(new \Doctrine\DBAL\Platforms\MySQLPlatform());
+        ->andReturn(new MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 2, 'days_left' => 7]], []);
@@ -5240,7 +5243,7 @@ test('guards the primary reminder batch throttle while the fallback still dispat
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(new \Doctrine\DBAL\Platforms\MySQLPlatform());
+        ->andReturn(new MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->times(4)
         ->andReturn([['id' => 1, 'days_left' => 7]], [], [], []);
@@ -5291,7 +5294,7 @@ test('invokes due event in batch', function (): void {
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(new \Doctrine\DBAL\Platforms\MySQLPlatform());
+        ->andReturn(new MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 1, 'days_left' => 7]], [['id' => 2, 'days_passed' => 5]]);
@@ -11124,7 +11127,7 @@ test('refundInvoice adds the refund to account credit when asked', function (): 
     $journalConnection->shouldReceive('fetchAssociative')->byDefault()->andReturn(false);
     $journalConnection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
     $journalConnection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(Mockery::mock(MySQLPlatform::class));
     $journalConnection->shouldReceive('fetchOne')
         ->andReturn(1);
     $journalConnection->shouldReceive('executeStatement')
@@ -11346,7 +11349,7 @@ test('credit application and payment use the same client lock', function (): voi
     $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7]);
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('isTransactionActive')->twice()->andReturn(false);
-    $connection->shouldReceive('getDatabasePlatform')->twice()->andReturn(new \Doctrine\DBAL\Platforms\MySQLPlatform());
+    $connection->shouldReceive('getDatabasePlatform')->twice()->andReturn(new MySQLPlatform());
     $connection->shouldReceive('fetchOne')->twice()->with('SELECT GET_LOCK(:name, :timeout)', ['name' => 'fb:credit_payment:client:7', 'timeout' => 30])->andReturn(0);
     $em = Mockery::mock(EntityManagerInterface::class);
     $em->shouldReceive('getConnection')->times(3)->andReturn($connection);
@@ -11957,7 +11960,7 @@ test('tryPayWithCredits refuses an invoice whose bank debit is clearing', functi
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('fetchAllAssociative')->once()->andReturn([]);
     $connection->shouldReceive('isTransactionActive')->andReturnFalse();
-    $connection->shouldReceive('getDatabasePlatform')->andReturn(new \Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('getDatabasePlatform')->andReturn(new SQLitePlatform());
     $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
     $connection->shouldReceive('fetchAssociative')->once()->andReturn(['amount' => '10.00', 'currency' => 'USD', 'created_at' => '2026-01-01 10:00:00']);
 
@@ -12263,7 +12266,7 @@ test('refund lookup finds completed PayPal payments but skips notifications and 
 test('ordinary checkout respects durable charge attempts until reconciliation', function (string $state, ?string $paymentId, int $attemptInvoice): void {
     $db = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
     $schema = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($db);
-    (new \Doctrine\ORM\Tools\SchemaTool($schema))->createSchema([$schema->getClassMetadata(Box\Mod\Invoice\Entity\GatewayChargeAttempt::class)]);
+    (new SchemaTool($schema))->createSchema([$schema->getClassMetadata(Box\Mod\Invoice\Entity\GatewayChargeAttempt::class)]);
     $db->executeStatement('CREATE TABLE "transaction" (id INTEGER PRIMARY KEY, invoice_id INTEGER, status TEXT, txn_status TEXT, amount TEXT, currency TEXT, created_at TEXT)');
     $db->executeStatement('CREATE TABLE invoice_item (invoice_id INTEGER, type TEXT, rel_id INTEGER, order_id INTEGER)');
     $attempt = Box\Mod\Invoice\GatewayChargeAttempts::begin($db, $attemptInvoice, 7);
