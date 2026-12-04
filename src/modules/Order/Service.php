@@ -1581,7 +1581,7 @@ class Service implements InjectionAwareInterface
             if (!$product instanceof Product || (!$allowManualSetup && $product->getSetup() === \Box\Mod\Product\Service::SETUP_MANUAL)) {
                 return false;
             }
-            $resumable = $this->supportsResumableActivation($addon);
+            $resumable = $this->supportsResumableActivation($addon, alreadyQueued: true);
             $pending = $this->isAddonActivationPending($addon);
             if ($pending || (!$resumable && $addon->getStatus() === Order::STATUS_FAILED_SETUP)) {
                 if (!$pending) {
