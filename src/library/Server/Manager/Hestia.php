@@ -16,6 +16,8 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         'mail' => 'mail server',
     ];
 
+    private ?array $preparedDomainServices = null;
+
     public static function supportsResumableAccountCreation(): bool
     {
         return true;
@@ -175,23 +177,26 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
 
     public function prepareAccountCreation(Server_Account $account): bool
     {
+        $this->preparedDomainServices = null;
         if (!self::isResumableAccountCreationEnabled($this->_config['config'] ?? [])) {
             return false;
         }
 
-        $this->checkNewAccount($account);
+        $this->preparedDomainServices = $this->checkNewAccount($account);
 
         return true;
     }
 
     public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint): void
     {
+        $enabled = $step === null ? $this->preparedDomainServices : null;
+        $this->preparedDomainServices = null;
         $username = (string) $account->getUsername();
         $domain = $this->provisioningDomain($account);
 
         if ($step === null || $step === 'create') {
             if ($step === 'create') {
-                $this->checkNewAccount($account);
+                $enabled = $this->checkNewAccount($account);
             }
 
             $code = $this->provisioningWrite($this->userCreateParameters($account));
@@ -214,30 +219,35 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             throw new Server_Exception('Invalid HestiaCP provisioning checkpoint.');
         }
 
-        $missing = [];
-        foreach ($this->requiredDomainComponents($user) as $component) {
-            if (!$this->domainComponentExists($component, $username, $domain)) {
+        $domains = [];
+        foreach ($this->requiredDomainComponents($user, $enabled ?? $this->enabledDomainServices()) as $component) {
+            $domains[$component] = $this->domainComponent($component, $username, $domain);
+            if ($domains[$component] === null) {
                 $this->assertDomainUnclaimed($component, $domain);
-                $missing[] = $component;
             }
         }
 
-        foreach ($missing as $component) {
+        foreach ($domains as $component => $record) {
+            if ($record !== null) {
+                continue;
+            }
+
             $args = [$username, $domain];
             if ($component === 'dns') {
-                $args[] = $this->domainIp($username);
+                $args[] = $this->domainIp($username, $domains['web'] ?? null);
             } elseif ($component === 'mail') {
                 // Match the defaults used by HestiaCP's combined domain command.
                 $args[] = 'no';
             }
             $code = $this->provisioningWrite($this->commandParameters("v-add-$component-domain", $args));
-            if (!in_array($code, [0, 4], true) || !$this->domainComponentExists($component, $username, $domain)) {
+            $domains[$component] = in_array($code, [0, 4], true) ? $this->domainComponent($component, $username, $domain) : null;
+            if ($domains[$component] === null) {
                 throw new Server_Exception('Could not verify the HestiaCP :component: domain after creation. Check the server before retrying.', [':component:' => $component]);
             }
         }
     }
 
-    private function checkNewAccount(Server_Account $account): void
+    private function checkNewAccount(Server_Account $account): array
     {
         $username = (string) $account->getUsername();
         if ($this->provisioningRead('v-list-user', [$username, 'json']) !== null) {
@@ -251,15 +261,18 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         }
 
         $domain = $this->provisioningDomain($account);
-        foreach ($this->requiredDomainComponents($limits) as $component) {
+        $enabled = $this->enabledDomainServices();
+        foreach ($this->requiredDomainComponents($limits, $enabled) as $component) {
             $this->assertDomainUnclaimed($component, $domain);
-            if ($this->domainComponentExists($component, $username, $domain)) {
+            if ($this->domainComponent($component, $username, $domain) !== null) {
                 throw new Server_Exception('A HestiaCP domain record already exists. Verify the domain before activating this order.');
             }
             if ($component === 'dns') {
                 $this->provisioningRead('v-list-user-ips', [$username, 'json']);
             }
         }
+
+        return $enabled;
     }
 
     private function provisioningPackage(Server_Account $account): string
@@ -330,9 +343,8 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
     }
 
     /** @return list<string> */
-    private function requiredDomainComponents(array $limits): array
+    private function requiredDomainComponents(array $limits, array $enabled): array
     {
-        $enabled = $this->enabledDomainServices();
         $required = [];
         foreach (self::DOMAIN_SERVICES as $component => $service) {
             if (!in_array($service, $enabled, true)) {
@@ -353,9 +365,9 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return $required;
     }
 
-    private function domainComponentExists(string $component, string $username, string $domain): bool
+    private function domainComponent(string $component, string $username, string $domain): ?array
     {
-        return $this->provisioningRecord("v-list-$component-domain", [$username, $domain, 'json'], $domain) !== null;
+        return $this->provisioningRecord("v-list-$component-domain", [$username, $domain, 'json'], $domain);
     }
 
     private function assertDomainUnclaimed(string $component, string $domain): void
@@ -366,15 +378,20 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         }
     }
 
-    private function domainIp(string $username): string
+    private function domainIp(string $username, ?array $web): string
     {
         $ips = $this->provisioningJson('v-list-user-ips', [$username, 'json']) ?? [];
-        ksort($ips, SORT_STRING);
-        $dedicated = array_filter($ips, static fn ($details): bool => ($details['OWNER'] ?? null) === $username);
-        $ip = array_key_first($dedicated ?: $ips);
-        $address = $ips[$ip]['NAT'] ?? '';
-        $address = $address !== '' ? $address : $ip;
-        if (!is_string($address) || filter_var($address, FILTER_VALIDATE_IP) === false) {
+        $ip = $web['IP'] ?? null;
+        if ($web === null) {
+            $ipv4 = array_filter($ips, static fn ($address): bool => filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false, ARRAY_FILTER_USE_KEY);
+            ksort($ipv4, SORT_STRING);
+            $dedicated = array_filter($ipv4, static fn ($details): bool => ($details['OWNER'] ?? null) === $username);
+            $ip = array_key_first($dedicated ?: $ipv4);
+        }
+
+        $nat = is_string($ip) ? ($ips[$ip]['NAT'] ?? '') : '';
+        $address = $nat !== '' ? $nat : $ip;
+        if (!is_string($address) || filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
             throw new Server_Exception('Could not determine the IP address for the HestiaCP DNS domain.');
         }
 

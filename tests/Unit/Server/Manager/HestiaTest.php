@@ -55,6 +55,8 @@ final class HestiaProvisioningFixture
     public ?string $denyCommand = null;
     public ?string $lookalike = null;
     public ?string $foreignComponent = null;
+    public int $serviceInventoryReads = 0;
+    public array $ips = ['192.0.2.1' => ['OWNER' => 'admin', 'NAT' => '198.51.100.1']];
     public array $limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => 'unlimited', 'MAIL_DOMAINS' => 'unlimited'];
 
     public function adapter(bool $async = true): Server_Manager_Hestia
@@ -65,6 +67,9 @@ final class HestiaProvisioningFixture
             if ($command === $this->denyCommand) {
                 return $this->response('Permission denied', 10, 401);
             }
+            if ($command === 'v-list-sys-services') {
+                ++$this->serviceInventoryReads;
+            }
 
             return match ($command) {
                 'v-list-user' => $this->user === null ? $this->missing() : $this->response(['example' => $this->user + $this->limits]),
@@ -74,7 +79,7 @@ final class HestiaProvisioningFixture
                     'bind9' => ['SYSTEM' => 'dns server'],
                     'mail' => ['SYSTEM' => 'mail server'],
                 ]),
-                'v-list-user-ips' => $this->user === null ? $this->missing() : $this->response(['192.0.2.1' => ['OWNER' => 'admin', 'NAT' => '198.51.100.1']]),
+                'v-list-user-ips' => $this->user === null ? $this->missing() : $this->response($this->ips),
                 'v-search-domain-owner' => $params['arg2'] === $this->foreignComponent ? $this->response('other-user') : $this->missing(),
                 'v-list-web-domain', 'v-list-dns-domain', 'v-list-mail-domain' => $this->domain(substr($command, 7, -7)),
                 'v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain' => $this->write($params),
@@ -133,7 +138,11 @@ final class HestiaProvisioningFixture
             return $this->response(['similar.example.com' => ['SUSPENDED' => 'no']]);
         }
 
-        return in_array($component, $this->domains, true) ? $this->response(['example.com' => ['SUSPENDED' => 'no']]) : $this->missing();
+        if (!in_array($component, $this->domains, true)) {
+            return $this->missing();
+        }
+
+        return $this->response(['example.com' => $component === 'web' ? ['IP' => '192.0.2.1'] : ['SUSPENDED' => 'no']]);
     }
 
     private function missing(): MockResponse
@@ -173,11 +182,14 @@ test('Hestia checkpoints user creation before domain writes and resumes only mis
     };
     expect($adapter->prepareAccountCreation($account))->toBeTrue();
     expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(TransportException::class);
-    expect($step)->toBe('domain')->and($identity)->toHaveLength(64);
+    expect($step)->toBe('domain')->and($identity)->toHaveLength(64)
+        ->and($provider->serviceInventoryReads)->toBe(1);
 
     $provider->loseResponse = null;
+    $provider->ips['192.0.2.2'] = ['OWNER' => 'example', 'NAT' => '198.51.100.2'];
     $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint);
-    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain']);
+    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain'])
+        ->and($provider->serviceInventoryReads)->toBe(2);
 })->with(['v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain']);
 
 test('Hestia leaves an unconfirmed user untouched after a lost create response', function (): void {
@@ -196,28 +208,32 @@ test('Hestia refuses to finish a domain for an unverified record', function (str
     $provider = new HestiaProvisioningFixture();
     $adapter = $provider->adapter();
     $account = $provider->account();
-    $provider->loseResponse = 'v-add-web-domain';
     $identity = null;
-    $checkpoint = function (string $step, string $value) use (&$identity): void { $identity = $value; };
+    $checkpoint = function (string $step, string $value) use (&$identity): never {
+        $identity = $value;
 
-    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(TransportException::class);
+        throw new RuntimeException('Stop at confirmed user checkpoint');
+    };
+
+    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(RuntimeException::class, 'Stop at confirmed user checkpoint');
     match ($conflict) {
         'user' => $provider->user['RKEY'] = 'replacement-key',
         'lookalike' => $provider->lookalike = 'dns',
         'foreign' => $provider->foreignComponent = 'mail',
     };
     expect(fn () => $adapter->provisionWithCheckpoint($account, 'domain', $identity, $checkpoint))->toThrow(Server_Exception::class, $error)
-        ->and($provider->writes)->toBe(['v-add-user', 'v-add-web-domain']);
+        ->and($provider->writes)->toBe(['v-add-user']);
 })->with([
     ['user', 'user or requested domain changed'],
     ['lookalike', 'different or incomplete record'],
     ['foreign', 'possible owner'],
 ]);
 
-test('Hestia skips domain components excluded by the package', function (): void {
+test('Hestia skips domain components excluded by the package', function (string $component): void {
     $provider = new HestiaProvisioningFixture();
-    $provider->limits['DNS_DOMAINS'] = $provider->limits['MAIL_DOMAINS'] = '0';
+    $provider->limits = array_fill_keys(array_keys($provider->limits), '0');
+    $provider->limits[strtoupper($component) . '_DOMAINS'] = 'unlimited';
     $provider->adapter()->provisionWithCheckpoint($provider->account()->setDomain('WWW.Example.Com.'), null, null, static function (): void {});
 
-    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain']);
-});
+    expect($provider->writes)->toBe(['v-add-user', "v-add-$component-domain"]);
+})->with(['web', 'dns']);
