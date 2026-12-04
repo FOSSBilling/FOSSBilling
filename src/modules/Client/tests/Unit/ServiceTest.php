@@ -322,7 +322,7 @@ dataset('searchHistoryQueryData', [
     [[], 'SELECT ach.*, c.first_name, c.last_name, c.email', []],
     [
         ['search' => 'sameValue'],
-        '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR c.email LIKE :email OR c.id LIKE :id)',
+        '(c.first_name LIKE :first_name ESCAPE \'!\' OR c.last_name LIKE :last_name ESCAPE \'!\' OR c.email LIKE :email ESCAPE \'!\' OR c.id LIKE :id ESCAPE \'!\')',
         [
             'first_name' => '%sameValue%',
             'last_name' => '%sameValue%',
@@ -368,6 +368,20 @@ test('getHistorySearchQuery applies allowlisted sort', function (): void {
 
     [$invalidSql] = $service->getHistorySearchQuery(['sort' => 'client_id']);
     expect($invalidSql)->toContain('ORDER BY ach.id desc');
+});
+
+test('getHistorySearchQuery ignores malformed dates', function (): void {
+    $service = new Box\Mod\Client\Service();
+    $di = container();
+
+    $service->setDi($di);
+
+    [$sql, $params] = $service->getHistorySearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    expect($sql)->not->toContain('ach.created_at >=')
+        ->and($sql)->not->toContain('ach.created_at <=')
+        ->and($params)->not->toHaveKey('date_from')
+        ->and($params)->not->toHaveKey('date_to');
 });
 
 test('counter returns array', function (): void {

@@ -556,6 +556,33 @@ test('gets refunds', function (): void {
     expect($result)->toBeArray();
 });
 
+test('stats date filters fall back to defaults on unparsable input', function (): void {
+    $service = new Box\Mod\Stats\Service();
+    $resultMock = Mockery::mock(Doctrine\DBAL\Result::class);
+    $resultMock->shouldReceive('fetchAllKeyValue')->atLeast()->once()->andReturn([]);
+
+    $captured = [];
+    $dbalMock = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $dbalMock->shouldReceive('getDatabasePlatform')->andReturn(Mockery::mock(MySQLPlatform::class));
+    $dbalMock->shouldReceive('executeQuery')->atLeast()->once()->andReturnUsing(function (string $sql, array $params) use (&$captured, $resultMock) {
+        $captured = $params;
+
+        return $resultMock;
+    });
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbalMock);
+
+    $service->setDi($di);
+
+    $expectedFrom = date('Y-m-d', strtotime('-1 month'));
+    $expectedTo = date('Y-m-d', strtotime('+1 day'));
+    $service->getRefunds(['date_from' => 'garbage!!!', 'date_to' => ['2026-01-15']]);
+
+    expect($captured['date_from'])->toBe($expectedFrom)
+        ->and($captured['date_to'])->toBe($expectedTo);
+});
+
 test('gets income', function (): void {
     $service = new Box\Mod\Stats\Service();
     $resultMock = Mockery::mock(Doctrine\DBAL\Result::class);

@@ -15,6 +15,7 @@ use Box\Mod\Client\Entity\Client;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class ClientRepository extends EntityRepository
@@ -77,34 +78,30 @@ class ClientRepository extends EntityRepository
         $qb = $this->createQueryBuilder('c');
 
         $id = $data['id'] ?? null;
-        $name = $data['name'] ?? null;
-        $email = $data['email'] ?? null;
-        $company = $data['company'] ?? null;
         $status = $data['status'] ?? null;
         $groupId = $data['group_id'] ?? null;
-        $createdAt = $data['created_at'] ?? null;
-        $dateFrom = $data['date_from'] ?? null;
-        $dateTo = $data['date_to'] ?? null;
-        $search = $data['search'] ?? null;
 
         if ($id !== null && $id !== '') {
             $qb->andWhere('(c.id = :id OR c.aid = :id)')
                 ->setParameter('id', $id);
         }
 
-        if ($name) {
-            $qb->andWhere('(c.firstName LIKE :name OR c.lastName LIKE :name)')
-                ->setParameter('name', '%' . $name . '%');
+        $name = is_string($data['name'] ?? null) ? trim($data['name']) : '';
+        if ($name !== '') {
+            $qb->andWhere('(c.firstName LIKE :name ESCAPE \'!\' OR c.lastName LIKE :name ESCAPE \'!\')')
+                ->setParameter('name', SearchQueryHelper::likeContains($name));
         }
 
-        if ($email) {
-            $qb->andWhere('c.email LIKE :email')
-                ->setParameter('email', '%' . $email . '%');
+        $email = is_string($data['email'] ?? null) ? trim($data['email']) : '';
+        if ($email !== '') {
+            $qb->andWhere('c.email LIKE :email ESCAPE \'!\'')
+                ->setParameter('email', SearchQueryHelper::likeContains($email));
         }
 
-        if ($company) {
-            $qb->andWhere('c.company LIKE :company')
-                ->setParameter('company', '%' . $company . '%');
+        $company = is_string($data['company'] ?? null) ? trim($data['company']) : '';
+        if ($company !== '') {
+            $qb->andWhere('c.company LIKE :company ESCAPE \'!\'')
+                ->setParameter('company', SearchQueryHelper::likeContains($company));
         }
 
         if ($status) {
@@ -117,32 +114,33 @@ class ClientRepository extends EntityRepository
                 ->setParameter('group_id', $groupId);
         }
 
-        if ($createdAt) {
-            $date = date('Y-m-d', strtotime((string) $createdAt));
-            $start = new \DateTimeImmutable($date);
+        $createdAt = SearchQueryHelper::parseDate($data['created_at'] ?? null, '00:00:00');
+        if ($createdAt !== null) {
             $qb->andWhere('c.createdAt >= :created_from AND c.createdAt < :created_to')
-                ->setParameter('created_from', $start)
-                ->setParameter('created_to', $start->modify('+1 day'));
+                ->setParameter('created_from', $createdAt)
+                ->setParameter('created_to', $createdAt->modify('+1 day'));
         }
 
-        if ($dateFrom) {
+        $dateFrom = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('c.createdAt >= :date_from')
-                ->setParameter('date_from', new \DateTimeImmutable(date('Y-m-d H:i:s', strtotime((string) $dateFrom))));
+                ->setParameter('date_from', $dateFrom);
         }
 
-        if ($dateTo) {
+        $dateTo = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('c.createdAt <= :date_to')
-                ->setParameter('date_to', new \DateTimeImmutable(date('Y-m-d H:i:s', strtotime((string) $dateTo))));
+                ->setParameter('date_to', $dateTo);
         }
 
-        if ($search) {
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
             if (is_numeric($search)) {
                 $qb->andWhere('(c.id = :search_id OR c.aid = :search_id)')
                     ->setParameter('search_id', $search);
             } else {
-                $search = '%' . $search . '%';
-                $qb->andWhere("(c.company LIKE :search OR c.firstName LIKE :search OR c.lastName LIKE :search OR c.email LIKE :search OR CONCAT(CONCAT(c.firstName, ' '), c.lastName) LIKE :search)")
-                    ->setParameter('search', $search);
+                $qb->andWhere("(c.company LIKE :search ESCAPE '!' OR c.firstName LIKE :search ESCAPE '!' OR c.lastName LIKE :search ESCAPE '!' OR c.email LIKE :search ESCAPE '!' OR CONCAT(CONCAT(c.firstName, ' '), c.lastName) LIKE :search ESCAPE '!')")
+                    ->setParameter('search', SearchQueryHelper::likeContains($search));
             }
         }
 

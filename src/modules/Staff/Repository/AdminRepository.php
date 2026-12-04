@@ -14,6 +14,7 @@ namespace Box\Mod\Staff\Repository;
 use Box\Mod\Staff\Entity\Admin;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 use FOSSBilling\Core\Utils\Normalizer;
 
@@ -25,9 +26,10 @@ class AdminRepository extends EntityRepository
         if (isset($data['id']) && $data['id'] !== '') {
             $query->andWhere('a.id = :id')->setParameter('id', (int) $data['id']);
         }
-        if (!empty($data['search'])) {
-            $query->andWhere('(a.name LIKE :search OR a.email LIKE :search)')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $query->andWhere('(a.name LIKE :search ESCAPE \'!\' OR a.email LIKE :search ESCAPE \'!\')')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
         if (!empty($data['status'])) {
             $query->andWhere('a.status = :status')->setParameter('status', $data['status']);

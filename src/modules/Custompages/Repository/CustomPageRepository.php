@@ -14,6 +14,7 @@ namespace Box\Mod\Custompages\Repository;
 use Box\Mod\Custompages\Entity\CustomPage;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class CustomPageRepository extends EntityRepository
@@ -32,14 +33,16 @@ class CustomPageRepository extends EntityRepository
                 ->setParameter('id', (int) $data['id']);
         }
 
-        if (!empty($data['slug'])) {
-            $qb->andWhere('p.slug LIKE :slug')
-                ->setParameter('slug', '%' . $data['slug'] . '%');
+        $slug = is_string($data['slug'] ?? null) ? trim($data['slug']) : '';
+        if ($slug !== '') {
+            $qb->andWhere('p.slug LIKE :slug ESCAPE \'!\'')
+                ->setParameter('slug', SearchQueryHelper::likeContains($slug));
         }
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('(p.title LIKE :q OR p.slug LIKE :q OR p.description LIKE :q OR p.keywords LIKE :q OR p.content LIKE :q)')
-                ->setParameter('q', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('(p.title LIKE :q ESCAPE \'!\' OR p.slug LIKE :q ESCAPE \'!\' OR p.description LIKE :q ESCAPE \'!\' OR p.keywords LIKE :q ESCAPE \'!\' OR p.content LIKE :q ESCAPE \'!\')')
+                ->setParameter('q', SearchQueryHelper::likeContains($search));
         }
 
         $sort = SortOptions::fromArray($data, [

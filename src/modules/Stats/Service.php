@@ -359,16 +359,7 @@ class Service implements InjectionAwareInterface
 
     public function getRefunds($data)
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
-
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
         $dbal = $this->di['em']->getConnection();
 
@@ -397,16 +388,7 @@ class Service implements InjectionAwareInterface
 
     public function getIncome($data)
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
-
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
         $dbal = $this->di['em']->getConnection();
 
@@ -477,12 +459,19 @@ class Service implements InjectionAwareInterface
         $time_from = strtotime('-1 month');
         $time_to = strtotime('+1 day');
 
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
+        // Garbage input falls back to the defaults instead of collapsing to 1970.
+        if (!empty($data['date_from']) && is_scalar($data['date_from'])) {
+            $parsed = strtotime((string) $data['date_from']);
+            if ($parsed !== false) {
+                $time_from = $parsed;
+            }
         }
 
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
+        if (!empty($data['date_to']) && is_scalar($data['date_to'])) {
+            $parsed = strtotime((string) $data['date_to']);
+            if ($parsed !== false) {
+                $time_to = $parsed;
+            }
         }
 
         return [$time_from, $time_to];
@@ -494,16 +483,7 @@ class Service implements InjectionAwareInterface
         if (!in_array($table, $allowedTables, true)) {
             throw new \FOSSBilling\Core\Exception\BaseException('Invalid table name: :table', [':table' => $table]);
         }
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
-
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
         $dbal = $this->di['em']->getConnection();
 

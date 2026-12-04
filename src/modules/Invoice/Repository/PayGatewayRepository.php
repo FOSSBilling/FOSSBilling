@@ -14,6 +14,7 @@ namespace Box\Mod\Invoice\Repository;
 use Box\Mod\Invoice\Entity\PayGateway;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class PayGatewayRepository extends EntityRepository
@@ -46,10 +47,10 @@ class PayGatewayRepository extends EntityRepository
     {
         $qb = $this->createQueryBuilder('pg');
 
-        $search = $data['search'] ?? null;
-        if ($search) {
-            $qb->andWhere('(pg.name LIKE :search OR pg.gateway LIKE :search)')
-                ->setParameter('search', '%' . $search . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('(pg.name LIKE :search ESCAPE \'!\' OR pg.gateway LIKE :search ESCAPE \'!\')')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         $enabled = $data['enabled'] ?? null;
