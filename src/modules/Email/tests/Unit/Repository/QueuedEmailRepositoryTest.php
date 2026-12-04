@@ -95,7 +95,7 @@ test('applies every filter the email queue search form sends', function (): void
 
     expect($where->getArrayCopy())->toBe([
         'q.id = :id',
-        'q.status = :status',
+        'q.status IN (:status)',
         'q.recipient LIKE :recipient',
         'q.subject LIKE :subject',
         'q.tries = :tries',
@@ -104,6 +104,7 @@ test('applies every filter the email queue search form sends', function (): void
         'q.clientId = :client_id',
     ]);
     expect($parameters['id'])->toBe(42);
+    expect($parameters['status'])->toBe(['failed']);
     expect($parameters['recipient'])->toBe('%client@example.com%');
     expect($parameters['subject'])->toBe('%Invoice%');
     expect($parameters['tries'])->toBe(0);
@@ -126,3 +127,12 @@ test('ignores empty and malformed email queue filters', function (array $data): 
     'arrays instead of text' => [['recipient' => ['a'], 'subject' => ['b']]],
     'impossible or misformatted dates' => [['date_from' => '2026-02-30', 'date_to' => '03/12/2026']],
 ]);
+
+test('the pending status filter includes legacy unsent rows', function (): void {
+    [$repository, $where, $parameters] = queuedEmailRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder(['status' => 'pending']);
+
+    expect($where->getArrayCopy())->toBe(['q.status IN (:status)']);
+    expect($parameters['status'])->toBe(['pending', 'unsent']);
+});

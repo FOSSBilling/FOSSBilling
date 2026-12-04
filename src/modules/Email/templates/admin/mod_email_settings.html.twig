@@ -318,7 +318,8 @@
                                         <label class="form-label text-muted small mb-1" for="queue-status">{{ 'Status'|trans }}</label>
                                         <select class="form-select" id="queue-status" name="status">
                                             <option value="">{{ 'All Statuses'|trans }}</option>
-                                            <option value="unsent"{% if request.status == 'unsent' %} selected{% endif %}>{{ 'Unsent'|trans }}</option>
+                                            <option value="pending"{% if request.status == 'pending' %} selected{% endif %}>{{ 'Pending'|trans }}</option>
+                                            <option value="failed"{% if request.status == 'failed' %} selected{% endif %}>{{ 'Failed'|trans }}</option>
                                             <option value="sending"{% if request.status == 'sending' %} selected{% endif %}>{{ 'Sending'|trans }}</option>
                                         </select>
                                     </div>

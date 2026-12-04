@@ -24,7 +24,7 @@ class QueuedEmailRepository extends EntityRepository
      * Accepted keys in `$data`:
      *  - `id`        (int)     exact id match
      *  - `client_id` (int)     filter to one client
-     *  - `status`    (string)  exact status match
+     *  - `status`    (string)  exact status match; `pending` includes legacy `unsent`
      *  - `recipient` (string)  LIKE on recipient
      *  - `subject`   (string)  LIKE on subject
      *  - `tries`     (int)     exact attempt count, 0 included
@@ -44,8 +44,12 @@ class QueuedEmailRepository extends EntityRepository
         }
 
         if (!empty($data['status'])) {
-            $qb->andWhere('q.status = :status')
-                ->setParameter('status', $data['status']);
+            // Rows queued before the pending status existed still read "unsent"; the cron sends both alike.
+            $statuses = $data['status'] === QueuedEmail::STATUS_PENDING
+                ? [QueuedEmail::STATUS_PENDING, QueuedEmail::STATUS_UNSENT]
+                : [$data['status']];
+            $qb->andWhere('q.status IN (:status)')
+                ->setParameter('status', $statuses);
         }
 
         $recipient = is_string($data['recipient'] ?? null) ? trim($data['recipient']) : '';
