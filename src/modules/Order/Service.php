@@ -61,6 +61,7 @@ use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Logging\Logger;
 use FOSSBilling\Core\Pagination\Options;
@@ -875,18 +876,17 @@ class Service implements InjectionAwareInterface
                 LEFT JOIN client c ON c.id = co.client_id';
 
         $search = $data['search'] ?? false;
+        if (is_string($search) && trim($search) === '') {
+            $search = false;
+        }
         $hide_addons = $data['hide_addons'] ?? null;
         $show_action_required = $data['show_action_required'] ?? null;
         $id = $data['id'] ?? null;
         $product_id = $data['product_id'] ?? null;
         $promo_id = $data['promo_id'] ?? null;
         $status = $data['status'] ?? null;
-        $title = $data['title'] ?? null;
         $period = $data['period'] ?? null;
         $type = $data['type'] ?? null;
-        $created_at = $data['created_at'] ?? null;
-        $date_from = $data['date_from'] ?? null;
-        $date_to = $data['date_to'] ?? null;
         $ids = (isset($data['ids']) && is_array($data['ids'])) ? $data['ids'] : null;
         $meta = (isset($data['meta']) && is_array($data['meta'])) ? $data['meta'] : null;
 
@@ -940,9 +940,10 @@ class Service implements InjectionAwareInterface
             $bindings['service_type'] = $type;
         }
 
-        if ($title) {
-            $where[] = 'LOWER(co.title) LIKE LOWER(:title)';
-            $bindings['title'] = '%' . $title . '%';
+        $title = is_string($data['title'] ?? null) ? trim($data['title']) : '';
+        if ($title !== '') {
+            $where[] = 'LOWER(co.title) LIKE LOWER(:title) ESCAPE \'!\'';
+            $bindings['title'] = SearchQueryHelper::likeContains($title);
         }
 
         if ($period) {
@@ -954,25 +955,27 @@ class Service implements InjectionAwareInterface
             $where[] = 'co.group_master = TRUE';
         }
 
-        if ($created_at) {
+        $created_at = SearchQueryHelper::parseDate($data['created_at'] ?? null, '00:00:00');
+        if ($created_at !== null) {
             // A day range rather than DATE_FORMAT(...) = :created_at, which MySQL supports but
             // PostgreSQL and SQLite don't.
             $where[] = 'co.created_at >= :created_at_start AND co.created_at < :created_at_end';
-            $dayStart = strtotime(date('Y-m-d', strtotime((string) $created_at)));
-            $bindings['created_at_start'] = date('Y-m-d H:i:s', $dayStart);
-            $bindings['created_at_end'] = date('Y-m-d H:i:s', strtotime('+1 day', $dayStart));
+            $bindings['created_at_start'] = $created_at->format('Y-m-d H:i:s');
+            $bindings['created_at_end'] = $created_at->modify('+1 day')->format('Y-m-d H:i:s');
         }
 
-        if ($date_from) {
+        $date_from = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($date_from !== null) {
             // Compares directly against the datetime column rather than UNIX_TIMESTAMP(co.created_at),
             // which MySQL supports but PostgreSQL and SQLite don't.
             $where[] = 'co.created_at >= :date_from';
-            $bindings['date_from'] = date('Y-m-d H:i:s', strtotime((string) $date_from));
+            $bindings['date_from'] = $date_from->format('Y-m-d H:i:s');
         }
 
-        if ($date_to) {
+        $date_to = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($date_to !== null) {
             $where[] = 'co.created_at <= :date_to';
-            $bindings['date_to'] = date('Y-m-d H:i:s', strtotime((string) $date_to));
+            $bindings['date_to'] = $date_to->format('Y-m-d H:i:s');
         }
 
         if ($search !== false && $search !== '') {
@@ -980,9 +983,9 @@ class Service implements InjectionAwareInterface
             if ($searchId !== null) {
                 $where[] = 'co.id = :search';
                 $bindings['search'] = $searchId;
-            } elseif (is_string($search)) {
-                $where[] = '(LOWER(c.first_name) LIKE LOWER(:search) OR LOWER(c.last_name) LIKE LOWER(:search) OR LOWER(co.title) LIKE LOWER(:search))';
-                $bindings['search'] = "%$search%";
+            } elseif (is_string($search) && trim($search) !== '') {
+                $where[] = '(LOWER(c.first_name) LIKE LOWER(:search) ESCAPE \'!\' OR LOWER(c.last_name) LIKE LOWER(:search) ESCAPE \'!\' OR LOWER(co.title) LIKE LOWER(:search) ESCAPE \'!\')';
+                $bindings['search'] = SearchQueryHelper::likeContains(trim($search));
             } else {
                 $where[] = '1 = 0';
             }
@@ -1003,10 +1006,10 @@ class Service implements InjectionAwareInterface
             foreach ($meta as $k => $v) {
                 $where[] = "EXISTS (
                     SELECT 1 FROM client_order_meta meta
-                    WHERE meta.client_order_id = co.id AND meta.name = :meta_name$i AND meta.value LIKE :meta_value$i
+                    WHERE meta.client_order_id = co.id AND meta.name = :meta_name$i AND meta.value LIKE :meta_value$i ESCAPE '!'
                 )";
                 $bindings['meta_name' . $i] = $k;
-                $bindings['meta_value' . $i] = $v . '%';
+                $bindings['meta_value' . $i] = SearchQueryHelper::escapeLike((string) $v) . '%';
                 ++$i;
             }
         }

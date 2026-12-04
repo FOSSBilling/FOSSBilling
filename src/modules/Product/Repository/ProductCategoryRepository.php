@@ -15,6 +15,7 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\ProductCategory;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class ProductCategoryRepository extends EntityRepository
@@ -109,9 +110,10 @@ class ProductCategoryRepository extends EntityRepository
     {
         $qb = $this->createQueryBuilder('c');
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('c.title LIKE :search')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('c.title LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         $sort = SortOptions::fromArray($data, [

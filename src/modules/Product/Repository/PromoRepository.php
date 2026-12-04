@@ -14,6 +14,7 @@ namespace Box\Mod\Product\Repository;
 use Box\Mod\Product\Entity\Promo;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Doctrine\SqlExpr;
 use FOSSBilling\Core\SortOptions;
 
@@ -29,9 +30,10 @@ class PromoRepository extends EntityRepository
                 ->setParameter('id', (int) $data['id']);
         }
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('p.code LIKE :search')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('p.code LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         if (array_key_exists('auto_apply', $data) && $data['auto_apply'] !== '' && $data['auto_apply'] !== null) {
