@@ -10,7 +10,7 @@ declare(strict_types=1);
  */
 class Server_Manager_Hestia extends Server_Manager implements Server_ProvisioningCheckpointInterface
 {
-    private const DOMAIN_SERVICES = [
+    private const array DOMAIN_SERVICES = [
         'web' => 'web server',
         'dns' => 'dns server',
         'mail' => 'mail server',
