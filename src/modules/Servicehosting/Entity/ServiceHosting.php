@@ -58,6 +58,9 @@ class ServiceHosting implements TimestampInterface
     #[ORM\Column(name: 'provisioning_step', type: Types::STRING, length: 32, nullable: true)]
     private ?string $provisioningStep = null;
 
+    #[ORM\Column(name: 'provisioning_target', type: Types::STRING, length: 64, nullable: true)]
+    private ?string $provisioningTarget = null;
+
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $pass = null;
 
@@ -161,6 +164,18 @@ class ServiceHosting implements TimestampInterface
     public function setProvisioningStep(?string $step): self
     {
         $this->provisioningStep = $step;
+
+        return $this;
+    }
+
+    public function getProvisioningTarget(): ?string
+    {
+        return $this->provisioningTarget;
+    }
+
+    public function setProvisioningTarget(?string $target): self
+    {
+        $this->provisioningTarget = $target;
 
         return $this;
     }

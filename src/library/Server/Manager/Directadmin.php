@@ -252,27 +252,12 @@ class Server_Manager_Directadmin extends Server_Manager
         throw new Server_Exception(':type: does not support :action:', [':type:' => 'DirectAdmin', ':action:' => __trans('username changes')]);
     }
 
-    /**
-     * Creates a new account on the DirectAdmin server.
-     * This method sends a request to the server with the account details.
-     * If the account is a reseller account, additional fields are included in the request.
-     *
-     * @param Server_Account $account the server account
-     *
-     * @return bool true if the account is created successfully, false otherwise
-     *
-     * @throws Server_Exception
-     */
     public function createAccount(Server_Account $account): bool
     {
-        $ips = $this->getIps();
-        if (empty($ips)) {
-            throw new Server_Exception('There are no available IPs on this server.');
-        }
-
-        $ip = $ips[array_rand($ips)];
         $package = $account->getPackage();
         $client = $account->getClient();
+        $reseller = (bool) $account->getReseller();
+        $packageName = $this->getProvisioningPackage($account);
 
         $fields = [
             'action' => 'create',
@@ -282,49 +267,167 @@ class Server_Manager_Directadmin extends Server_Manager
             'passwd' => $account->getPassword(),
             'passwd2' => $account->getPassword(),
             'domain' => $account->getDomain(),
-            'ip' => $ip,
+            'ip' => $reseller ? 'shared' : $this->getProvisioningIp(),
             'notify' => 'no',
         ];
 
-        // Match the package name with a server package, if it exists. Otherwise, use custom values.
-        $packageName = $package->getCustomValue('package') ?: $package->getName();
-        $serverPackages = $this->getUserPackages();
-        if (in_array($packageName, $serverPackages)) {
+        if ($packageName !== null) {
             $this->getLog()->info("Using DirectAdmin package name: {$packageName}.");
             $fields['package'] = $packageName;
         } else {
-            $this->getLog()->info("Using custom package values: {$packageName} does not exist on the server.");
-
             $fields = array_merge($fields, $this->getCustomPackageFields($package));
         }
 
-        $command = 'API_ACCOUNT_USER';
-
-        if ($account->getReseller()) {
-            $command = 'ACCOUNT_RESELLER';
-
-            $fields['ip'] = 'shared'; // Workaround: use shared IP for reseller accounts until support for dedicated IPs is added.
-        }
-
-        try {
-            $results = $this->request($command, $fields);
-        } catch (Exception $e) {
-            if (strtolower($e->getMessage()) == strtolower(sprintf('Server Manager DirectAdmin Error: "%s" ', 'That domain already exists'))) {
-                return true;
-            }
-
-            throw new Server_Exception($e->getMessage());
-        }
-
-        if (str_contains(implode('', $results), 'Unable to assign the Reseller ANY ips')) {
-            throw new Server_Exception('Unable to assign the Reseller ANY IPs. Make sure to have free, unassigned IPs.');
-        }
-
-        if (str_contains(implode('', $results), 'Error Creating User')) {
-            throw new Server_Exception('Error creating user');
+        $response = $this->request($reseller ? 'API_ACCOUNT_RESELLER' : 'API_ACCOUNT_USER', $fields);
+        if (($response['error'] ?? null) !== '0') {
+            throw new Server_Exception('DirectAdmin did not confirm account creation. Check the server before retrying.');
         }
 
         return true;
+    }
+
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return true;
+    }
+
+    public function prepareAccountCreation(Server_Account $account): bool
+    {
+        if ($this->findProvisioningAccount($account) !== null || $this->findDomainOwner($account) !== null) {
+            throw new Server_Exception('The hosting username or domain already exists in DirectAdmin. Check the server before activating this order.');
+        }
+
+        return true;
+    }
+
+    public function resumeAccountProvisioning(Server_Account $account, string $step): void
+    {
+        if ($step !== 'create') {
+            throw new Server_Exception('Invalid DirectAdmin provisioning step.');
+        }
+
+        $existing = $this->findProvisioningAccount($account);
+        $owner = $this->findDomainOwner($account);
+        if ($existing === null && $owner === null) {
+            // Reseller lookups are scoped. Replay only the saved identity and let DirectAdmin reject global collisions.
+            $this->createAccount($account);
+
+            return;
+        }
+
+        $login = explode('|', (string) $this->_config['username'], 2);
+        if ($existing === null
+            || $existing['username'] !== $account->getUsername()
+            || strcasecmp($existing['domain'], (string) $account->getDomain()) !== 0
+            || $existing['creator'] !== end($login)
+            || $existing['usertype'] !== ($account->getReseller() ? 'reseller' : 'user')
+            || $owner !== $account->getUsername()
+            || !$this->matchesProvisioningPackage($account, $existing)) {
+            throw new Server_Exception('The existing DirectAdmin account does not match this order. Check the server before retrying.');
+        }
+    }
+
+    private function findProvisioningAccount(Server_Account $account): ?array
+    {
+        $result = $this->getAccountInfo($account, allowApiError: true);
+        if (($result['error'] ?? null) === '1'
+            && ($result['text'] ?? null) === 'Cannot show user'
+            && ($result['details'] ?? null) === "You don't have control over that user") {
+            return null;
+        }
+
+        if (($result['error'] ?? null) === '1'
+            && ($result['text'] ?? null) === 'Unable to show user'
+            && ($result['details'] ?? null) === 'Error reading their user files') {
+            // For an admin, this error can also indicate a damaged or partial account.
+            $exists = $this->request('API_USER_EXISTS', ['user' => $account->getUsername()], false);
+            if (($exists['error'] ?? null) === '0' && ($exists['exists'] ?? null) === '0') {
+                return null;
+            }
+        }
+
+        if (($result['error'] ?? '0') !== '0') {
+            throw new Server_Exception('Could not verify the hosting account in DirectAdmin.');
+        }
+
+        foreach (['username', 'domain', 'creator', 'usertype', 'package'] as $field) {
+            if (!is_string($result[$field] ?? null) || $result[$field] === '') {
+                throw new Server_Exception('Could not verify the hosting account in DirectAdmin.');
+            }
+        }
+
+        return $result;
+    }
+
+    private function findDomainOwner(Server_Account $account): ?string
+    {
+        $domain = strtolower((string) $account->getDomain());
+        $result = $this->request('API_DOMAIN_OWNERS', ['domain' => $domain], false, allowApiError: true);
+        if (($result['error'] ?? null) === '1' && ($result['text'] ?? null) === 'Cannot find that domain') {
+            return null;
+        }
+
+        // parse_str normalizes dots in the domain key to underscores.
+        $owner = $result[str_replace('.', '_', $domain)] ?? null;
+        if (($result['error'] ?? '0') !== '0' || !is_string($owner) || $owner === '') {
+            throw new Server_Exception('Could not verify the hosting domain in DirectAdmin.');
+        }
+
+        return $owner;
+    }
+
+    private function getProvisioningPackage(Server_Account $account): ?string
+    {
+        $name = $this->getConfiguredPackageName($account);
+        $packages = $account->getReseller()
+            ? ($this->request('API_PACKAGES_RESELLER', [], false)['list'] ?? [])
+            : $this->getUserPackages();
+
+        return in_array($name, $packages, true) ? $name : null;
+    }
+
+    private function matchesProvisioningPackage(Server_Account $account, array $existing): bool
+    {
+        if ($existing['package'] !== 'custom') {
+            return $existing['package'] === $this->getConfiguredPackageName($account);
+        }
+
+        if ($this->getProvisioningPackage($account) !== null) {
+            return false;
+        }
+
+        $fields = $this->getCustomPackageFields($account->getPackage());
+        foreach (['bandwidth', 'quota', 'vdomains', 'nsubdomains', 'domainptr', 'ftp', 'mysql', 'nemails', 'nemailf', 'nemailml', 'nemailr'] as $field) {
+            $expected = $fields[$field];
+            if ($expected === null || trim($expected) === '') {
+                continue;
+            }
+
+            $actual = $existing[$field] ?? null;
+            // DirectAdmin can return canonical numeric strings for limits entered with decimals or leading zeroes.
+            if (!is_string($actual) || strtolower(trim($actual)) != strtolower(trim($expected))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function getConfiguredPackageName(Server_Account $account): ?string
+    {
+        $package = $account->getPackage();
+
+        return $package->getCustomValue('package') ?: $package->getName();
+    }
+
+    private function getProvisioningIp(): string
+    {
+        $ips = $this->getIps();
+        if ($ips === []) {
+            throw new Server_Exception('There are no available IPs on this server.');
+        }
+
+        return $ips[array_rand($ips)];
     }
 
     /**
@@ -356,23 +459,33 @@ class Server_Manager_Directadmin extends Server_Manager
      */
     public function getLoginUrl(?Server_Account $account = null): string
     {
-        $protocol = $this->_config['secure'] ? 'https://' : 'http://';
-
         if (!$account) {
-            return $protocol . $this->_config['host'] . ':' . $this->getPort();
+            return $this->getPanelUrl();
         }
 
         $fields = [
             'action' => 'create',
             'expiry' => '30m', // when the URL expires, so does the user session
             'login_keys_notify_on_creation' => 0,
-            'redirect-url' => $protocol . $this->_config['host'] . ':' . $this->getPort(),
+            'redirect-url' => $this->getPanelUrl(),
             'type' => 'one_time_url',
         ];
 
         $result = $this->request('API_LOGIN_KEYS', $fields, true, $account->getUsername());
 
         return $result['details'];
+    }
+
+    private function getPanelUrl(): string
+    {
+        $host = $this->_config['host'];
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            $host = '[' . $host . ']';
+        }
+
+        $scheme = $this->_config['secure'] ? 'https' : 'http';
+
+        return $scheme . '://' . $host . ':' . $this->getPort();
     }
 
     /**
@@ -525,23 +638,18 @@ class Server_Manager_Directadmin extends Server_Manager
     /**
      * Sends a request to the DirectAdmin server.
      *
-     * @param string $command the command to be executed on the server
-     * @param array  $fields  the fields to be included in the request
-     * @param bool   $post    Whether the request should be a POST request. If false, a GET request is sent.
+     * @param string $command       the command to be executed on the server
+     * @param array  $fields        the fields to be included in the request
+     * @param bool   $post          Whether the request should be a POST request. If false, a GET request is sent.
+     * @param bool   $allowApiError return API-level errors to the caller for lookup verification
      *
      * @return array the response from the server, parsed into an array
      *
      * @throws Server_Exception if there is an error while sending the request or if the server returns an error
      */
-    private function request(string $command, array $fields = [], bool $post = true, string $asUser = ''): array
+    private function request(string $command, array $fields = [], bool $post = true, string $asUser = '', bool $allowApiError = false): array
     {
         $verifyTls = FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
-
-        // Get the host from the configuration
-        $host = $this->_config['host'];
-
-        // Determine the protocol based on the 'secure' configuration option
-        $protocol = $this->_config['secure'] ? 'https://' : 'http://';
 
         // Support login-as for non-admin functions
         $username = $this->_config['username'];
@@ -552,13 +660,14 @@ class Server_Manager_Directadmin extends Server_Manager
         // Get the HTTP client with the basic authentication and timeout options set
         $httpClient = $this->getHttpClient()->withOptions([
             'auth_basic' => [$username, $this->_config['password']],
+            'headers' => $allowApiError ? ['X-Language-Override' => 'en'] : [],
             'timeout' => 60,
             'verify_host' => $verifyTls,
             'verify_peer' => $verifyTls,
         ]);
 
         // Construct the URL for the request
-        $url = $protocol . $host . ':' . $this->getPort() . '/CMD_' . $command;
+        $url = $this->getPanelUrl() . '/CMD_' . $command;
         if (!$post && $fields !== []) {
             $url .= '?' . http_build_query($fields);
         }
@@ -600,9 +709,9 @@ class Server_Manager_Directadmin extends Server_Manager
         $response = $this->parseResponse($data);
 
         // If the response contains an error, log the error and throw an exception
-        if (isset($response['error']) && $response['error'] == 1) {
+        if (!$allowApiError && isset($response['error']) && $response['error'] == 1) {
             $placeholders = [':action:' => $command, ':type:' => 'DirectAdmin'];
-            $this->getLog()->error('Failed to ' . $command . ' on the DirectAdmin server: ' . $response['text'] . ': ' . $response['details']);
+            $this->getLog()->error('Failed to ' . $command . ' on the DirectAdmin server: ' . ($response['text'] ?? '') . ': ' . ($response['details'] ?? ''));
 
             throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
@@ -653,7 +762,7 @@ class Server_Manager_Directadmin extends Server_Manager
      */
     private function getIps(): array
     {
-        $results = $this->request('API_SHOW_RESELLER_IPS');
+        $results = $this->request('API_SHOW_RESELLER_IPS', [], false);
 
         return $results['list'] ?? [];
     }
@@ -759,7 +868,7 @@ class Server_Manager_Directadmin extends Server_Manager
      *
      * @throws Server_Exception if there is an error while sending the request to the server
      */
-    private function getAccountInfo(Server_Account $account): array
+    private function getAccountInfo(Server_Account $account, bool $allowApiError = false): array
     {
         // CMD_API_SHOW_USER_CONFIG only accepts the `user` parameter.
         $fields = [
@@ -768,7 +877,7 @@ class Server_Manager_Directadmin extends Server_Manager
 
         // CMD_API_SHOW_USER_CONFIG is documented as GET-only by DirectAdmin,
         // so the user parameter must travel in the query string.
-        return $this->request('API_SHOW_USER_CONFIG', $fields, false);
+        return $this->request('API_SHOW_USER_CONFIG', $fields, false, allowApiError: $allowApiError);
     }
 
     /**
