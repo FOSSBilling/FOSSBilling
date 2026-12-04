@@ -2071,7 +2071,7 @@ dataset('ActivityAdminHistorySearchFilters', fn (): array => [
     ],
     'search by keyword' => [
         ['search' => 'keyword'],
-        'a.name LIKE :name OR a.id LIKE :id OR a.email LIKE :email',
+        'a.name LIKE :name ESCAPE \'!\' OR a.id LIKE :id ESCAPE \'!\' OR a.email LIKE :email ESCAPE \'!\'',
         ['name' => '%keyword%', 'id' => '%keyword%', 'email' => '%keyword%'],
     ],
     'filter by admin_id' => [
@@ -2093,6 +2093,19 @@ test('getActivityAdminHistorySearchQuery returns correct query and params', func
     expect(str_contains((string) $result[0], $expectedStr))->toBeTrue($result[0]);
     expect(array_diff_key($result[1], $expectedParams))->toBe([]);
 })->with('ActivityAdminHistorySearchFilters');
+
+test('getActivityAdminHistorySearchQuery ignores malformed dates', function (): void {
+    $di = container();
+
+    $service = new Service();
+    $service->setDi($di);
+    [$query, $params] = $service->getActivityAdminHistorySearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    expect($query)->not->toContain('m.created_at >=')
+        ->and($query)->not->toContain('m.created_at <=')
+        ->and($params)->not->toHaveKey('date_from')
+        ->and($params)->not->toHaveKey('date_to');
+});
 
 test('getActivityAdminHistorySearchQuery applies allowlisted sort', function (): void {
     $di = container();

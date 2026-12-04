@@ -20,6 +20,7 @@ use Doctrine\ORM\Event\OnFlushEventArgs;
 use Doctrine\ORM\Event\PostFlushEventArgs;
 use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 use Symfony\Component\Intl\Currencies;
 
@@ -59,9 +60,10 @@ class CurrencyRepository extends EntityRepository
     {
         $qb = $this->createQueryBuilder('c');
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('c.code LIKE :search')
-               ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('c.code LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         $sort = SortOptions::fromArray($data, [
