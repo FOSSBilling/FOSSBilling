@@ -49,16 +49,16 @@ workflows:
         - 'docker/login-action@v4.8.0'
         - 'docker/setup-buildx-action@v4.4.1'
     '.github/workflows/release-sentry.yml':
-        - '1password/load-secrets-action@v5.0.1'
+        - '1password/load-secrets-action@v5.0.2'
         - 'actions/checkout@v7.0.1'
         - 'getsentry/action-release@v3.9.1'
     '.github/workflows/validate-manifests.yml':
         - 'actions/checkout@v7.0.1'
         - 'shivammathur/setup-php@2.40.0'
 dependencies:
-    '1password/load-secrets-action@v5.0.1':
-        ref: 'v5.0.1'
-        commit: 'sha1-70062d7a876d3eb6334754fa26efd2fbd90c32f2'
+    '1password/load-secrets-action@v5.0.2':
+        ref: 'v5.0.2'
+        commit: 'sha1-55bb48c218ea7595f76ba4566718d9d09d9ab9c8'
         owner_id: 38230737
         repo_id: 368976838
     'actions/checkout@v7.0.1':
