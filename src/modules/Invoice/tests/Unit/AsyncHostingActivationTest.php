@@ -878,6 +878,83 @@ test('manual activation and duplicate deliveries share one WHM account', functio
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
 });
 
+test('queued Hestia orders and their add-ons finish after background provisioning is disabled', function (bool $interrupted): void {
+    $em = $this->di['em'];
+    $this->server->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-secret')->setConfig(['async_provisioning' => true]);
+    [$addon, $addonItem] = addWhmInvoiceAddon($em, $this->order, $this->invoice);
+    $em->flush();
+
+    $createdUser = false;
+    $createdDomain = false;
+    $writes = [];
+    $limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => '0', 'MAIL_DOMAINS' => '0'];
+    $http = new MockHttpClient(function (string $method, string $url, array $options) use ($interrupted, $limits, &$createdUser, &$createdDomain, &$writes): MockResponse {
+        parse_str($options['body'], $params);
+        $command = $params['cmd'];
+        if (str_starts_with($command, 'v-add-')) {
+            $writes[] = $command;
+        }
+        if ($command === 'v-add-user') {
+            expect($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBe('create');
+            $createdUser = true;
+        }
+        if ($command === 'v-add-web-domain') {
+            $createdDomain = true;
+            if ($interrupted) {
+                throw new TransportException('Hestia stored the web domain before the response was lost');
+            }
+        }
+
+        $body = match ($command) {
+            'v-list-sys-services' => ['apache2' => ['SYSTEM' => 'web server']],
+            'v-list-user-package' => ['basic' => $limits],
+            'v-list-user' => $createdUser ? ['example' => $limits + [
+                'ROLE' => 'user', 'SUSPENDED' => 'no', 'PACKAGE' => 'basic', 'CONTACT' => 'customer@example.test',
+                'DATE' => '2026-01-01', 'TIME' => '12:00:00',
+            ]] : null,
+            'v-list-web-domain' => $createdDomain ? ['example.test' => ['SUSPENDED' => 'no']] : null,
+            'v-search-domain-owner' => null,
+            'v-add-user', 'v-add-web-domain', 'v-restart-web' => '0',
+            default => throw new LogicException('Unexpected Hestia command: ' . $command),
+        };
+
+        return $body === null
+            ? new MockResponse('Does not exist', ['http_code' => 400, 'response_headers' => ['Hestia-Exit-Code: 3']])
+            : new MockResponse(is_array($body) ? json_encode($body, JSON_THROW_ON_ERROR) : $body, ['response_headers' => ['Hestia-Exit-Code: 0']]);
+    });
+    $this->di['server_manager'] = $this->di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $http) extends Server_Manager_Hestia {
+        public function __construct(array $config, private readonly HttpClientInterface $http)
+        {
+            parent::__construct($config);
+        }
+
+        public function getHttpClient(): HttpClientInterface
+        {
+            return $this->http;
+        }
+    });
+    $queue = $this->di['job_queue'];
+    expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment))->toBeTrue()
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($addonItem->getStatus())->toBe(InvoiceItem::STATUS_QUEUED);
+
+    if ($interrupted) {
+        expect($queue->run(10, 60))->toBeFalse()
+            ->and($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBe('domain');
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
+    }
+    $em->find(ServiceHostingServer::class, $this->server->getId())->setConfig(['async_provisioning' => false]);
+    $em->flush();
+    $order = $em->find(Order::class, $this->order->getId());
+    expect($this->di['mod_service']('Order')->supportsQueuedHostingActivation($order))->toBe($interrupted);
+
+    expect($queue->run(10, 60))->toBeTrue()
+        ->and($this->connection->fetchFirstColumn('SELECT status FROM client_order ORDER BY id'))->toBe([Order::STATUS_ACTIVE, Order::STATUS_ACTIVE])
+        ->and($this->connection->fetchFirstColumn('SELECT status FROM invoice_item ORDER BY id'))->toBe([InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_EXECUTED])
+        ->and($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBeNull()
+        ->and($writes)->toBe(['v-add-user', 'v-add-web-domain']);
+})->with(['before the first attempt' => [false], 'after saving a checkpoint' => [true]]);
+
 test('staff can requeue an exhausted WHM activation without running it inline', function (): void {
     $this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment);
     $this->failure = 'offline';

@@ -232,6 +232,10 @@ abstract class Server_Manager
         return static::supportsResumableAccountCreation();
     }
 
+    public static function validateResumableAccountCreationCredentials(?string $username, ?string $accesshash): void
+    {
+    }
+
     /**
      * Checks a new account before saving a creation checkpoint.
      * Returns true when the manager can reconcile an interrupted creation request.
@@ -239,6 +243,12 @@ abstract class Server_Manager
     public function prepareAccountCreation(Server_Account $account): bool
     {
         return false;
+    }
+
+    /** Prepares an account for a job that was already accepted for resumable provisioning. */
+    public function prepareQueuedAccountCreation(Server_Account $account): bool
+    {
+        return $this->prepareAccountCreation($account);
     }
 
     /**

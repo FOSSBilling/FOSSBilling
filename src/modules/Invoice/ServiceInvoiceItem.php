@@ -182,7 +182,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             return true;
         }
 
-        if ($this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP) === null) {
+        if ($this->findResumableHostingOrder($item, [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP]) === null) {
             return false;
         }
 
@@ -234,7 +234,8 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         return $product instanceof Product && in_array($product->getSetup(), [\Box\Mod\Product\Service::SETUP_AFTER_PAYMENT, \Box\Mod\Product\Service::SETUP_AFTER_ORDER], true) ? $order : null;
     }
 
-    private function findResumableHostingOrder(InvoiceItem $item, string ...$statuses): ?Order
+    /** @param list<string> $statuses */
+    private function findResumableHostingOrder(InvoiceItem $item, array $statuses, bool $alreadyQueued = false): ?Order
     {
         if ($item->getType() !== InvoiceItem::TYPE_ORDER || $item->getTask() !== InvoiceItem::TASK_ACTIVATE
             || $item->getInvoice()?->getStatus() !== Invoice::STATUS_PAID) {
@@ -248,7 +249,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
 
         $product = $order->getProductId() === null ? null : $em->find(Product::class, $order->getProductId());
         if (!$product instanceof Product || $product->getSetup() !== \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT
-            || !$this->di['mod_service']('Order')->supportsQueuedHostingActivation($order)) {
+            || !$this->di['mod_service']('Order')->supportsQueuedHostingActivation($order, $alreadyQueued)) {
             return null;
         }
 
@@ -341,7 +342,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             }
 
             if ($isQueued && !in_array($order->getStatus(), [Order::STATUS_ACTIVE, Order::STATUS_SUSPENDED], true)) {
-                if ($this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP) === null) {
+                if ($this->findResumableHostingOrder($item, [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP], alreadyQueued: true) === null) {
                     throw new \FOSSBilling\Core\Exception\InformationException('The queued order is no longer eligible for resumable hosting activation.');
                 }
 
@@ -904,7 +905,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         }
 
         $em = $this->di['em'];
-        $order = $this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_ACTIVE);
+        $order = $this->findResumableHostingOrder($item, [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_ACTIVE]);
         $parentOrderId = null;
         if (!$order instanceof Order && $item->getType() === InvoiceItem::TYPE_ORDER && $item->getTask() === InvoiceItem::TASK_ACTIVATE
             && $item->getInvoice()?->getStatus() === Invoice::STATUS_PAID) {

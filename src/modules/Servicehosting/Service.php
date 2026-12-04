@@ -294,7 +294,7 @@ class Service implements InjectionAwareInterface
     /**
      * @throws BaseException
      */
-    public function action_activate(Order $order): array
+    public function action_activate(Order $order, bool $queuedProvisioning = false): array
     {
         // Retrieve the service associated with the order
         $model = $this->_getOrderService($order);
@@ -333,7 +333,7 @@ class Service implements InjectionAwareInterface
                 $pass = !empty($config['password']) ? $config['password'] : \FOSSBilling\Core\Security\Credential::generatePassword($serverManager->getPasswordLength(), true);
                 [$adapter, $account] = $this->_getAM($model);
                 $account->setUsername($username)->setPassword($pass);
-                $this->provisionAccount($model, $adapter, $account);
+                $this->provisionAccount($model, $adapter, $account, $queuedProvisioning);
             } else {
                 $model->setUsername($username);
             }
@@ -361,7 +361,7 @@ class Service implements InjectionAwareInterface
         ];
     }
 
-    public function supportsResumableAccountCreation(Order $order): bool
+    public function supportsResumableAccountCreation(Order $order, bool $alreadyQueued = false): bool
     {
         $config = $order->getConfig() ?? [];
         if (!empty($config['import'])) {
@@ -380,8 +380,11 @@ class Service implements InjectionAwareInterface
 
         try {
             $class = $this->di['server_manager_class']($manager);
+            $hasCheckpoint = $model instanceof ServiceHosting && $model->getProvisioningStep() !== null;
 
-            return $class !== null && $class::isResumableAccountCreationEnabled($server->getConfig() ?? []);
+            return $class !== null && (($alreadyQueued || $hasCheckpoint)
+                ? $class::supportsResumableAccountCreation()
+                : $class::isResumableAccountCreationEnabled($server->getConfig() ?? []));
         } catch (\Throwable) {
             // A broken adapter is reported at activation, after the payment is recorded.
             return false;
@@ -479,11 +482,11 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    private function provisionAccount(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    private function provisionAccount(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account, bool $queuedProvisioning = false): void
     {
         $step = $model->getProvisioningStep();
         if ($step === null) {
-            $this->prepareAccountProvisioning($model, $adapter, $account);
+            $this->prepareAccountProvisioning($model, $adapter, $account, $queuedProvisioning);
         }
 
         try {
@@ -526,20 +529,23 @@ class Service implements InjectionAwareInterface
         ], JSON_THROW_ON_ERROR));
     }
 
-    private function prepareAccountProvisioning(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    private function prepareAccountProvisioning(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account, bool $queuedProvisioning): void
     {
-        $prepare = function () use ($model, $adapter, $account): void {
-            if ($adapter->prepareAccountCreation($account)) {
+        $prepare = function () use ($model, $adapter, $account, $queuedProvisioning): void {
+            $prepared = $queuedProvisioning ? $adapter->prepareQueuedAccountCreation($account) : $adapter->prepareAccountCreation($account);
+            if ($prepared) {
                 $model->setUsername($account->getUsername());
                 $model->setProvisioningStep('create');
                 $model->setProvisioningTarget($this->getProvisioningTarget($model));
                 $this->di['em']->flush();
+            } elseif ($queuedProvisioning) {
+                throw new InformationException('The hosting server could not prepare resumable account creation for the queued order.');
             }
         };
 
         $server = $model->getServiceHostingServer();
         $serverId = $server?->getId();
-        if ($serverId === null || !$adapter::isResumableAccountCreationEnabled($server->getConfig() ?? [])) {
+        if ($serverId === null || (!$queuedProvisioning && !$adapter::isResumableAccountCreationEnabled($server->getConfig() ?? []))) {
             $prepare();
 
             return;
@@ -1267,6 +1273,7 @@ class Service implements InjectionAwareInterface
             throw new BaseException('Server manager :manager is not a valid server manager', [':manager' => $manager]);
         }
 
+        $this->validateServerProvisioningCredentials($manager, $data['config'] ?? [], $data['username'] ?? null, $data['accesshash'] ?? null);
         $model = new ServiceHostingServer();
         $model->setName($name);
         $model->setIp($ip);
@@ -1318,6 +1325,16 @@ class Service implements InjectionAwareInterface
 
     public function updateServer(ServiceHostingServer $model, array $data): bool
     {
+        $manager = $data['manager'] ?? $model->getManager();
+        if (isset($data['manager']) && !in_array($manager, $this->_getServerManagers(), true)) {
+            throw new BaseException('Server manager :manager is not a valid server manager', [':manager' => $manager]);
+        }
+        $username = $this->normalizeCredential('username', $data['username'] ?? null, $model->getUsername(), $model->getId(), false);
+        $accesshash = $this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), false);
+        if ($manager !== null) {
+            $this->validateServerProvisioningCredentials($manager, $data['config'] ?? $model->getConfig() ?? [], $username, $accesshash);
+        }
+
         $model->setName($data['name'] ?? $model->getName());
         $model->setIp($data['ip'] ?? $model->getIp());
         $model->setHostname($data['hostname'] ?? $model->getHostname());
@@ -1335,10 +1352,7 @@ class Service implements InjectionAwareInterface
         $model->setNs3($data['ns3'] ?? $model->getNs3());
         $model->setNs4($data['ns4'] ?? $model->getNs4());
         if (isset($data['manager'])) {
-            if (!in_array($data['manager'], $this->_getServerManagers(), true)) {
-                throw new BaseException('Server manager :manager is not a valid server manager', [':manager' => $data['manager']]);
-            }
-            $model->setManager($data['manager']);
+            $model->setManager($manager);
         }
         $port = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
         $model->setPort($port !== null ? (string) $port : $model->getPort());
@@ -1346,7 +1360,7 @@ class Service implements InjectionAwareInterface
             $model->setConfig($data['config']);
         }
         $model->setSecure(array_key_exists('secure', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure']) : $model->isSecure());
-        $model->setUsername($this->normalizeCredential('username', $data['username'] ?? null, $model->getUsername(), $model->getId(), false));
+        $model->setUsername($username);
         $model->setPassword($this->normalizeCredential('password', $data['password'] ?? null, $model->getPassword(), $model->getId(), true));
         $model->setAccesshash($this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), true));
         $model->setPasswordLength(is_numeric($data['passwordLength'] ?? '') ? intval($data['passwordLength']) : $model->getPasswordLength());
@@ -1356,6 +1370,14 @@ class Service implements InjectionAwareInterface
         $this->di['logger']->info('Update hosting server {model_id}', ['model_id' => $model->getId()]);
 
         return true;
+    }
+
+    private function validateServerProvisioningCredentials(string $manager, array $config, ?string $username, ?string $accesshash): void
+    {
+        $class = $this->di['server_manager_class']($manager);
+        if ($class !== null && $class::isResumableAccountCreationEnabled($config)) {
+            $class::validateResumableAccountCreationCredentials($username, $accesshash);
+        }
     }
 
     /**

@@ -1060,7 +1060,7 @@ test('create server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
@@ -1128,7 +1128,7 @@ test('update server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -1140,6 +1140,19 @@ test('update server', function (): void {
     expect($hostingServerModel->isActive())->toBeTrue();
     expect($hostingServerModel->isSecure())->toBeFalse();
     expect($hostingServerModel->getMaxAccounts())->toBe(12);
+});
+
+test('Hestia server settings require access keys when enabling background provisioning', function (): void {
+    $service = new Service();
+    $service->setDi(require PATH_ROOT . '/di.php');
+    $enabled = ['async_provisioning' => true];
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('admin')->setConfig(['async_provisioning' => false]);
+
+    expect(fn () => $service->createServer('Hestia', '192.0.2.1', 'Hestia', ['username' => 'admin', 'config' => $enabled]))
+        ->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
+        ->and(fn () => $service->updateServer($server, ['config' => $enabled]))
+        ->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
+        ->and($server->getConfig())->toBe(['async_provisioning' => false]);
 });
 
 test('get server manager', function (): void {

@@ -28,6 +28,13 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
     }
 
+    public static function validateResumableAccountCreationCredentials(?string $username, ?string $accesshash): void
+    {
+        if (trim((string) $username) === '' || trim((string) $accesshash) === '') {
+            throw new Server_Exception('HestiaCP background provisioning requires an access key ID and secret key.');
+        }
+    }
+
     /**
      * Return server manager parameters.
      */
@@ -182,6 +189,11 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             return false;
         }
 
+        return $this->prepareQueuedAccountCreation($account);
+    }
+
+    public function prepareQueuedAccountCreation(Server_Account $account): bool
+    {
         $this->preparedDomainServices = $this->checkNewAccount($account);
 
         return true;
@@ -223,8 +235,9 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             throw new Server_Exception('Invalid HestiaCP provisioning checkpoint.');
         }
 
+        $enabled ??= $this->enabledDomainServices();
         $domains = [];
-        foreach ($this->requiredDomainComponents($user, $enabled ?? $this->enabledDomainServices()) as $component) {
+        foreach ($this->requiredDomainComponents($user, $enabled) as $component) {
             $domains[$component] = $this->domainComponent($component, $username, $domain);
             if ($domains[$component] === null) {
                 $this->assertDomainUnclaimed($component, $domain);
@@ -241,7 +254,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             throw new Server_Exception('HestiaCP lists a mail domain whose creation was not confirmed. Review the mail domain on the server before retrying.');
         }
 
-        $pendingReloads = array_keys($domains);
+        $webApplied = false;
         foreach ($domains as $component => $record) {
             if ($record !== null) {
                 continue;
@@ -271,14 +284,14 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
                 throw new Server_Exception('Could not verify the HestiaCP :component: domain after creation. Check the server before retrying.', [':component:' => $component]);
             }
             if ($component === 'web' && $code === 0) {
-                $pendingReloads = array_diff($pendingReloads, ['web']);
+                $webApplied = true;
             } elseif ($component === 'mail') {
                 $checkpoint('mail-created', $this->mailIdentity($accountIdentity, $domains[$component]));
             }
         }
 
         // The records may already exist after a failed reload or a lost response.
-        foreach ($this->domainReloadCommands($pendingReloads) as $command) {
+        foreach ($this->domainReloadCommands(array_keys($domains), $enabled, $webApplied) as $command) {
             if ($this->provisioningWrite($this->commandParameters($command, ['yes'])) !== 0) {
                 throw new Server_Exception('HestiaCP could not apply the domain configuration using :command:. Check the server before retrying.', [':command:' => $command]);
             }
@@ -312,7 +325,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         }
 
         // Check the key's reload permissions before account creation without restarting services.
-        foreach ($this->domainReloadCommands($components) as $command) {
+        foreach ($this->domainReloadCommands($components, $enabled) as $command) {
             if ($this->provisioningWrite($this->commandParameters($command, ['no'])) !== 0) {
                 throw new Server_Exception('Could not verify the HestiaCP :command: command.', [':command:' => $command]);
             }
@@ -334,9 +347,12 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         }
 
         $domain = strtolower($domain);
+        // Send the stored name to both create and lookup commands so HestiaCP cannot strip another label.
+        while (str_starts_with($domain, 'www.')) {
+            $domain = substr($domain, 4);
+        }
 
-        // HestiaCP strips a leading www label before creating domain records.
-        return str_starts_with($domain, 'www.') ? substr($domain, 4) : $domain;
+        return $domain;
     }
 
     private function userCreateParameters(Server_Account $account): array
@@ -430,12 +446,17 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
     }
 
     /** @return list<string> */
-    private function domainReloadCommands(array $components): array
+    private function domainReloadCommands(array $components, array $enabled, bool $webApplied = false): array
     {
         $commands = [];
-        if (in_array('web', $components, true) || in_array('mail', $components, true)) {
+        $web = in_array('web', $components, true);
+        $mail = in_array('mail', $components, true);
+        if (($web && !$webApplied) || $mail) {
             $commands[] = 'v-restart-web';
-            $commands[] = 'v-restart-proxy';
+        }
+        if (($web || $mail) && in_array('reverse proxy', $enabled, true)) {
+            // HestiaCP's native proxy command may return before it tests or applies the configuration.
+            $commands[] = 'v-reload-fossbilling-proxy';
         }
         if (in_array('dns', $components, true)) {
             $commands[] = 'v-restart-dns';
@@ -446,9 +467,15 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
 
     private function assertDomainUnclaimed(string $component, string $domain): void
     {
-        // The search can also match a similar domain. Any candidate must be resolved before writing.
-        if ($this->provisioningRead('v-search-domain-owner', [$domain, $component]) !== null) {
-            throw new Server_Exception('HestiaCP reported a possible owner for the :component: domain. Verify the domain on the server before retrying.', [':component:' => $component]);
+        $owner = $this->provisioningRead('v-search-domain-owner', [$domain, $component]);
+        if ($owner === null) {
+            return;
+        }
+
+        // The search treats dots as wildcards. Verify the returned owner's exact record.
+        $records = $this->provisioningJson("v-list-$component-domain", [$owner, $domain, 'json']);
+        if (isset($records[$domain])) {
+            throw new Server_Exception('HestiaCP reported another owner for the :component: domain. Verify the domain on the server before retrying.', [':component:' => $component]);
         }
     }
 
@@ -526,7 +553,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
     /** @return array{int, ?string, string} */
     private function provisioningResponse(array $params, bool $returnCode): array
     {
-        $response = $this->sendRequest($params, $returnCode);
+        $response = $this->sendRequest($params, $returnCode, requireAccessKey: true);
         $status = $response->getStatusCode();
         $code = $response->getHeaders(false)['hestia-exit-code'][0] ?? null;
         if ($status === 401 && $code === '10') {
@@ -719,7 +746,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return (int) $body;
     }
 
-    private function sendRequest(array $params, bool $returnCode): Symfony\Contracts\HttpClient\ResponseInterface
+    private function sendRequest(array $params, bool $returnCode, bool $requireAccessKey = false): Symfony\Contracts\HttpClient\ResponseInterface
     {
         $verifyTls = FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
         $host = 'https://' . $this->_config['host'] . ':' . $this->getPort() . '/api/';
@@ -728,7 +755,13 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         $params['returncode'] = $returnCode ? 'yes' : 'no';
 
         // Server credentials
-        if ($this->_config['accesshash'] != '' && $this->_config['username'] != '') {
+        if ($requireAccessKey) {
+            $accessKey = trim((string) ($this->_config['username'] ?? ''));
+            $secretKey = trim((string) ($this->_config['accesshash'] ?? ''));
+            self::validateResumableAccountCreationCredentials($accessKey, $secretKey);
+            $params['access_key'] = $accessKey;
+            $params['secret_key'] = $secretKey;
+        } elseif ($this->_config['accesshash'] != '' && $this->_config['username'] != '') {
             $params['hash'] = $this->_config['username'] . ':' . $this->_config['accesshash'];
         } elseif ($this->_config['accesshash'] != '') {
             $params['hash'] = $this->_config['accesshash'];
