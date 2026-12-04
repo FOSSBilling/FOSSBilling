@@ -55,8 +55,9 @@ final class HestiaProvisioningFixture
     public ?string $denyCommand = null;
     public ?string $lookalike = null;
     public ?string $foreignComponent = null;
+    public ?string $suspendedComponent = null;
     public int $serviceInventoryReads = 0;
-    public bool $dnsReloadFails = false;
+    public ?string $failedReload = null;
     public array $ips = ['192.0.2.1' => ['OWNER' => 'admin', 'NAT' => '198.51.100.1']];
     public array $limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => 'unlimited', 'MAIL_DOMAINS' => 'unlimited'];
 
@@ -83,7 +84,7 @@ final class HestiaProvisioningFixture
                 'v-list-user-ips' => $this->user === null ? $this->missing() : $this->response($this->ips),
                 'v-search-domain-owner' => $params['arg2'] === $this->foreignComponent ? $this->response('other-user') : $this->missing(),
                 'v-list-web-domain', 'v-list-dns-domain', 'v-list-mail-domain' => $this->domain(substr($command, 7, -7)),
-                'v-restart-dns' => $this->reloadDns($params['arg1']),
+                'v-restart-web-backend', 'v-restart-web', 'v-restart-proxy', 'v-restart-dns' => $this->reload($command, $params['arg1']),
                 'v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain' => $this->write($params),
             };
         });
@@ -121,8 +122,12 @@ final class HestiaProvisioningFixture
             ];
         } else {
             expect($params['arg2'])->toBe('example.com');
-            if ($command === 'v-add-dns-domain') {
+            if ($command === 'v-add-web-domain') {
+                expect($params['arg4'])->toBe('no');
+            } elseif ($command === 'v-add-dns-domain') {
                 expect($params['arg3'])->toBe('198.51.100.1')->and($params['arg12'])->toBe('no');
+            } elseif ($command === 'v-add-mail-domain') {
+                expect($params['arg7'])->toBe('no');
             }
             $this->domains[] = substr($command, 6, -7);
         }
@@ -134,16 +139,16 @@ final class HestiaProvisioningFixture
         return $this->response('0');
     }
 
-    private function reloadDns(string $restart): MockResponse
+    private function reload(string $command, string $restart): MockResponse
     {
         if ($restart === 'no') {
             return $this->response('0');
         }
 
         expect($restart)->toBe('yes');
-        $this->writes[] = 'v-restart-dns';
+        $this->writes[] = $command;
 
-        return $this->dnsReloadFails ? $this->response('20', 20) : $this->response('0');
+        return $command === $this->failedReload ? $this->response('20', 20) : $this->response('0');
     }
 
     private function domain(string $component): MockResponse
@@ -151,12 +156,20 @@ final class HestiaProvisioningFixture
         if ($component === $this->lookalike) {
             return $this->response(['similar.example.com' => ['SUSPENDED' => 'no']]);
         }
+        if ($component === $this->suspendedComponent) {
+            return $this->response(['example.com' => ['SUSPENDED' => 'yes']]);
+        }
 
         if (!in_array($component, $this->domains, true)) {
             return $this->missing();
         }
 
-        return $this->response(['example.com' => $component === 'web' ? ['IP' => '192.0.2.1'] : ['SUSPENDED' => 'no']]);
+        $record = ['SUSPENDED' => 'no'];
+        if ($component === 'web') {
+            $record['IP'] = '192.0.2.1';
+        }
+
+        return $this->response(['example.com' => $record]);
     }
 
     private function missing(): MockResponse
@@ -180,7 +193,7 @@ test('Hestia background provisioning is opt-in and checks permissions before wri
     $provider->denyCommand = $deniedCommand;
     expect(fn () => $provider->adapter()->prepareAccountCreation($account))->toThrow(Server_Exception::class, 'API key cannot run ' . $deniedCommand)
         ->and($provider->writes)->toBe([]);
-})->with(['v-list-dns-domain', 'v-restart-dns']);
+})->with(['v-list-dns-domain', 'v-restart-dns', 'v-restart-proxy']);
 
 test('Hestia checkpoints user creation before domain writes and resumes only missing components', function (string $lostResponse, bool $credentialsChanged = false): void {
     $provider = new HestiaProvisioningFixture();
@@ -206,7 +219,10 @@ test('Hestia checkpoints user creation before domain writes and resumes only mis
         $provider->user['RKEY'] = 'rotated-password-reset-key';
     }
     $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint);
-    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain', 'v-restart-dns'])
+    expect($provider->writes)->toBe([
+        'v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain',
+        'v-restart-web-backend', 'v-restart-web', 'v-restart-proxy', 'v-restart-dns',
+    ])
         ->and($provider->serviceInventoryReads)->toBe(2);
 })->with([
     'web response lost, then client email and password change' => ['v-add-web-domain', true],
@@ -214,22 +230,27 @@ test('Hestia checkpoints user creation before domain writes and resumes only mis
     'mail response lost' => ['v-add-mail-domain'],
 ]);
 
-test('Hestia retries a failed DNS reload without recreating the stored zone', function (): void {
+test('Hestia retries a failed service reload without recreating the stored domain', function (string $component, string $failedReload, array $reloads): void {
     $provider = new HestiaProvisioningFixture();
-    $provider->dnsReloadFails = true;
+    $provider->limits = array_fill_keys(array_keys($provider->limits), '0');
+    $provider->limits[strtoupper($component) . '_DOMAINS'] = 'unlimited';
+    $provider->failedReload = $failedReload;
     $adapter = $provider->adapter();
     $account = $provider->account();
     $identity = null;
     $checkpoint = function (string $step, string $value) use (&$identity): void { $identity = $value; };
 
-    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(Server_Exception::class, 'Could not apply the HestiaCP DNS zone');
-    expect($provider->domains)->toContain('dns');
+    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(Server_Exception::class, $failedReload);
+    expect($provider->domains)->toBe([$component]);
     $provider->writes = [];
-    $provider->dnsReloadFails = false;
+    $provider->failedReload = null;
     $adapter->provisionWithCheckpoint($account, 'domain', $identity, $checkpoint);
 
-    expect($provider->writes)->toBe(['v-restart-dns']);
-});
+    expect($provider->writes)->toBe($reloads);
+})->with([
+    'DNS-only package' => ['dns', 'v-restart-dns', ['v-restart-dns']],
+    'web-only package' => ['web', 'v-restart-proxy', ['v-restart-web-backend', 'v-restart-web', 'v-restart-proxy']],
+]);
 
 test('Hestia leaves an unconfirmed user untouched after a lost create response', function (): void {
     $provider = new HestiaProvisioningFixture();
@@ -259,6 +280,7 @@ test('Hestia refuses to finish a domain for an unverified record', function (str
         'user' => $provider->user['TIME'] = '12:01:00',
         'lookalike' => $provider->lookalike = 'dns',
         'foreign' => $provider->foreignComponent = 'mail',
+        'web', 'mail' => $provider->suspendedComponent = $conflict,
     };
     expect(fn () => $adapter->provisionWithCheckpoint($account, 'domain', $identity, $checkpoint))->toThrow(Server_Exception::class, $error)
         ->and($provider->writes)->toBe(['v-add-user']);
@@ -266,6 +288,8 @@ test('Hestia refuses to finish a domain for an unverified record', function (str
     ['user', 'user or requested domain changed'],
     ['lookalike', 'different or incomplete record'],
     ['foreign', 'possible owner'],
+    ['web', 'did not report an active web domain'],
+    ['mail', 'did not report an active mail domain'],
 ]);
 
 test('Hestia skips domain components excluded by the package', function (string $component): void {
@@ -274,5 +298,7 @@ test('Hestia skips domain components excluded by the package', function (string 
     $provider->limits[strtoupper($component) . '_DOMAINS'] = 'unlimited';
     $provider->adapter()->provisionWithCheckpoint($provider->account()->setDomain('WWW.Example.Com.'), null, null, static function (): void {});
 
-    expect($provider->writes)->toBe($component === 'dns' ? ['v-add-user', 'v-add-dns-domain', 'v-restart-dns'] : ['v-add-user', 'v-add-web-domain']);
+    expect($provider->writes)->toBe($component === 'dns'
+        ? ['v-add-user', 'v-add-dns-domain', 'v-restart-dns']
+        : ['v-add-user', 'v-add-web-domain', 'v-restart-web-backend', 'v-restart-web', 'v-restart-proxy']);
 })->with(['web', 'dns']);

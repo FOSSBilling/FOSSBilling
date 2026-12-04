@@ -236,12 +236,14 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
 
             $args = [$username, $domain];
-            if ($component === 'dns') {
+            if ($component === 'web') {
+                $args = [...$args, '', 'no'];
+            } elseif ($component === 'dns') {
                 // Leave the nameserver overrides empty and defer the reload until all records are present.
                 $args = [...$args, $this->domainIp($username, $domains['web'] ?? null), ...array_fill(0, 8, ''), 'no'];
             } elseif ($component === 'mail') {
-                // Match the defaults used by HestiaCP's combined domain command.
-                $args[] = 'no';
+                // Keep HestiaCP's combined domain defaults and defer webmail reloads.
+                $args = [...$args, 'no', 'yes', 'yes', '2048', 'no'];
             }
             $code = $this->provisioningWrite($this->commandParameters("v-add-$component-domain", $args));
             $domains[$component] = in_array($code, [0, 4], true) ? $this->domainComponent($component, $username, $domain) : null;
@@ -250,10 +252,11 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
         }
 
-        // HestiaCP can store a zone even if its reload fails. Retry the reload without recreating the zone.
-        if (isset($domains['dns']) && (($domains['dns']['SUSPENDED'] ?? null) !== 'no'
-            || $this->provisioningWrite($this->commandParameters('v-restart-dns', ['yes'])) !== 0)) {
-            throw new Server_Exception('Could not apply the HestiaCP DNS zone. Check the server before retrying.');
+        // The records may already exist after a failed reload or a lost response.
+        foreach ($this->domainReloadCommands(array_keys($domains)) as $command) {
+            if ($this->provisioningWrite($this->commandParameters($command, ['yes'])) !== 0) {
+                throw new Server_Exception('HestiaCP could not apply the domain configuration using :command:. Check the server before retrying.', [':command:' => $command]);
+            }
         }
     }
 
@@ -272,17 +275,21 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
 
         $domain = $this->provisioningDomain($account);
         $enabled = $this->enabledDomainServices();
-        foreach ($this->requiredDomainComponents($limits, $enabled) as $component) {
+        $components = $this->requiredDomainComponents($limits, $enabled);
+        foreach ($components as $component) {
             $this->assertDomainUnclaimed($component, $domain);
             if ($this->domainComponent($component, $username, $domain) !== null) {
                 throw new Server_Exception('A HestiaCP domain record already exists. Verify the domain before activating this order.');
             }
             if ($component === 'dns') {
                 $this->provisioningRead('v-list-user-ips', [$username, 'json']);
-                // Check the key's reload permission before account creation without restarting DNS.
-                if ($this->provisioningWrite($this->commandParameters('v-restart-dns', ['no'])) !== 0) {
-                    throw new Server_Exception('Could not verify the HestiaCP DNS reload command.');
-                }
+            }
+        }
+
+        // Check the key's reload permissions before account creation without restarting services.
+        foreach ($this->domainReloadCommands($components) as $command) {
+            if ($this->provisioningWrite($this->commandParameters($command, ['no'])) !== 0) {
+                throw new Server_Exception('Could not verify the HestiaCP :command: command.', [':command:' => $command]);
             }
         }
 
@@ -380,7 +387,30 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
 
     private function domainComponent(string $component, string $username, string $domain): ?array
     {
-        return $this->provisioningRecord("v-list-$component-domain", [$username, $domain, 'json'], $domain);
+        $record = $this->provisioningRecord("v-list-$component-domain", [$username, $domain, 'json'], $domain);
+        if ($record !== null && ($record['SUSPENDED'] ?? null) !== 'no') {
+            throw new Server_Exception('HestiaCP did not report an active :component: domain. Verify the domain on the server before retrying.', [':component:' => $component]);
+        }
+
+        return $record;
+    }
+
+    /** @return list<string> */
+    private function domainReloadCommands(array $components): array
+    {
+        $commands = [];
+        if (in_array('web', $components, true)) {
+            $commands[] = 'v-restart-web-backend';
+        }
+        if (in_array('web', $components, true) || in_array('mail', $components, true)) {
+            $commands[] = 'v-restart-web';
+            $commands[] = 'v-restart-proxy';
+        }
+        if (in_array('dns', $components, true)) {
+            $commands[] = 'v-restart-dns';
+        }
+
+        return $commands;
     }
 
     private function assertDomainUnclaimed(string $component, string $domain): void
