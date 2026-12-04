@@ -92,6 +92,7 @@ class PasswordManager
      */
     public function dummyVerify(string $password): void
     {
-        password_verify($password, '$2y$12$PQthNKx3xYyijvBtW0W6kOpwM0T4VkfCabQ5kWCPxht6L71W6tw.K');
+        $valid = password_verify($password, '$2y$12$PQthNKx3xYyijvBtW0W6kOpwM0T4VkfCabQ5kWCPxht6L71W6tw.K');
+        unset($valid);
     }
 }
