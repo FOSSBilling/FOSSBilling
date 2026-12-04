@@ -31,7 +31,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
     public static function validateResumableAccountCreationCredentials(?string $username, ?string $accesshash): void
     {
         if (trim((string) $username) === '' || trim((string) $accesshash) === '') {
-            throw new Server_Exception('HestiaCP background provisioning requires an access key ID and secret key.');
+            throw Server_Exception::withoutTraceArguments(static fn (): Server_Exception => new Server_Exception('HestiaCP background provisioning requires an access key ID and secret key.'));
         }
     }
 

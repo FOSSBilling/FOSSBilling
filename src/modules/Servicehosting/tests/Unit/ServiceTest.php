@@ -1148,9 +1148,23 @@ test('Hestia server settings require access keys when enabling background provis
     $enabled = ['async_provisioning' => true];
     $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('admin')->setConfig(['async_provisioning' => false]);
 
-    expect(fn () => $service->createServer('Hestia', '192.0.2.1', 'Hestia', ['username' => 'admin', 'config' => $enabled]))
-        ->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
-        ->and(fn () => $service->updateServer($server, ['config' => $enabled]))
+    $previousIgnoreArgs = ini_set('zend.exception_ignore_args', '0');
+
+    try {
+        expect(fn () => $service->createServer('Hestia', '192.0.2.1', 'Hestia', ['accesshash' => 'fixture-secret', 'config' => $enabled]))
+            ->toThrow(function (Server_Exception $error): void {
+                $arguments = json_encode(array_column($error->getTrace(), 'args'), JSON_PARTIAL_OUTPUT_ON_ERROR);
+                expect($error->getMessage())->toContain('requires an access key ID and secret key')
+                    ->and(str_contains((string) $arguments, 'fixture-secret'))->toBeFalse();
+            });
+        expect(ini_get('zend.exception_ignore_args'))->toBe('0');
+    } finally {
+        if ($previousIgnoreArgs !== false) {
+            ini_set('zend.exception_ignore_args', $previousIgnoreArgs);
+        }
+    }
+
+    expect(fn () => $service->updateServer($server, ['config' => $enabled]))
         ->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
         ->and($server->getConfig())->toBe(['async_provisioning' => false]);
 });
