@@ -452,6 +452,23 @@ test('action suspend order without active service', function (): void {
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Order %d has no active service', $orderModel->id));
 });
 
+test('deleting an unfinished hosting order cannot delete an unverified remote account', function (): void {
+    $order = createEntity(Order::class, ['status' => Order::STATUS_FAILED_SETUP]);
+    $model = (new ServiceHosting())->setUsername('example')->setProvisioningStep('create');
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->andReturn($model);
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $di['em']->shouldReceive('remove')->once()->with($model);
+    $di['em']->shouldReceive('flush')->once();
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldNotReceive('_getAM');
+    $service->setDi($di);
+
+    expect(fn () => $service->action_delete($order))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'unfinished setup');
+    $service->action_delete($order, forceDelete: true);
+});
+
 test('action unsuspend', function (): void {
     $service = new Service();
     $orderModel = createEntity(Order::class);
@@ -2120,10 +2137,11 @@ test('disables the preview when product provisioning defaults are missing', func
     expect($preview['can_refresh'])->toBeFalse();
 });
 
-test('hosting provisioning retries failed steps without saving passwords', function (string $failedStep, bool $configuredPassword, bool $uncancel): void {
+test('hosting provisioning retries failed steps without saving passwords', function (string $failedStep, bool $configuredPassword, bool $uncancel, bool $serverChanged = false): void {
     $order = createEntity(Order::class, ['id' => 1, 'service_type' => 'hosting', 'status' => $uncancel ? Order::STATUS_CANCELED : Order::STATUS_PENDING_SETUP]);
     $model = new ServiceHosting();
-    $model->setServiceHostingServer(new ServiceHostingServer());
+    $server = (new ServiceHostingServer())->setManager('Whm')->setHostname('whm.example.com')->setUsername('admin');
+    $model->setServiceHostingServer($server);
     $model->setSld('example')->setTld('.com')->setReseller(true);
     if ($uncancel) {
         $model->setUsername('example');
@@ -2251,13 +2269,23 @@ test('hosting provisioning retries failed steps without saving passwords', funct
         expect($provision)->toThrow($timedOut ? Symfony\Component\HttpClient\Exception\TransportException::class : ($failedStep === 'createacct' ? Server_Exception::class : Server_PartialProvisioningException::class));
         expect($order->getStatus())->toBe($uncancel ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP)
             ->and($snapshot->getUsername())->toBe('example')
-            ->and($snapshot->getProvisioningStep())->toBe($failedStep === 'createacct' || $timedOut ? 'create' : $failedStep);
+            ->and($snapshot->getProvisioningStep())->toBe($failedStep === 'createacct' || $timedOut ? 'create' : $failedStep)
+            ->and($snapshot->getProvisioningTarget())->toHaveLength(64);
         $model = clone $snapshot;
+    }
+
+    if ($serverChanged) {
+        $sent = $actions;
+        $server->setHostname('replacement.example.com');
+        expect($provision)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection changed')
+            ->and($actions)->toBe($sent);
+        $server->setHostname('whm.example.com')->setPassword('rotated-secret');
     }
 
     $provision();
     expect($order->getStatus())->toBe(Order::STATUS_ACTIVE)
-        ->and($snapshot->getProvisioningStep())->toBeNull();
+        ->and($snapshot->getProvisioningStep())->toBeNull()
+        ->and($snapshot->getProvisioningTarget())->toBeNull();
     $calls = array_count_values($actions);
     expect($calls['createacct'])->toBe($failedStep === 'createacct' ? 3 : 1)
         ->and($calls['setupreseller'])->toBe($failedStep === 'setupreseller' ? 3 : 1)
@@ -2280,6 +2308,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     'uncancel ACL assignment' => ['setacls', false, true],
     'lost creation response, configured password' => ['createacct timeout', true, false],
     'lost creation response, generated password' => ['createacct timeout', false, false],
+    'lost creation response, server changed' => ['createacct timeout', false, false, true],
     'uncancel lost creation response' => ['createacct timeout', false, true],
 ]);
 
@@ -2325,15 +2354,23 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
     $em->clear();
 
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_step');
-    FOSSBilling\Core\Doctrine\SchemaSynchronizer::syncEntities($em, [ServiceHosting::class]);
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_target');
+    $di = container();
+    $di['em'] = $em;
+    $patcher = new FOSSBilling\Core\Update\Patcher();
+    $patcher->setDi($di);
+    expect($patcher->syncPortableSchema())->not->toBeNull();
     $model = $em->find(ServiceHosting::class, $id);
     expect($model->getUsername())->toBe('existing')
         ->and($model->getPass())->toBe('********')
-        ->and($model->getProvisioningStep())->toBeNull();
-    $model->setProvisioningStep('setacls');
+        ->and($model->getProvisioningStep())->toBeNull()
+        ->and($model->getProvisioningTarget())->toBeNull();
+    $model->setProvisioningStep('setacls')->setProvisioningTarget(str_repeat('a', 64));
     $em->flush();
     $em->clear();
-    expect($em->find(ServiceHosting::class, $id)->getProvisioningStep())->toBe('setacls');
+    $model = $em->find(ServiceHosting::class, $id);
+    expect($model->getProvisioningStep())->toBe('setacls')
+        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64));
     $em->close();
 });
 

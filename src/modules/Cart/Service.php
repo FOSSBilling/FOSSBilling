@@ -1075,7 +1075,7 @@ class Service implements InjectionAwareInterface
         $taxed = $clientService->isClientTaxable($client);
         $promoId = $cart->getPromoId();
         $promoProductService = $promoId ? $this->getProductService() : null;
-        $promo = $promoId ? $promoProductService?->findPromoById($promoId) : null;
+        $promo = $promoId ? $promoProductService->findPromoById($promoId) : null;
 
         $reservedPromoUsage = [];
         $discountsByOrderAndPromo = [];

@@ -22,6 +22,7 @@ use Box\Mod\Servicehosting\Repository\ServiceHostingRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingServerRepository;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Exception\BaseException;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\SortOptions;
@@ -297,6 +298,12 @@ class Service implements InjectionAwareInterface
     {
         // Retrieve the service associated with the order
         $model = $this->_getOrderService($order);
+        $step = $model->getProvisioningStep();
+        $target = $model->getProvisioningTarget();
+        if ($step !== null && $target !== null && $target !== $this->getProvisioningTarget($model)) {
+            throw new InformationException('The hosting server connection changed after account creation was attempted. Restore the original connection settings before retrying.');
+        }
+
         $model->setPass(self::PASSWORD_PLACEHOLDER);
 
         // Retrieve the order's configuration
@@ -306,7 +313,6 @@ class Service implements InjectionAwareInterface
         // Retrieve the server manager for the order
         $serverManager = $this->_getServerManagerForOrder($model);
 
-        $step = $model->getProvisioningStep();
         $username = $model->getUsername();
 
         $adapter = null;
@@ -401,6 +407,7 @@ class Service implements InjectionAwareInterface
     public function action_suspend(Order $order, ?string $reason = null): bool
     {
         $model = $this->_getOrderService($order);
+        $this->assertProvisioningComplete($model);
         [$adapter, $account] = $this->_getAM($model);
         $account->setNote($reason);
         $adapter->suspendAccount($account);
@@ -416,6 +423,7 @@ class Service implements InjectionAwareInterface
     public function action_unsuspend(Order $order): bool
     {
         $model = $this->_getOrderService($order);
+        $this->assertProvisioningComplete($model);
         [$adapter, $account] = $this->_getAM($model);
         $adapter->unsuspendAccount($account);
 
@@ -430,6 +438,7 @@ class Service implements InjectionAwareInterface
     public function action_cancel(Order $order): bool
     {
         $model = $this->_getOrderService($order);
+        $this->assertProvisioningComplete($model);
         [$adapter, $account] = $this->_getAM($model);
         $adapter->cancelAccount($account);
 
@@ -473,10 +482,8 @@ class Service implements InjectionAwareInterface
     private function provisionAccount(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
     {
         $step = $model->getProvisioningStep();
-        if ($step === null && $adapter->prepareAccountCreation($account)) {
-            $model->setUsername($account->getUsername());
-            $model->setProvisioningStep('create');
-            $this->di['em']->flush();
+        if ($step === null) {
+            $this->prepareAccountProvisioning($model, $adapter, $account);
         }
 
         try {
@@ -496,6 +503,63 @@ class Service implements InjectionAwareInterface
 
         $model->setUsername($account->getUsername());
         $model->setProvisioningStep(null);
+        $model->setProvisioningTarget(null);
+    }
+
+    private function getProvisioningTarget(ServiceHosting $model): string
+    {
+        $server = $model->getServiceHostingServer();
+
+        // Pin the configured endpoint and API identity while allowing credential rotation.
+        return hash('sha256', json_encode([
+            $server?->getManager(),
+            strtolower((string) $server?->getHostname()),
+            \FOSSBilling\Core\Utils\Normalizer::normalizePort($server?->getPort()),
+            (bool) $server?->isSecure(),
+            $server?->getUsername(),
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    private function prepareAccountProvisioning(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
+    {
+        $prepare = function () use ($model, $adapter, $account): void {
+            if ($adapter->prepareAccountCreation($account)) {
+                $model->setUsername($account->getUsername());
+                $model->setProvisioningStep('create');
+                $model->setProvisioningTarget($this->getProvisioningTarget($model));
+                $this->di['em']->flush();
+            }
+        };
+
+        $serverId = $model->getServiceHostingServer()?->getId();
+        if ($serverId === null || !$adapter::supportsResumableAccountCreation()) {
+            $prepare();
+
+            return;
+        }
+
+        $username = strtolower((string) $account->getUsername());
+        $connection = $this->di['em']->getConnection();
+        if ($connection->isTransactionActive()) {
+            throw new \LogicException('Hosting provisioning requires a committed checkpoint before account creation.');
+        }
+        $lock = 'fb:hosting-account:' . hash('sha1', $serverId . ':' . $username);
+        if (!NamedLock::acquire($connection, $lock)) {
+            throw new InformationException('This hosting username is already being checked. Retry activation.');
+        }
+
+        try {
+            // A second order must not claim the same identity while a create request is unresolved.
+            if ($connection->fetchOne(
+                'SELECT 1 FROM service_hosting WHERE service_hosting_server_id = ? AND LOWER(username) = ? AND provisioning_step IS NOT NULL LIMIT 1',
+                [$serverId, $username],
+            ) !== false) {
+                throw new InformationException('This hosting username is already reserved by an unfinished setup.');
+            }
+            $prepare();
+        } finally {
+            NamedLock::release($connection, $lock);
+        }
     }
 
     public function action_delete(Order $order, bool $forceDelete = false): void
@@ -521,6 +585,7 @@ class Service implements InjectionAwareInterface
 
     public function changeAccountPlan(Order $order, ServiceHosting $model, ServiceHostingHp $hp): bool
     {
+        $this->assertProvisioningComplete($model);
         $model->setServiceHostingHp($hp);
         if ($this->_performOnService($order)) {
             $package = $this->getServerPackage($hp);
@@ -536,6 +601,7 @@ class Service implements InjectionAwareInterface
 
     public function changeAccountUsername(Order $order, ServiceHosting $model, $data): bool
     {
+        $this->assertProvisioningComplete($model);
         if (!isset($data['username']) || empty($data['username'])) {
             throw new InformationException('Account username is missing or is invalid');
         }
@@ -557,6 +623,7 @@ class Service implements InjectionAwareInterface
 
     public function changeAccountIp(Order $order, ServiceHosting $model, $data): bool
     {
+        $this->assertProvisioningComplete($model);
         if (!isset($data['ip']) || empty($data['ip'])) {
             throw new InformationException('Account IP address is missing or is invalid');
         }
@@ -577,6 +644,7 @@ class Service implements InjectionAwareInterface
 
     public function changeAccountDomain(Order $order, ServiceHosting $model, $data): bool
     {
+        $this->assertProvisioningComplete($model);
         if (
             !isset($data['tld']) || empty($data['tld'])
             || !isset($data['sld']) || empty($data['sld'])
@@ -602,6 +670,7 @@ class Service implements InjectionAwareInterface
 
     public function changeAccountPassword(Order $order, ServiceHosting $model, $data): bool
     {
+        $this->assertProvisioningComplete($model);
         if (
             !isset($data['password']) || !isset($data['password_confirm'])
             || $data['password'] != $data['password_confirm']
@@ -625,6 +694,7 @@ class Service implements InjectionAwareInterface
 
     public function sync(Order $order, ServiceHosting $model): bool
     {
+        $this->assertProvisioningComplete($model);
         [$adapter, $account] = $this->_getAM($model);
         $this->applySync($model, $adapter, $account);
 
@@ -632,6 +702,13 @@ class Service implements InjectionAwareInterface
         $this->di['logger']->info('Synchronizing hosting account {model_id} with server', ['model_id' => $model->getId()]);
 
         return true;
+    }
+
+    private function assertProvisioningComplete(ServiceHosting $model): void
+    {
+        if ($model->getProvisioningStep() !== null) {
+            throw new InformationException('This hosting account has an unfinished setup. Check the server and finish activation before managing it.');
+        }
     }
 
     private function applySync(ServiceHosting $model, \Server_Manager $adapter, \Server_Account $account): void
@@ -1658,6 +1735,7 @@ class Service implements InjectionAwareInterface
      */
     public function generateLoginUrl(ServiceHosting $model): string
     {
+        $this->assertProvisioningComplete($model);
         [$adapter, $account] = $this->_getAM($model);
 
         // IP-bound SSO is opt-in: only adapters declaring Server_SsoClientIpInterface
