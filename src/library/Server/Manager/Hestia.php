@@ -230,6 +230,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             }
         }
 
+        $pendingReloads = array_keys($domains);
         foreach ($domains as $component => $record) {
             if ($record !== null) {
                 continue;
@@ -237,7 +238,8 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
 
             $args = [$username, $domain];
             if ($component === 'web') {
-                $args = [...$args, '', 'no'];
+                // HestiaCP reloads the domain's PHP backend before saving the web record.
+                $args = [...$args, '', 'yes'];
             } elseif ($component === 'dns') {
                 // Leave the nameserver overrides empty and defer the reload until all records are present.
                 $args = [...$args, $this->domainIp($username, $domains['web'] ?? null), ...array_fill(0, 8, ''), 'no'];
@@ -250,10 +252,13 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             if ($domains[$component] === null) {
                 throw new Server_Exception('Could not verify the HestiaCP :component: domain after creation. Check the server before retrying.', [':component:' => $component]);
             }
+            if ($component === 'web' && $code === 0) {
+                $pendingReloads = array_diff($pendingReloads, ['web']);
+            }
         }
 
         // The records may already exist after a failed reload or a lost response.
-        foreach ($this->domainReloadCommands(array_keys($domains)) as $command) {
+        foreach ($this->domainReloadCommands($pendingReloads) as $command) {
             if ($this->provisioningWrite($this->commandParameters($command, ['yes'])) !== 0) {
                 throw new Server_Exception('HestiaCP could not apply the domain configuration using :command:. Check the server before retrying.', [':command:' => $command]);
             }
@@ -399,9 +404,6 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
     private function domainReloadCommands(array $components): array
     {
         $commands = [];
-        if (in_array('web', $components, true)) {
-            $commands[] = 'v-restart-web-backend';
-        }
         if (in_array('web', $components, true) || in_array('mail', $components, true)) {
             $commands[] = 'v-restart-web';
             $commands[] = 'v-restart-proxy';
