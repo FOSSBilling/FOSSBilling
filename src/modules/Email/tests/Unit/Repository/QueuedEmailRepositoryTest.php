@@ -125,7 +125,7 @@ test('ignores empty and malformed email queue filters', function (array $data): 
     'negative tries' => [['tries' => '-1']],
     'fractional tries' => [['tries' => '1.5']],
     'arrays instead of text' => [['recipient' => ['a'], 'subject' => ['b']]],
-    'impossible or misformatted dates' => [['date_from' => '2026-02-30', 'date_to' => '03/12/2026']],
+    'impossible or wrongly formatted dates' => [['date_from' => '2026-02-30', 'date_to' => '03/12/2026']],
 ]);
 
 test('the pending status filter includes legacy unsent rows', function (): void {
