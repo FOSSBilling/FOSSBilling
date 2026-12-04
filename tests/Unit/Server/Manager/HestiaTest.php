@@ -58,6 +58,8 @@ final class HestiaProvisioningFixture
     public ?string $suspendedComponent = null;
     public int $serviceInventoryReads = 0;
     public ?string $failedCommand = null;
+    public bool $webDirectoryExists = false;
+    public string $mailCreationTime = '12:00:01';
     public array $ips = ['192.0.2.1' => ['OWNER' => 'admin', 'NAT' => '198.51.100.1']];
     public array $limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => 'unlimited', 'MAIL_DOMAINS' => 'unlimited'];
 
@@ -124,6 +126,9 @@ final class HestiaProvisioningFixture
             expect($params['arg2'])->toBe('example.com');
             if ($command === 'v-add-web-domain') {
                 expect($params['arg4'])->toBe('yes');
+                if ($this->webDirectoryExists) {
+                    return $this->response('4', 4);
+                }
             } elseif ($command === 'v-add-dns-domain') {
                 expect($params['arg3'])->toBe('198.51.100.1')->and($params['arg12'])->toBe('no');
             } elseif ($command === 'v-add-mail-domain') {
@@ -167,6 +172,8 @@ final class HestiaProvisioningFixture
         $record = ['SUSPENDED' => 'no'];
         if ($component === 'web') {
             $record['IP'] = '192.0.2.1';
+        } elseif ($component === 'mail') {
+            $record += ['DATE' => '2026-01-01', 'TIME' => $this->mailCreationTime];
         }
 
         return $this->response(['example.com' => $record]);
@@ -203,7 +210,9 @@ test('Hestia checkpoints user creation before domain writes and resumes only mis
 
     $step = $identity = null;
     $checkpoint = function (string $next, string $confirmedIdentity) use (&$step, &$identity, $provider): void {
-        expect($provider->writes)->toBe(['v-add-user']);
+        if ($next === 'domain') {
+            expect($provider->writes)->toBe(['v-add-user']);
+        }
         $step = $next;
         $identity = $confirmedIdentity;
     };
@@ -223,34 +232,96 @@ test('Hestia checkpoints user creation before domain writes and resumes only mis
         'v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain',
         'v-restart-web', 'v-restart-proxy', 'v-restart-dns',
     ])
-        ->and($provider->serviceInventoryReads)->toBe(2);
+        ->and($provider->serviceInventoryReads)->toBe(2)
+        ->and($step)->toBe('mail-created');
 })->with([
     'web response lost, then client email and password change' => ['v-add-web-domain', true],
     'DNS response lost' => ['v-add-dns-domain'],
-    'mail response lost' => ['v-add-mail-domain'],
 ]);
 
-test('Hestia retries a failed service reload without recreating the stored domain', function (string $component, string $failedCommand, string $error, array $reloads): void {
+test('Hestia retries a failed service reload without recreating the stored domain', function (string $component, string $failedCommand, string $error, string $expectedStep, array $reloads): void {
     $provider = new HestiaProvisioningFixture();
     $provider->limits = array_fill_keys(array_keys($provider->limits), '0');
     $provider->limits[strtoupper($component) . '_DOMAINS'] = 'unlimited';
     $provider->failedCommand = $failedCommand;
     $adapter = $provider->adapter();
     $account = $provider->account()->setDomain('WWW.Example.Com.');
-    $identity = null;
-    $checkpoint = function (string $step, string $value) use (&$identity): void { $identity = $value; };
+    $step = $identity = null;
+    $checkpoint = function (string $next, string $value) use (&$step, &$identity): void {
+        $step = $next;
+        $identity = $value;
+    };
 
     expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(Server_Exception::class, $error);
-    expect($provider->domains)->toBe([$component]);
+    expect($provider->domains)->toBe([$component])->and($step)->toBe($expectedStep);
     $provider->writes = [];
     $provider->failedCommand = null;
-    $adapter->provisionWithCheckpoint($account, 'domain', $identity, $checkpoint);
+    $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint);
 
     expect($provider->writes)->toBe($reloads);
 })->with([
-    'DNS-only package' => ['dns', 'v-restart-dns', 'using v-restart-dns', ['v-restart-dns']],
-    'web-only package' => ['web', 'v-add-web-domain', 'Could not verify the HestiaCP web domain', ['v-restart-web', 'v-restart-proxy']],
+    'DNS-only package' => ['dns', 'v-restart-dns', 'using v-restart-dns', 'domain', ['v-restart-dns']],
+    'web-only package' => ['web', 'v-add-web-domain', 'Could not verify the HestiaCP web domain', 'domain', ['v-restart-web', 'v-restart-proxy']],
+    'mail-only package' => ['mail', 'v-restart-proxy', 'using v-restart-proxy', 'mail-created', ['v-restart-web', 'v-restart-proxy']],
 ]);
+
+test('Hestia stops before writes when mail creation was not confirmed', function (): void {
+    $provider = new HestiaProvisioningFixture();
+    $provider->loseResponse = 'v-add-mail-domain';
+    $adapter = $provider->adapter();
+    $account = $provider->account();
+    $step = $identity = null;
+    $checkpoint = function (string $next, string $value) use (&$step, &$identity): void {
+        $step = $next;
+        $identity = $value;
+    };
+
+    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(TransportException::class);
+    expect($provider->domains)->toContain('mail')->and($step)->toBe('domain');
+    $provider->writes = [];
+    expect(fn () => $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint))
+        ->toThrow(Server_Exception::class, 'mail domain whose creation was not confirmed')
+        ->and($provider->writes)->toBe([]);
+});
+
+test('Hestia does not apply a replacement mail domain using a saved confirmation', function (): void {
+    $provider = new HestiaProvisioningFixture();
+    $adapter = $provider->adapter();
+    $account = $provider->account();
+    $identity = null;
+    $adapter->provisionWithCheckpoint($account, null, null, function (string $step, string $value) use (&$identity): void {
+        if ($step === 'mail-created') {
+            $identity = $value;
+        }
+    });
+
+    $provider->mailCreationTime = '12:00:02';
+    $provider->writes = [];
+    expect(fn () => $adapter->provisionWithCheckpoint($account, 'mail-created', $identity, static function (): void {}))
+        ->toThrow(Server_Exception::class, 'domain setup changed after mail creation')
+        ->and($provider->writes)->toBe([]);
+});
+
+test('Hestia reports a leftover web directory without treating it as a configured domain', function (): void {
+    $provider = new HestiaProvisioningFixture();
+    $provider->limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => '0', 'MAIL_DOMAINS' => '0'];
+    $provider->webDirectoryExists = true;
+    $adapter = $provider->adapter();
+    $account = $provider->account();
+    $step = $identity = null;
+    $checkpoint = function (string $next, string $value) use (&$step, &$identity): void {
+        $step = $next;
+        $identity = $value;
+    };
+
+    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))
+        ->toThrow(Server_Exception::class, 'web domain conflict without a matching record')
+        ->and($step)->toBe('domain')
+        ->and($provider->domains)->toBe([]);
+    $provider->webDirectoryExists = false;
+    $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint);
+    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain', 'v-add-web-domain']);
+});
 
 test('Hestia leaves an unconfirmed user untouched after a lost create response', function (): void {
     $provider = new HestiaProvisioningFixture();

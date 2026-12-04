@@ -211,11 +211,12 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             if (!is_string($user['CONTACT'] ?? null) || strcasecmp($user['CONTACT'], (string) $account->getClient()->getEmail()) !== 0) {
                 throw new Server_Exception('The HestiaCP user could not be confirmed for this order. Check the server before retrying.');
             }
-            $identity = $this->accountIdentity($user, $username, $domain);
-            $checkpoint('domain', $identity);
-        } elseif ($step === 'domain' && $identity !== null) {
+            $accountIdentity = $this->accountIdentity($user, $username, $domain);
+            $checkpoint('domain', $accountIdentity);
+        } elseif (in_array($step, ['domain', 'mail-created'], true) && $identity !== null) {
             $user = $this->confirmedUser($account);
-            if (!hash_equals($identity, $this->accountIdentity($user, $username, $domain))) {
+            $accountIdentity = $this->accountIdentity($user, $username, $domain);
+            if ($step === 'domain' && !hash_equals($identity, $accountIdentity)) {
                 throw new Server_Exception('The HestiaCP user or requested domain changed during provisioning. Check the server before retrying.');
             }
         } else {
@@ -228,6 +229,16 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             if ($domains[$component] === null) {
                 $this->assertDomainUnclaimed($component, $domain);
             }
+        }
+
+        $mail = $domains['mail'] ?? null;
+        if ($step === 'mail-created') {
+            if ($mail === null || in_array(null, $domains, true) || !hash_equals($identity, $this->mailIdentity($accountIdentity, $mail))) {
+                throw new Server_Exception('The HestiaCP user or domain setup changed after mail creation. Check the server before retrying.');
+            }
+        } elseif ($mail !== null) {
+            // HestiaCP saves the mail record before configuring Exim and DKIM.
+            throw new Server_Exception('HestiaCP lists a mail domain whose creation was not confirmed. Review the mail domain on the server before retrying.');
         }
 
         $pendingReloads = array_keys($domains);
@@ -248,12 +259,21 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
                 $args = [...$args, 'no', 'yes', 'yes', '2048', 'no'];
             }
             $code = $this->provisioningWrite($this->commandParameters("v-add-$component-domain", $args));
+            if ($component === 'mail' && $code !== 0) {
+                throw new Server_Exception('HestiaCP did not confirm mail domain creation. Review the mail domain on the server before retrying.');
+            }
             $domains[$component] = in_array($code, [0, 4], true) ? $this->domainComponent($component, $username, $domain) : null;
             if ($domains[$component] === null) {
+                if ($component === 'web' && $code === 4) {
+                    throw new Server_Exception('HestiaCP reported a web domain conflict without a matching record. Check for a leftover web directory or configuration before retrying.');
+                }
+
                 throw new Server_Exception('Could not verify the HestiaCP :component: domain after creation. Check the server before retrying.', [':component:' => $component]);
             }
             if ($component === 'web' && $code === 0) {
                 $pendingReloads = array_diff($pendingReloads, ['web']);
+            } elseif ($component === 'mail') {
+                $checkpoint('mail-created', $this->mailIdentity($accountIdentity, $domains[$component]));
             }
         }
 
@@ -354,6 +374,15 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         }
 
         return hash('sha256', json_encode([$username, $user['DATE'], $user['TIME'], $domain], JSON_THROW_ON_ERROR));
+    }
+
+    private function mailIdentity(string $accountIdentity, array $mail): string
+    {
+        if (!is_string($mail['DATE'] ?? null) || $mail['DATE'] === '' || !is_string($mail['TIME'] ?? null) || $mail['TIME'] === '') {
+            throw new Server_Exception('The HestiaCP response did not identify the mail domain. Check the server before retrying.');
+        }
+
+        return hash('sha256', json_encode([$accountIdentity, $mail['DATE'], $mail['TIME']], JSON_THROW_ON_ERROR));
     }
 
     private function enabledDomainServices(): array
