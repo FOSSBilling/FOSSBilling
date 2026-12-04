@@ -133,7 +133,7 @@ class ClientRepository extends EntityRepository
                 ->setParameter('date_to', $dateTo);
         }
 
-        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        $search = is_string($data['search'] ?? null) || is_int($data['search'] ?? null) ? trim((string) $data['search']) : '';
         if ($search !== '') {
             if (is_numeric($search)) {
                 $qb->andWhere('(c.id = :search_id OR c.aid = :search_id)')

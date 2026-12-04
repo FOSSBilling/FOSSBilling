@@ -121,7 +121,7 @@ class SupportTicketRepository extends EntityRepository
                 ->setParameter('helpdesk_id', (int) $helpdeskId);
         }
 
-        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        $search = is_string($data['search'] ?? null) || is_int($data['search'] ?? null) ? trim((string) $data['search']) : '';
         if ($search !== '') {
             if (is_numeric($search)) {
                 $qb->andWhere('t.id = :ticket_id')

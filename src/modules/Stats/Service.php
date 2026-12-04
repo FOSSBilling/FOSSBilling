@@ -13,6 +13,7 @@ namespace Box\Mod\Stats;
 
 use Box\Mod\Invoice\Entity\Invoice;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Doctrine\SqlExpr;
 
 class Service implements InjectionAwareInterface
@@ -460,18 +461,15 @@ class Service implements InjectionAwareInterface
         $time_to = strtotime('+1 day');
 
         // Garbage input falls back to the defaults instead of collapsing to 1970.
-        if (!empty($data['date_from']) && is_scalar($data['date_from'])) {
-            $parsed = strtotime((string) $data['date_from']);
-            if ($parsed !== false) {
-                $time_from = $parsed;
-            }
+        // Impossible calendar dates are rejected by the parser; relative dates keep working.
+        $from = SearchQueryHelper::parseTimestamp($data['date_from'] ?? null);
+        if ($from !== null) {
+            $time_from = $from;
         }
 
-        if (!empty($data['date_to']) && is_scalar($data['date_to'])) {
-            $parsed = strtotime((string) $data['date_to']);
-            if ($parsed !== false) {
-                $time_to = $parsed;
-            }
+        $to = SearchQueryHelper::parseTimestamp($data['date_to'] ?? null);
+        if ($to !== null) {
+            $time_to = $to;
         }
 
         return [$time_from, $time_to];

@@ -45,6 +45,7 @@ test('parseFlexibleDateTime accepts relative and absolute dates', function (): v
     expect(SearchQueryHelper::parseFlexibleDateTime('2026-12-01', '00:00:00')?->format('Y-m-d H:i:s'))->toBe('2026-12-01 00:00:00');
     expect(SearchQueryHelper::parseFlexibleDateTime('2026-12-03', '23:59:59')?->format('Y-m-d H:i:s'))->toBe('2026-12-03 23:59:59');
     expect(SearchQueryHelper::parseFlexibleDateTime('-1 week', '00:00:00'))->toBeInstanceOf(DateTimeImmutable::class);
+    expect(SearchQueryHelper::parseFlexibleDateTime('2026-01-15 14:30', '00:00:00')?->format('Y-m-d H:i:s'))->toBe('2026-01-15 14:30:00');
 });
 
 test('parseFlexibleDateTime ignores empty and unparsable values', function (mixed $value): void {
@@ -56,4 +57,22 @@ test('parseFlexibleDateTime ignores empty and unparsable values', function (mixe
     'array' => [['2026-12-01']],
     'garbage' => ['not a date at all !!!'],
     'impossible date' => ['2026-02-30'],
+    'impossible date in prose' => ['February 30 2026'],
+]);
+
+test('parseTimestamp preserves valid input verbatim', function (): void {
+    expect(SearchQueryHelper::parseTimestamp('2026-01-15'))->toBe(strtotime('2026-01-15'));
+    expect(SearchQueryHelper::parseTimestamp('2026-01-15 14:30'))->toBe(strtotime('2026-01-15 14:30'));
+    expect(SearchQueryHelper::parseTimestamp('yesterday'))->toBe(strtotime('yesterday'));
+});
+
+test('parseTimestamp rejects malformed and impossible dates', function (mixed $value): void {
+    expect(SearchQueryHelper::parseTimestamp($value))->toBeNull();
+})->with([
+    'empty string' => [''],
+    'null' => [null],
+    'array' => [['2026-01-15']],
+    'garbage' => ['not a date at all !!!'],
+    'impossible date' => ['2026-02-30'],
+    'impossible date in prose' => ['February 30 2026'],
 ]);

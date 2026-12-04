@@ -577,10 +577,16 @@ test('stats date filters fall back to defaults on unparsable input', function ()
 
     $expectedFrom = date('Y-m-d', strtotime('-1 month'));
     $expectedTo = date('Y-m-d', strtotime('+1 day'));
-    $service->getRefunds(['date_from' => 'garbage!!!', 'date_to' => ['2026-01-15']]);
 
-    expect($captured['date_from'])->toBe($expectedFrom)
-        ->and($captured['date_to'])->toBe($expectedTo);
+    foreach ([
+        ['date_from' => 'garbage!!!', 'date_to' => ['2026-01-15']],
+        ['date_from' => '2026-02-30', 'date_to' => 'February 30 2026'],
+    ] as $badDates) {
+        $service->getRefunds($badDates);
+
+        expect($captured['date_from'])->toBe($expectedFrom)
+            ->and($captured['date_to'])->toBe($expectedTo);
+    }
 });
 
 test('gets income', function (): void {

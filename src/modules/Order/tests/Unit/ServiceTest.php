@@ -1777,11 +1777,10 @@ test('getSearchQuery ignores malformed dates', function (): void {
         'date_to' => ['2026-01-15'],
     ]);
 
-    expect($query)->not->toContain('co.created_at >=')
+    expect($query)->not->toContain('WHERE')
+        ->and($query)->not->toContain('co.created_at >=')
         ->and($query)->not->toContain('co.created_at <=')
-        ->and($bindings)->not->toHaveKey('date_from')
-        ->and($bindings)->not->toHaveKey('date_to')
-        ->and($bindings)->not->toHaveKey('created_at_start');
+        ->and($bindings)->toBe([]);
 });
 
 test('getSearchQuery treats blank search input as no filter', function (): void {
@@ -1792,8 +1791,9 @@ test('getSearchQuery treats blank search input as no filter', function (): void 
 
     [$query, $bindings] = $svc->getSearchQuery(['search' => '   ']);
 
-    expect($query)->not->toContain('LOWER(c.first_name)')
-        ->and($bindings)->not->toHaveKey('search');
+    expect($query)->not->toContain('WHERE')
+        ->and($query)->not->toContain('LOWER(c.first_name)')
+        ->and($bindings)->toBe([]);
 });
 
 test('getSearchQuery keeps client scope when action required filter is used', function (): void {

@@ -75,6 +75,18 @@ test('ignores malformed dates in client search', function (): void {
     expect($where)->toBe([]);
 });
 
+test('uses exact id matching for an integer smart search', function (): void {
+    $queryBuilder = Mockery::mock(QueryBuilder::class);
+    $queryBuilder->shouldReceive('andWhere')->once()->with('(c.id = :search_id OR c.aid = :search_id)')->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('setParameter')->once()->with('search_id', 42)->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('orderBy')->once()->andReturn($queryBuilder);
+
+    $repository = Mockery::mock(ClientRepository::class)->makePartial();
+    $repository->shouldReceive('createQueryBuilder')->once()->andReturn($queryBuilder);
+
+    expect($repository->getSearchQueryBuilder(['search' => 42]))->toBe($queryBuilder);
+});
+
 test('uses exact id matching for a numeric smart search', function (): void {
     $queryBuilder = Mockery::mock(QueryBuilder::class);
     $queryBuilder->shouldReceive('andWhere')->once()->with('(c.id = :search_id OR c.aid = :search_id)')->andReturn($queryBuilder);

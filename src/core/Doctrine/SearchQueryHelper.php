@@ -95,10 +95,62 @@ final class SearchQueryHelper
             return self::parseDate($value, $time);
         }
 
+        // Try the day-boundary default first, preserving the previous behavior
+        // for date-only and relative inputs; fall back to the raw input so an
+        // explicit time like "2026-01-15 14:30" is honored instead of dropped.
+        // Rollover warnings (e.g. February 30) reject the candidate.
+        foreach ([$value . ' ' . $time, $value] as $candidate) {
+            try {
+                $parsed = new \DateTimeImmutable($candidate);
+            } catch (\Exception) {
+                continue;
+            }
+
+            $errors = \DateTimeImmutable::getLastErrors();
+            if ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) {
+                continue;
+            }
+
+            return $parsed;
+        }
+
+        return null;
+    }
+
+    /**
+     * A Unix timestamp from freeform user input, or null when it cannot be parsed.
+     *
+     * Y-m-d input is validated strictly so an impossible date like 2026-02-30
+     * is rejected instead of rolling over into March; anything else goes
+     * through PHP's date parser (with rollover warnings rejected) so relative
+     * dates keep working. Time-of-day input is preserved verbatim.
+     */
+    public static function parseTimestamp(mixed $value): ?int
+    {
+        if (!is_scalar($value)) {
+            return null;
+        }
+
+        $value = trim((string) $value);
+        if ($value === '') {
+            return null;
+        }
+
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $value) === 1) {
+            return self::parseDate($value, '00:00:00')?->getTimestamp();
+        }
+
         try {
-            return new \DateTimeImmutable($value . ' ' . $time);
+            $parsed = new \DateTimeImmutable($value);
         } catch (\Exception) {
             return null;
         }
+
+        $errors = \DateTimeImmutable::getLastErrors();
+        if ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) {
+            return null;
+        }
+
+        return $parsed->getTimestamp();
     }
 }
