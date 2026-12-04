@@ -32,6 +32,21 @@ class QueuedEmail implements ArrayInterface, TimestampInterface
     public const STATUS_SENT = 'sent';
     public const STATUS_FAILED = 'failed';
     public const STATUS_UNSENT = 'unsent';
+    public const STATUS_SENDING = 'sending';
+
+    /**
+     * Every status a queued email row can hold.
+     *
+     * Used to allowlist the admin queue `status` filter so unknown values are
+     * ignored instead of constraining the query to rows that cannot exist.
+     */
+    public const array STATUSES = [
+        self::STATUS_PENDING,
+        self::STATUS_SENT,
+        self::STATUS_FAILED,
+        self::STATUS_UNSENT,
+        self::STATUS_SENDING,
+    ];
 
     #[ORM\Id]
     #[ORM\GeneratedValue]

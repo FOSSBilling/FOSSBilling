@@ -96,8 +96,8 @@ test('applies every filter the email queue search form sends', function (): void
     expect($where->getArrayCopy())->toBe([
         'q.id = :id',
         'q.status IN (:status)',
-        'q.recipient LIKE :recipient',
-        'q.subject LIKE :subject',
+        'q.recipient LIKE :recipient ESCAPE \'!\'',
+        'q.subject LIKE :subject ESCAPE \'!\'',
         'q.tries = :tries',
         'q.createdAt >= :date_from',
         'q.createdAt <= :date_to',
@@ -110,6 +110,7 @@ test('applies every filter the email queue search form sends', function (): void
     expect($parameters['tries'])->toBe(0);
     expect($parameters['date_from']->format('Y-m-d H:i:s'))->toBe('2026-12-01 00:00:00');
     expect($parameters['date_to']->format('Y-m-d H:i:s'))->toBe('2026-12-03 23:59:59');
+    expect($parameters['client_id'])->toBe(7);
 });
 
 test('ignores empty and malformed email queue filters', function (array $data): void {
@@ -126,6 +127,11 @@ test('ignores empty and malformed email queue filters', function (array $data): 
     'fractional tries' => [['tries' => '1.5']],
     'arrays instead of text' => [['recipient' => ['a'], 'subject' => ['b']]],
     'impossible or wrongly formatted dates' => [['date_from' => '2026-02-30', 'date_to' => '03/12/2026']],
+    'unknown status' => [['status' => 'deleted']],
+    'non-string status' => [['status' => ['pending']]],
+    'non-numeric client_id' => [['client_id' => 'abc']],
+    'zero client_id' => [['client_id' => '0']],
+    'negative client_id' => [['client_id' => '-3']],
 ]);
 
 test('the pending status filter includes legacy unsent rows', function (): void {
@@ -135,4 +141,20 @@ test('the pending status filter includes legacy unsent rows', function (): void 
 
     expect($where->getArrayCopy())->toBe(['q.status IN (:status)']);
     expect($parameters['status'])->toBe(['pending', 'unsent']);
+});
+
+test('escapes LIKE wildcards in the email queue search', function (): void {
+    [$repository, $where, $parameters] = queuedEmailRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder([
+        'recipient' => '100%_user!@example.com',
+        'subject' => '50% off_sale!',
+    ]);
+
+    expect($where->getArrayCopy())->toBe([
+        'q.recipient LIKE :recipient ESCAPE \'!\'',
+        'q.subject LIKE :subject ESCAPE \'!\'',
+    ]);
+    expect($parameters['recipient'])->toBe('%100!%!_user!!@example.com%');
+    expect($parameters['subject'])->toBe('%50!% off!_sale!!%');
 });

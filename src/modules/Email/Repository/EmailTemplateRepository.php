@@ -14,27 +14,48 @@ namespace Box\Mod\Email\Repository;
 use Box\Mod\Email\Entity\EmailTemplate;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class EmailTemplateRepository extends EntityRepository
 {
+    /**
+     * Build a QueryBuilder for the email template listing (admin UI).
+     *
+     * Accepted keys in `$data`:
+     *  - `id`       (int)     exact id match
+     *  - `code`     (string)  LIKE on the action code (`%`, `_` and the escape
+     *    character are matched literally)
+     *  - `category` (string)  LIKE on the category (same escaping as `code`)
+     *  - `enabled`  (bool)    filter by enabled state
+     *  - `type`     (string)  `custom` for custom templates, anything else for stock ones
+     *  - `search`   (string)  LIKE on action code, subject, content, category
+     *    or description (same escaping as `code`)
+     *
+     * Empty and malformed values are ignored.
+     */
     public function getSearchQueryBuilder(array $data): QueryBuilder
     {
         $qb = $this->createQueryBuilder('t');
 
         if (!empty($data['id'])) {
-            $qb->andWhere('t.id = :id')
-                ->setParameter('id', (int) $data['id']);
+            $id = filter_var($data['id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id !== false) {
+                $qb->andWhere('t.id = :id')
+                    ->setParameter('id', $id);
+            }
         }
 
-        if (!empty($data['code'])) {
-            $qb->andWhere('t.actionCode LIKE :code')
-               ->setParameter('code', '%' . $data['code'] . '%');
+        $code = is_string($data['code'] ?? null) ? trim($data['code']) : '';
+        if ($code !== '') {
+            $qb->andWhere('t.actionCode LIKE :code ESCAPE \'!\'')
+                ->setParameter('code', SearchQueryHelper::likeContains($code));
         }
 
-        if (!empty($data['category'])) {
-            $qb->andWhere('COALESCE(t.category, \'\') LIKE :category')
-                ->setParameter('category', '%' . $data['category'] . '%');
+        $category = is_string($data['category'] ?? null) ? trim($data['category']) : '';
+        if ($category !== '') {
+            $qb->andWhere('COALESCE(t.category, \'\') LIKE :category ESCAPE \'!\'')
+                ->setParameter('category', SearchQueryHelper::likeContains($category));
         }
 
         if (array_key_exists('enabled', $data) && $data['enabled'] !== '' && $data['enabled'] !== null) {
@@ -47,15 +68,10 @@ class EmailTemplateRepository extends EntityRepository
                 ->setParameter('is_custom', $data['type'] === 'custom');
         }
 
-        if (!empty($data['search'])) {
-            $search = '%' . $data['search'] . '%';
-            $qb->andWhere(
-                '(t.actionCode LIKE :search 
-                OR COALESCE(t.subject, \'\') LIKE :search 
-                OR COALESCE(t.content, \'\') LIKE :search 
-                OR COALESCE(t.category, \'\') LIKE :search 
-                OR COALESCE(t.description, \'\') LIKE :search)'
-            )->setParameter('search', $search);
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('(t.actionCode LIKE :search ESCAPE \'!\' OR COALESCE(t.subject, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.content, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.category, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.description, \'\') LIKE :search ESCAPE \'!\')')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         $sort = SortOptions::fromArray($data, [
