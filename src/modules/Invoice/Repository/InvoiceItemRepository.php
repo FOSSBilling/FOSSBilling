@@ -53,22 +53,32 @@ class InvoiceItemRepository extends EntityRepository
         return $this->findBy(['invoice' => $this->getEntityManager()->getReference(Invoice::class, $invoiceId)]);
     }
 
-    public function hasActivationInvoice(int $orderId): bool
+    /** @param list<string> $statuses */
+    public function hasActivationInvoice(int $orderId, array $statuses = []): bool
     {
         $connection = $this->getEntityManager()->getConnection();
         $legacy = self::normalizedLegacyPaidOrderReference($connection, 'rel_id');
         $reference = self::orderIdAsReference($connection, ':reference');
+        $params = [
+            'type' => InvoiceItem::TYPE_ORDER,
+            'task' => InvoiceItem::TASK_ACTIVATE,
+            'orderId' => $orderId,
+            'reference' => (string) $orderId,
+        ];
+        $statusFilter = '';
+        $types = [];
+        if ($statuses !== []) {
+            $params['statuses'] = $statuses;
+            $types['statuses'] = ArrayParameterType::STRING;
+            $statusFilter = ' AND status IN (:statuses)';
+        }
 
         return $connection->fetchOne(
             "SELECT 1 FROM invoice_item
              WHERE invoice_id IS NOT NULL AND type = :type AND task = :task
-               AND (order_id = :orderId OR (order_id IS NULL AND $legacy = $reference)) LIMIT 1",
-            [
-                'type' => InvoiceItem::TYPE_ORDER,
-                'task' => InvoiceItem::TASK_ACTIVATE,
-                'orderId' => $orderId,
-                'reference' => (string) $orderId,
-            ],
+               AND (order_id = :orderId OR (order_id IS NULL AND $legacy = $reference))$statusFilter LIMIT 1",
+            $params,
+            $types,
         ) !== false;
     }
 

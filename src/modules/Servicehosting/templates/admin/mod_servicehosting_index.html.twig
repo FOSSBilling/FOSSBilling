@@ -300,6 +300,14 @@
                                     </div>
                                     <div class="form-text">{{ 'Recommended: keep enabled unless your server uses a self-signed or otherwise invalid certificate.'|trans }}</div>
                                 </div>
+                                <div class="col-md-6" id="new-server-background-provisioning" hidden>
+                                    <label class="form-label" for="new-server-async-provisioning">{{ 'Background provisioning'|trans }}</label>
+                                    <select class="form-select" id="new-server-async-provisioning" name="async_provisioning" disabled>
+                                        <option value="1" selected>{{ 'Enabled'|trans }}</option>
+                                        <option value="0">{{ 'Disabled'|trans }}</option>
+                                    </select>
+                                    <div class="form-text">{{ 'Requires HTTPS and administrator access to both Plesk APIs.'|trans }}</div>
+                                </div>
                             </div>
                         </section>
                     </div>
@@ -390,6 +398,9 @@
         };
         var credentialsAnchor = document.getElementById('credentials-anchor');
         var manager = select.value;
+        var backgroundProvisioning = document.getElementById('new-server-background-provisioning');
+        backgroundProvisioning.hidden = manager !== 'Plesk';
+        document.getElementById('new-server-async-provisioning').disabled = backgroundProvisioning.hidden;
         var data = defaults.form.credentials.fields;
 
         var generatedFields = document.querySelectorAll('[data-generated-credential="true"]');

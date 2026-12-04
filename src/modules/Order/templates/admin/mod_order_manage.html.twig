@@ -163,13 +163,21 @@
                     {% block summary_actions %}
                         {% set order_actions %}
                     {% set addon_activation_attempt = order.addon_activation_attempt|default(null) %}
+                    {% set provisioning_retry_token = order.provisioning_retry_token|default(null) %}
                     {% if addon_activation_attempt and order.status in ['pending_setup', 'failed_setup', 'active'] %}
                     <a class="btn btn-outline-primary"
                         {{ fb_api_link({href: 'order/confirm_addon_activation'|api_url(query: {id: order.id, addon_activation_attempt: addon_activation_attempt}), modal: {type: 'confirm', title: 'Have you verified that the provider already activated this add-on?'|trans}, reload: true}) }}>
                         {{ 'Confirm already active'|trans }}
                     </a>
                     {% endif %}
-                    {% if order.status == 'pending_setup' or order.status == 'failed_setup' %}
+                    {% if provisioning_retry_token and order.provisioning_retry_on_invoice %}
+                    <a class="btn btn-outline-primary" href="{{ 'invoice/failed-items'|url }}">{{ 'Review failed invoice items'|trans }}</a>
+                    {% elseif provisioning_retry_token %}
+                    <a class="btn btn-warning"
+                        {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id, provisioning_retry_token: provisioning_retry_token}), modal: {type: 'confirm', title: 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>
+                        {{ 'Approve one retry'|trans }}
+                    </a>
+                    {% elseif order.status == 'pending_setup' or order.status == 'failed_setup' %}
                     <a class="btn btn-primary"
                         {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id, addon_activation_attempt: addon_activation_attempt}), modal: {type: 'confirm', title: addon_activation_attempt ? 'Have you confirmed that the provider did not activate this add-on?'|trans : 'Are you sure?'|trans}, reload: true}) }}>
                         <svg class="icon" width="24" height="24">

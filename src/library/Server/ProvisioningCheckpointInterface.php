@@ -10,8 +10,6 @@ declare(strict_types=1);
  */
 interface Server_ProvisioningCheckpointInterface
 {
-    /**
-     * @param Closure(string, string): void $checkpoint persist the next step and verified account identity before another write
-     */
-    public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint): void;
+    /** @param Closure(string, string, ?array=): void $checkpoint Persist the checkpoint before the next write. */
+    public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint, ?array $context = null): void;
 }

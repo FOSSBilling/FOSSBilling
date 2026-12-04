@@ -708,6 +708,11 @@ class Service implements InjectionAwareInterface
             $data['plugin'] = $hasProduct ? $productService->getProductPluginById($productId) : null;
             $product = $hasProduct ? $productService->getProductRepository()->find($productId) : null;
             $data['product_suspension_grace_days'] = $product instanceof Product ? $product->getSuspensionGraceDays() : null;
+            if ($model->getServiceType() === \Box\Mod\Product\Service::HOSTING && $model->getStatus() === Order::STATUS_FAILED_SETUP
+                && ($token = $this->di['mod_service']('Servicehosting')->getProvisioningRetryToken($model)) !== null) {
+                $data['provisioning_retry_token'] = $token;
+                $data['provisioning_retry_on_invoice'] = $this->mustRetryProvisioningFromInvoice($model, $product);
+            }
         }
 
         return $data;
@@ -1437,19 +1442,27 @@ class Service implements InjectionAwareInterface
         return !$order->isGroupAddon() && $this->supportsResumableActivation($order, $alreadyQueued);
     }
 
+    public function supportsQueuedHostingAddon(Order $parent, Order $addon): bool
+    {
+        $service = $addon->getServiceType() === \Box\Mod\Product\Service::HOSTING ? $this->getOrderService($addon) : null;
+        $hasCheckpoint = $service instanceof \Box\Mod\Servicehosting\Entity\ServiceHosting && $service->getProvisioningStep() !== null;
+
+        return $this->supportsQueuedHostingActivation($parent, alreadyQueued: $hasCheckpoint);
+    }
+
     /**
-     * Commit checkout and the job together.
+     * Commit the order changes and the activation job together.
      *
      * @param list<int> $addonOrderIds
      */
-    public function queueHostingActivation(Order $order, array $addonOrderIds = []): bool
+    public function queueHostingActivation(Order $order, array $addonOrderIds = [], bool $alreadyQueued = false): bool
     {
-        if (!$this->supportsQueuedHostingActivation($order)) {
+        if (!$this->supportsQueuedHostingActivation($order, $alreadyQueued)) {
             return false;
         }
 
         if (!$this->di['em']->getConnection()->isTransactionActive() || $order->getId() === null) {
-            throw new \LogicException('Queue hosting activation in the transaction that creates the order.');
+            throw new \LogicException('Queue hosting activation for a persisted order inside a transaction.');
         }
 
         if ($addonOrderIds !== []) {
@@ -1677,6 +1690,9 @@ class Service implements InjectionAwareInterface
 
     public function activateOrder(Order $order, $data = []): bool
     {
+        if (isset($data['provisioning_retry_token'])) {
+            return $this->requeueProvisioning($order, $data['provisioning_retry_token']);
+        }
         if (!empty($data['force']) && $order->getId() !== null) {
             $connection = $this->di['em']->getConnection();
             $name = 'fb:scheduled-cancel:' . $this->orderId($order);
@@ -1700,9 +1716,43 @@ class Service implements InjectionAwareInterface
         return $this->activateOrderWithLifecycleLock($order, $data);
     }
 
+    private function requeueProvisioning(Order $order, mixed $token): bool
+    {
+        return $this->withActivationLocks($order, $order->isGroupAddon(), function (?Order $parent) use ($order, $token): bool {
+            $product = $order->getProductId() === null ? null : $this->di['em']->find(Product::class, $order->getProductId());
+            if ($this->mustRetryProvisioningFromInvoice($order, $product)) {
+                throw new InformationException('Approve this hosting retry from the failed invoice item.');
+            }
+
+            return $this->di['em']->wrapInTransaction(function () use ($parent, $order, $token): bool {
+                $this->di['mod_service']('Servicehosting')->approveProvisioningRetry($order, $token);
+                $addons = $parent === null ? ($this->getDeferredHostingAddons($order) ?? []) : [$this->orderId($order)];
+                if (!$this->queueHostingActivation($parent ?? $order, $addons, alreadyQueued: true)) {
+                    throw new InformationException('The hosting order can no longer be queued.');
+                }
+
+                return true;
+            });
+        });
+    }
+
+    private function mustRetryProvisioningFromInvoice(Order $order, ?Product $product): bool
+    {
+        return ($product?->getSetup() === \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT || $order->isGroupAddon())
+            && $this->di['em']->getRepository(InvoiceItem::class)->hasActivationInvoice($this->orderId($order), [
+                InvoiceItem::STATUS_PENDING_SETUP, InvoiceItem::STATUS_QUEUED, InvoiceItem::STATUS_FAILED,
+            ]);
+    }
+
     private function activateOrderWithLifecycleLock(Order $order, $data): bool
     {
-        $activate = fn (?Order $parent = null): bool => $this->withLifecycleLock($order, function () use ($order, $data, $parent): bool {
+        return $this->withActivationLocks($order, isset($data['addon_activation_attempt']), fn (): bool => $this->activateOrderLocked($order, $data));
+    }
+
+    /** @param \Closure(?Order): bool $operation */
+    private function withActivationLocks(Order $order, bool $lockParent, \Closure $operation): bool
+    {
+        $activate = fn (?Order $parent = null): bool => $this->withLifecycleLock($order, function () use ($order, $operation, $parent): bool {
             $this->refreshLockedOrder($order);
             $this->assertOrderNotDeleting($order);
             if ($parent !== null) {
@@ -1712,9 +1762,9 @@ class Service implements InjectionAwareInterface
                 $this->assertOrderNotDeleting($parent);
             }
 
-            return $this->activateOrderLocked($order, $data);
+            return $operation($parent);
         });
-        if (!isset($data['addon_activation_attempt'])) {
+        if (!$lockParent) {
             return $activate();
         }
 

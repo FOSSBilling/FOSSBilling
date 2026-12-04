@@ -154,6 +154,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      *
      * @optional bool $force - Skip order status checking. Force activate even active order
      * @optional string $addon_activation_attempt - Attempt staff verified did not activate the add-on
+     * @optional string $provisioning_retry_token - Approve and queue one retry of a reviewed hosting setup attempt
      *
      * @return bool
      */

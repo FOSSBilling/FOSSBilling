@@ -620,6 +620,7 @@
     "service_hosting.id",
     "service_hosting.ip",
     "service_hosting.pass",
+    "service_hosting.provisioning_context",
     "service_hosting.provisioning_identity",
     "service_hosting.provisioning_step",
     "service_hosting.provisioning_target",

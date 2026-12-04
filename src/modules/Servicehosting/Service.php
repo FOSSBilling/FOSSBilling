@@ -322,7 +322,7 @@ class Service implements InjectionAwareInterface
                 throw new BaseException('Cannot resume provisioning without an account username.');
             }
             [$adapter, $account] = $this->_getAM($model);
-            if ($step === 'create') {
+            if ($step === 'create' || $model->getProvisioningContext() !== null) {
                 $account->setPassword(!empty($config['password']) ? $config['password'] : \FOSSBilling\Core\Security\Credential::generatePassword($serverManager->getPasswordLength(), true));
             }
             $this->provisionAccount($model, $adapter, $account);
@@ -492,10 +492,10 @@ class Service implements InjectionAwareInterface
             }
 
             if ($adapter instanceof \Server_ProvisioningCheckpointInterface && $model->getProvisioningStep() !== null) {
-                $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity) use ($model): void {
-                    $model->setProvisioningStep($nextStep)->setProvisioningIdentity($identity);
+                $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity, ?array $context = null) use ($model): void {
+                    $model->setProvisioningStep($nextStep)->setProvisioningIdentity($identity)->setProvisioningContext($context);
                     $this->di['em']->flush();
-                });
+                }, $model->getProvisioningContext());
             } elseif ($step !== null) {
                 $adapter->resumeAccountProvisioning($account, $step);
             } elseif ($model->getProvisioningStep() !== null) {
@@ -514,6 +514,38 @@ class Service implements InjectionAwareInterface
         $model->setProvisioningStep(null);
         $model->setProvisioningTarget(null);
         $model->setProvisioningIdentity(null);
+        $model->setProvisioningContext(null);
+    }
+
+    public function getProvisioningRetryToken(Order $order): ?string
+    {
+        if ($order->getServiceType() !== 'hosting' || $order->getStatus() !== Order::STATUS_FAILED_SETUP) {
+            return null;
+        }
+
+        $model = $this->di['mod_service']('order')->getOrderService($order);
+
+        return $model instanceof ServiceHosting ? ($model->getProvisioningContext()['retry_token'] ?? null) : null;
+    }
+
+    /** Call under the order lifecycle lock in the transaction that requeues activation. */
+    public function approveProvisioningRetry(Order $order, mixed $token): void
+    {
+        if ($order->getServiceType() !== 'hosting' || $order->getStatus() !== Order::STATUS_FAILED_SETUP) {
+            throw new InformationException('The hosting order is no longer awaiting review.');
+        }
+
+        $model = $this->_getOrderService($order);
+        $this->di['em']->refresh($model);
+        $context = $model->getProvisioningContext();
+        $current = $context['retry_token'] ?? null;
+        if ($current === null || !is_string($token) || !hash_equals($current, $token)) {
+            throw new InformationException('The hosting setup attempt changed. Review the order before approving a retry.');
+        }
+
+        unset($context['retry_token']);
+        $context['retry_approved'] = true;
+        $model->setProvisioningContext($context);
     }
 
     private function getProvisioningTarget(ServiceHosting $model): string
@@ -1283,7 +1315,9 @@ class Service implements InjectionAwareInterface
             throw new BaseException('Server manager :manager is not a valid server manager', [':manager' => $manager]);
         }
 
-        $this->validateServerProvisioningCredentials($manager, $data['config'] ?? [], $data['username'] ?? null, $data['accesshash'] ?? null);
+        $class = $this->di['server_manager_class']($manager);
+        $config = ($data['config'] ?? []) + ($class === null ? [] : $class::newServerConfig());
+        $this->validateServerProvisioningCredentials($manager, $config, $data['username'] ?? null, $data['accesshash'] ?? null);
         $model = new ServiceHostingServer();
         $model->setName($name);
         $model->setIp($ip);
@@ -1309,9 +1343,13 @@ class Service implements InjectionAwareInterface
         $model->setAccesshash($data['accesshash'] ?? null);
         $normalizedPort = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
         $model->setPort($normalizedPort !== null ? (string) $normalizedPort : null);
-        $model->setConfig($data['config'] ?? null);
+        $model->setConfig($config === [] ? ($data['config'] ?? null) : $config);
         $model->setPasswordLength(is_numeric($data['passwordLength'] ?? '') ? intval($data['passwordLength']) : null);
         $model->setSecure(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure'] ?? true));
+
+        if ($this->requiresProvisioningConnectionTest($manager, $config)) {
+            $this->testConnection($model);
+        }
 
         $this->di['em']->persist($model);
         $this->di['em']->flush();
@@ -1341,8 +1379,29 @@ class Service implements InjectionAwareInterface
         }
         $username = $this->normalizeCredential('username', $data['username'] ?? null, $model->getUsername(), $model->getId(), false);
         $accesshash = $this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), false);
+        $config = $data['config'] ?? $model->getConfig() ?? [];
+        $port = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
+        $secure = array_key_exists('secure', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure']) : $model->isSecure();
         if ($manager !== null) {
-            $this->validateServerProvisioningCredentials($manager, $data['config'] ?? $model->getConfig() ?? [], $username, $accesshash);
+            $this->validateServerProvisioningCredentials($manager, $config, $username, $accesshash);
+            if ($this->requiresProvisioningConnectionTest($manager, $config)) {
+                $existing = $this->getServerManagerOptions($model);
+                $updated = [
+                    'host' => $data['hostname'] ?? $model->getHostname(),
+                    'port' => $port ?? $existing['port'],
+                    'secure' => $secure,
+                    'username' => $username,
+                    'password' => $this->normalizeCredential('password', $data['password'] ?? null, $model->getPassword(), $model->getId(), false),
+                    'accesshash' => $accesshash,
+                ];
+                if ($manager !== $model->getManager()
+                    || !$this->requiresProvisioningConnectionTest($manager, $existing['config'])
+                    || array_replace($existing, $updated) !== $existing
+                    || \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['tls_verify'] ?? true, true)
+                        !== \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($existing['config']['tls_verify'] ?? true, true)) {
+                    $this->buildServerManager($manager, $updated + ['config' => $config] + $existing)->testConnection();
+                }
+            }
         }
 
         $model->setName($data['name'] ?? $model->getName());
@@ -1364,12 +1423,11 @@ class Service implements InjectionAwareInterface
         if (isset($data['manager'])) {
             $model->setManager($manager);
         }
-        $port = \FOSSBilling\Core\Utils\Normalizer::normalizePort($data['port'] ?? null);
         $model->setPort($port !== null ? (string) $port : $model->getPort());
         if (isset($data['config'])) {
             $model->setConfig($data['config']);
         }
-        $model->setSecure(array_key_exists('secure', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure']) : $model->isSecure());
+        $model->setSecure($secure);
         $model->setUsername($username);
         $model->setPassword($this->normalizeCredential('password', $data['password'] ?? null, $model->getPassword(), $model->getId(), true));
         $model->setAccesshash($this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), true));
@@ -1388,6 +1446,13 @@ class Service implements InjectionAwareInterface
         if ($class !== null && $class::isResumableAccountCreationEnabled($config)) {
             $class::validateResumableAccountCreationCredentials($username, $accesshash);
         }
+    }
+
+    private function requiresProvisioningConnectionTest(string $manager, array $config): bool
+    {
+        $class = $this->di['server_manager_class']($manager);
+
+        return $class !== null && $class::requiresProvisioningConnectionTest() && $class::isResumableAccountCreationEnabled($config);
     }
 
     /**
@@ -1425,22 +1490,30 @@ class Service implements InjectionAwareInterface
             throw new BaseException('Invalid server manager. Server was not configured properly.', null, 654);
         }
 
-        $config = [];
-        $config['ip'] = $model->getIp();
-        $config['host'] = $model->getHostname();
-        $config['port'] = \FOSSBilling\Core\Utils\Normalizer::normalizePort($model->getPort());
-        $config['config'] = [];
-        $config['config'] = $model->getConfig() ?? [];
-        $config['secure'] = $model->isSecure();
-        $config['username'] = $model->getUsername();
-        $config['password'] = $model->getPassword();
-        $config['accesshash'] = $model->getAccesshash();
-        $config['passwordLength'] = $model->getPasswordLength();
+        return $this->buildServerManager($model->getManager(), $this->getServerManagerOptions($model));
+    }
 
-        $manager = $this->di['server_manager']($model->getManager(), $config);
+    private function getServerManagerOptions(ServiceHostingServer $model): array
+    {
+        return [
+            'ip' => $model->getIp(),
+            'host' => $model->getHostname(),
+            'port' => \FOSSBilling\Core\Utils\Normalizer::normalizePort($model->getPort()),
+            'config' => $model->getConfig() ?? [],
+            'secure' => $model->isSecure(),
+            'username' => $model->getUsername(),
+            'password' => $model->getPassword(),
+            'accesshash' => $model->getAccesshash(),
+            'passwordLength' => $model->getPasswordLength(),
+        ];
+    }
+
+    private function buildServerManager(string $managerName, #[\SensitiveParameter] array $options): \Server_Manager
+    {
+        $manager = $this->di['server_manager']($managerName, $options);
 
         if (!$manager instanceof \Server_Manager) {
-            throw new BaseException('Server manager :adapter is invalid.', [':adapter' => $model->getManager()]);
+            throw new BaseException('Server manager :adapter is invalid.', [':adapter' => $managerName]);
         }
 
         return $manager;

@@ -142,14 +142,14 @@
                         <input class="form-control" type="text" name="userprefix" value="{{ server.config.userprefix|default('') }}" placeholder="{{ 'Prefix for created users (especially for database)'|trans }}">
                         <div class="form-text">{{ 'Some server managers may ignore this option due to limitations or requirements imposed by the control panel.'|trans }}</div>
                     </div>
-                    {% if server.manager == 'Hestia' %}
+                    {% if server.manager in ['Hestia', 'Plesk'] %}
                         <div class="col-lg-6">
-                            <label class="form-label" for="hestia-async-provisioning">{{ 'Background provisioning'|trans }}</label>
-                            <select class="form-select" id="hestia-async-provisioning" name="async_provisioning">
+                            <label class="form-label" for="async-provisioning">{{ 'Background provisioning'|trans }}</label>
+                            <select class="form-select" id="async-provisioning" name="async_provisioning">
                                 <option value="0"{% if not server.config.async_provisioning|default(false) %} selected{% endif %}>{{ 'Disabled'|trans }}</option>
                                 <option value="1"{% if server.config.async_provisioning|default(false) %} selected{% endif %}>{{ 'Enabled'|trans }}</option>
                             </select>
-                            <div class="form-text">{{ 'Requires a HestiaCP API profile with domain lookup and individual domain creation commands.'|trans }}</div>
+                            <div class="form-text">{% if server.manager == 'Hestia' %}{{ 'Requires a HestiaCP API profile with domain lookup and individual domain creation commands.'|trans }}{% else %}{{ 'Requires HTTPS and administrator access to both Plesk APIs.'|trans }}{% endif %}</div>
                         </div>
                     {% endif %}
                 </div>

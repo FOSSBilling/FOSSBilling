@@ -26,6 +26,8 @@ test('toApiArray conditional fields remain intentional', function (): void {
             'addon_activation_attempt' => ['if'],
             'plugin' => ['if'],
             'product_suspension_grace_days' => ['if'],
+            'provisioning_retry_token' => ['if'],
+            'provisioning_retry_on_invoice' => ['if'],
         ],
         'modules/Servicedomain/Service.php' => [
             'transfer_code' => ['if'],

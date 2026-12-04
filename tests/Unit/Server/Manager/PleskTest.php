@@ -2,25 +2,27 @@
 
 declare(strict_types=1);
 
-use PleskX\Api\Client;
-use PleskX\Api\Operator\Session;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
-function invokePleskCreateSubscriptionProps(Server_Manager_Plesk $manager, Server_Account $account, string $action): array
+function pleskManagerWithHttpClient(HttpClientInterface $client, array $config = []): Server_Manager_Plesk
 {
-    $reflection = new ReflectionClass($manager);
-    $method = $reflection->getMethod('createSubscriptionProps');
+    return new class($client, $config) extends Server_Manager_Plesk {
+        public function __construct(private readonly HttpClientInterface $client, array $config)
+        {
+            parent::__construct($config + ['host' => 'plesk.example.com', 'username' => 'admin', 'password' => 'secret', 'secure' => true]);
+        }
 
-    return $method->invokeArgs($manager, [$account, $action]);
+        public function getHttpClient(): HttpClientInterface
+        {
+            return $this->client;
+        }
+    };
 }
 
 beforeEach(function (): void {
-    $this->manager = new Server_Manager_Plesk([
-        'host' => 'plesk.example.com',
-        'username' => 'admin',
-        'password' => 'secret',
-    ]);
-
     $this->account = (new Server_Account())
         ->setUsername('example')
         ->setDomain('example.com')
@@ -30,143 +32,203 @@ beforeEach(function (): void {
         ->setPackage((new Server_Package())->setName('Business Hosting'));
 });
 
-test('createSubscriptionProps sends the settings directly under <add>, in schema order', function (): void {
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'add');
+test('Plesk creates a subscription with the requested plan and package settings', function (): void {
+    $this->account->getPackage()->setCustomValues(['nemailml' => '25', 'ssh' => 'on']);
+    $client = new MockHttpClient(static function (string $method, string $url, array $options): MockResponse {
+        $xml = simplexml_load_string($options['body']);
+        $add = $xml->webspace->add;
+        expect((string) $xml['version'])->toBe('1.6.9.1')
+            ->and(array_keys((array) $add))->toBe(['gen_setup', 'hosting', 'limits', 'permissions', 'plan-name'])
+            ->and((string) $add->gen_setup->htype)->toBe('vrt_hst')
+            ->and((string) $add->{'plan-name'})->toBe('Business Hosting')
+            ->and((string) $add->xpath('./hosting/vrt_hst/property[name="ftp_password"]/value')[0])->toBe('secret')
+            ->and((string) $add->xpath('./limits/limit[name="max_maillists"]/value')[0])->toBe('25')
+            ->and((string) $add->xpath('./permissions/permission[name="manage_not_chroot_shell"]/value')[0])->toBe('true');
 
-    expect($props)->toHaveKey('add')
-        ->and(array_keys($props['add']))->toBe(['gen_setup', 'hosting', 'limits', 'permissions', 'plan-name'])
-        ->and($props['add'])->not->toHaveKey('filter')
-        ->and($props['add'])->not->toHaveKey('values');
+        return new MockResponse('<packet><webspace><add><result><status>ok</status></result></add></webspace></packet>');
+    });
+
+    pleskManagerWithHttpClient($client)->setSubscription($this->account);
+    expect($client->getRequestsCount())->toBe(1);
 });
 
-test('createSubscriptionProps includes htype in gen_setup for the add action', function (): void {
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'add');
+test('Plesk updates only the package limits and permissions on the primary domain', function (): void {
+    $this->account->setReseller(true);
+    $package = (new Server_Package())->setQuota('500')->setCustomValues(['nemailml' => '0', 'cron' => '1']);
+    $client = new MockHttpClient([
+        new MockResponse('[{"id":7,"ascii_name":"example.com","base_domain_id":0}]'),
+        static function (string $method, string $url, array $options): MockResponse {
+            $data = json_decode($options['body'], true);
+            expect($method)->toBe('PUT')->and($url)->toEndWith('/api/v2/domains/7')
+                ->and(array_keys($data))->toBe(['limits', 'permissions'])
+                ->and($data['limits']['disk_space'])->toBe(500 * 1024 * 1024)
+                ->and($data['limits']['max_maillists'])->toBe(0)
+                ->and($data['permissions']['manage_crontab'])->toBeTrue()
+                ->and($data['permissions']['manage_maillists'])->toBeFalse();
 
-    expect(array_keys($props['add']['gen_setup']))->toBe(['name', 'owner-login', 'htype', 'ip_address'])
-        ->and($props['add']['gen_setup']['htype'])->toBe('vrt_hst');
-});
-
-test('createSubscriptionProps wraps the set action in filter and values, as Plesk requires', function (): void {
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'set');
-
-    expect($props)->toHaveKey('set')
-        ->and(array_keys($props['set']))->toBe(['filter', 'values'])
-        ->and(array_keys($props['set']['values']))->toBe(['gen_setup', 'hosting', 'limits', 'permissions']);
-});
-
-test('createSubscriptionProps filters the set action by domain name, not owner-login', function (): void {
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'set');
-
-    // 'owner-login' would match every webspace this customer owns, applying $values to all of
-    // them; 'name' (the domain) scopes the update to this one subscription.
-    expect($props['set']['filter'])->toBe(['name' => 'example.com']);
-});
-
-test('createSubscriptionProps omits htype from gen_setup for the set action', function (): void {
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'set');
-
-    expect($props['set']['values']['gen_setup'])->not->toHaveKey('htype');
-});
-
-test('createSubscriptionProps only sends the FTP password when creating a subscription', function (): void {
-    $addProps = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'add');
-    $setProps = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'set');
-    $addHostingProperties = array_column($addProps['add']['hosting']['vrt_hst']['property'], 'value', 'name');
-    $setHostingProperties = array_column($setProps['set']['values']['hosting']['vrt_hst']['property'], 'value', 'name');
-
-    expect($addHostingProperties['ftp_password'])->toBe('secret')
-        ->and($setHostingProperties)->not->toHaveKey('ftp_password');
-});
-
-test('createSubscriptionProps uses custom package limits and permissions', function (): void {
-    $this->account->getPackage()->setCustomValues([
-        'aftp' => 'true',
-        'cron' => '1',
-        'nemailml' => '25',
-        'spam' => 'yes',
-        'ssh' => 'on',
+            return new MockResponse('{"id":7}');
+        },
     ]);
 
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'add');
-    $limits = array_column($props['add']['limits']['limit'], 'value', 'name');
-    $permissions = array_column($props['add']['permissions']['permission'], 'value', 'name');
-
-    expect($limits['max_maillists'])->toBe('25')
-        ->and($permissions['manage_crontab'])->toBe('true')
-        ->and($permissions['manage_anonftp'])->toBe('true')
-        ->and($permissions['manage_maillists'])->toBe('true')
-        ->and($permissions['manage_not_chroot_shell'])->toBe('true')
-        ->and($permissions['manage_spamfilter'])->toBe('true');
+    expect(pleskManagerWithHttpClient($client)->changeAccountPackage($this->account, $package))->toBeTrue()
+        ->and($client->getRequestsCount())->toBe(2);
 });
 
-test('createSubscriptionProps disables mailing lists when the custom limit is zero', function (): void {
-    $this->account->getPackage()->setCustomValue('nemailml', '0');
-
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'add');
-    $limits = array_column($props['add']['limits']['limit'], 'value', 'name');
-    $permissions = array_column($props['add']['permissions']['permission'], 'value', 'name');
-
-    expect($limits['max_maillists'])->toBe(0)
-        ->and($permissions['manage_maillists'])->toBe('false');
-});
-
-test('createSubscriptionProps assigns the hosting plan name to the Plesk subscription on creation', function (): void {
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'add');
-
-    expect($props['add']['plan-name'])->toBe('Business Hosting');
-});
-
-test('createSubscriptionProps does not send plan-name on updates, since webspace/set has no plan node', function (): void {
-    $props = invokePleskCreateSubscriptionProps($this->manager, $this->account, 'set');
-
-    expect($props['set']['values'])->not->toHaveKey('plan-name');
-});
-
-test('getLoginUrl passes the trusted client IP to Plesk session creation', function (): void {
+test('Plesk single sign-on sends the client IP through REST', function (?string $explicitIp, string $expectedIp): void {
     $originalServer = $_SERVER;
     $originalTrustedProxies = Request::getTrustedProxies();
     $originalTrustedHeaderSet = Request::getTrustedHeaderSet();
+    $client = new MockHttpClient(static function (string $method, string $url, array $options) use ($expectedIp): MockResponse {
+        expect($method)->toBe('POST')
+            ->and($url)->toBe('https://plesk.example.com:8443/api/v2/server/session')
+            ->and(json_decode($options['body'], true))->toBe(['login' => 'example', 'user_ip' => $expectedIp]);
+
+        return new MockResponse('{"id":"session-id"}', ['http_code' => 201]);
+    });
+    $manager = pleskManagerWithHttpClient($client)->setSsoClientIp($explicitIp);
 
     try {
         $_SERVER['REMOTE_ADDR'] = '10.0.0.2';
         $_SERVER['HTTP_X_FORWARDED_FOR'] = '8.8.8.8';
         Request::setTrustedProxies(['10.0.0.2'], Request::HEADER_X_FORWARDED_FOR);
 
-        $session = Mockery::mock(Session::class);
-        $session->shouldReceive('create')
-            ->once()
-            ->with('example', '8.8.8.8')
-            ->andReturn('session-id');
-        $client = Mockery::mock(Client::class);
-        $client->shouldReceive('session')->once()->andReturn($session);
-
-        $clientProperty = new ReflectionProperty($this->manager, '_client');
-        $clientProperty->setValue($this->manager, $client);
-
-        expect($this->manager->getLoginUrl($this->account))
-            ->toBe('http://plesk.example.com:8443/enterprise/rsession_init.php?PHPSESSID=session-id');
+        expect($manager->getLoginUrl($this->account))
+            ->toBe('https://plesk.example.com:8443/enterprise/rsession_init.php?PLESKSESSID=session-id');
     } finally {
         $_SERVER = $originalServer;
         Request::setTrustedProxies($originalTrustedProxies, $originalTrustedHeaderSet);
     }
+})->with([
+    'trusted forwarded IP' => [null, '8.8.8.8'],
+    'configured client IP' => ['192.0.2.7', '192.0.2.7'],
+]);
+
+test('Plesk validates REST and XML permissions with the configured TLS policy', function (): void {
+    $operators = ['server', 'customer', 'reseller', 'service-plan', 'webspace'];
+    $responses = [
+        static function (string $method, string $url, array $options): MockResponse {
+            expect($method)->toBe('GET')->and($url)->toEndWith('/api/v2/server')
+                ->and($options['verify_peer'])->toBeTrue()->and($options['verify_host'])->toBeTrue();
+
+            return new MockResponse('{"panel_version":"18.0.82"}');
+        },
+        ...array_map(static fn (string $operator): Closure => static function (string $method, string $url, array $options) use ($operator): MockResponse {
+            expect($method)->toBe('POST')->and($url)->toEndWith('/enterprise/control/agent.php')
+                ->and($options['body'])->toContain("<$operator><get>")
+                ->and($options['verify_peer'])->toBeTrue()->and($options['verify_host'])->toBeTrue();
+            $result = $operator === 'server' ? '<status>ok</status><gen_info/>' : '<status>error</status><errcode>1013</errcode>';
+
+            return new MockResponse("<packet><$operator><get><result>$result</result></get></$operator></packet>");
+        }, $operators),
+    ];
+    $client = new MockHttpClient($responses);
+
+    expect(pleskManagerWithHttpClient($client, ['config' => ['async_provisioning' => true]])->testConnection())->toBeTrue()
+        ->and($client->getRequestsCount())->toBe(6);
 });
 
-test('getLoginUrl prefers the client IP set via setSsoClientIp over the request globals', function (): void {
-    expect($this->manager)->toBeInstanceOf(Server_SsoClientIpInterface::class);
+test('Plesk never treats an additional site as the subscription to delete', function (): void {
+    $client = new MockHttpClient(new MockResponse('[{"id":7,"ascii_name":"example.com","base_domain_id":1}]'));
+    $manager = pleskManagerWithHttpClient($client);
 
-    $this->manager->setSsoClientIp('192.0.2.7');
+    expect(fn () => $manager->deleteSubscription($this->account))->toThrow(Server_Exception::class, 'matching subscription');
+    expect($client->getRequestsCount())->toBe(1);
+});
 
-    $session = Mockery::mock(Session::class);
-    $session->shouldReceive('create')
-        ->once()
-        ->with('example', '192.0.2.7')
-        ->andReturn('session-id');
-    $client = Mockery::mock(Client::class);
-    $client->shouldReceive('session')->once()->andReturn($session);
+test('Plesk creates an inline reseller subscription with its own plan and dedicated IPv6 address', function (): void {
+    $this->account->setReseller(true);
+    $planGuid = '244eeabe-de5a-83db-257d-43587c85f65d';
+    $client = new MockHttpClient([
+        static function (string $method, string $url): MockResponse {
+            expect($method)->toBe('GET')->and($url)->toEndWith('/api/v2/server/ips');
 
-    $clientProperty = new ReflectionProperty($this->manager, '_client');
-    $clientProperty->setValue($this->manager, $client);
+            return new MockResponse('[{"ipv4":"192.0.2.10","type":"shared"},{"ipv6":"2001:db8::10","type":"exclusive"}]');
+        },
+        new MockResponse('<packet><reseller><add><result><status>ok</status></result></add></reseller></packet>'),
+        new MockResponse('<packet><reseller><get><result><status>ok</status><id>7</id><data><gen-info><login>example</login></gen-info></data></result></get></reseller></packet>'),
+        static function (string $method, string $url, array $options) use ($planGuid): MockResponse {
+            $packet = new SimpleXMLElement($options['body']);
+            $plan = $packet->{'service-plan'}->add;
+            expect((string) $plan->{'owner-id'})->toBe('7')
+                ->and((string) $plan->xpath('./permissions/permission[name="manage_quota"]/value')[0])->toBe('true');
 
-    expect($this->manager->getLoginUrl($this->account))
-        ->toBe('http://plesk.example.com:8443/enterprise/rsession_init.php?PHPSESSID=session-id');
+            return new MockResponse("<packet><service-plan><add><result><status>ok</status><guid>$planGuid</guid></result></add></service-plan></packet>");
+        },
+        static function (string $method, string $url, array $options) use ($planGuid): MockResponse {
+            $packet = new SimpleXMLElement($options['body']);
+            $subscription = $packet->webspace->add;
+            expect((string) $subscription->gen_setup->ip_address)->toBe('2001:db8::10')
+                ->and((string) $subscription->gen_setup->{'owner-id'})->toBe('7')
+                ->and((string) $subscription->{'plan-guid'})->toBe($planGuid);
+
+            return new MockResponse('<packet><webspace><add><result><status>ok</status></result></add></webspace></packet>');
+        },
+    ]);
+
+    expect(pleskManagerWithHttpClient($client)->createAccount($this->account))->toBeTrue();
+});
+
+test('Plesk keeps a partial subscription on hold and only recreates it after approval and removal', function (): void {
+    $this->account->setIp('2001:0db8:0:0:0:0:0:42');
+    $accountGuid = 'b47a8902-4ce9-4ad4-843e-23b08d507e2a';
+    $planGuid = '244eeabe-de5a-83db-257d-43587c85f65d';
+    $domainGuid = '6637ec24-8aa6-427e-9b09-e35104ebe251';
+    $accountMarker = '';
+    $subscriptionMarker = '';
+    $partial = true;
+    $writes = [];
+    $client = new MockHttpClient(
+        static function (string $method, string $url, array $options) use ($accountGuid, $planGuid, $domainGuid, &$accountMarker, &$subscriptionMarker, &$partial, &$writes): MockResponse {
+            $request = new SimpleXMLElement($options['body']);
+            $resource = $request->children()[0];
+            $operation = $resource->children()[0];
+            $operator = $resource->getName();
+            $action = $operation->getName();
+            $missing = '<status>error</status><errcode>1013</errcode>';
+            $response = match ($operator) {
+                'service-plan' => "<status>ok</status><guid>$planGuid</guid>",
+                'customer' => "<status>ok</status><id>2</id><data><gen_info><login>example</login><status>0</status><guid>$accountGuid</guid><external-id>$accountMarker</external-id></gen_info></data>",
+                'webspace' => $missing,
+            };
+            if ($action === 'add') {
+                $writes[] = $operator;
+                $subscriptionMarker = (string) $operation->gen_setup->{'external-id'};
+                $response = '<status>ok</status>';
+            } elseif ($operator === 'webspace' && $partial && isset($operation->filter->name)) {
+                $response = "<status>ok</status><data><gen_info><name>example.com</name><owner-id>2</owner-id><htype>none</htype><guid>$domainGuid</guid></gen_info></data>";
+            } elseif ($operator === 'webspace' && $subscriptionMarker !== '') {
+                $response = "<status>ok</status><data><gen_info><name>example.com</name><owner-id>2</owner-id><htype>vrt_hst</htype><status>0</status><dns_ip_address>203.0.113.5</dns_ip_address><guid>$domainGuid</guid><external-id>$subscriptionMarker</external-id></gen_info><hosting><vrt_hst><ip_address>2001:db8::42</ip_address></vrt_hst></hosting><subscriptions><subscription><plan><plan-guid>$planGuid</plan-guid></plan></subscription></subscriptions></data>";
+            }
+
+            return new MockResponse("<packet><$operator><$action><result>$response</result></$action></$operator></packet>");
+        },
+    );
+    $manager = pleskManagerWithHttpClient($client);
+    $checkpoint = static function (string $nextStep, string $nextIdentity, array $nextContext) use (&$step, &$identity, &$context): void {
+        $step = $nextStep;
+        $identity = $nextIdentity;
+        $context = $nextContext;
+        if (!isset($context['account'])) {
+            throw new LogicException('Stop after saving the initial checkpoint.');
+        }
+    };
+    $provision = function () use ($manager, $checkpoint, &$step, &$identity, &$context): void {
+        $manager->provisionWithCheckpoint($this->account, $step, $identity, $checkpoint, $context);
+    };
+    expect($provision)->toThrow(LogicException::class, 'initial checkpoint');
+    $accountMarker = Symfony\Component\Uid\Uuid::v5(Symfony\Component\Uid\Uuid::fromString($context['attempt']), 'account')->toRfc4122();
+    $context += ['account' => $accountGuid, 'pending' => 'subscription', 'retry_token' => 'review-token'];
+    expect($provision)->toThrow(Server_Exception::class, 'partial or conflicting')
+        ->and($writes)->toBe([]);
+
+    $partial = false;
+    expect($provision)->toThrow(Server_Exception::class, 'after an earlier request')
+        ->and($writes)->toBe([]);
+
+    $context['retry_approved'] = true;
+    $provision();
+    expect($writes)->toBe(['webspace'])
+        ->and($context['account'])->toBe($accountGuid)
+        ->and($context['subscription'])->toBe($domainGuid)
+        ->and($context)->not->toHaveKey('retry_token');
 });

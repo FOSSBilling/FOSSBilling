@@ -421,6 +421,58 @@ test('requeuing a failed WHM parent picks up its unattempted paid add-ons', func
         ->and(array_count_values($this->calls)['createacct'])->toBe(1);
 });
 
+test('an unpaid activation item does not block staff from retrying their own hosting activation', function (): void {
+    $em = $this->di['em'];
+    $em->find(Product::class, $this->order->getProductId())->setSetup(ProductService::SETUP_AFTER_PAYMENT);
+    $this->server->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $hosting = (new ServiceHosting())->setServiceHostingServer($this->server)->setProvisioningStep('plesk')
+        ->setProvisioningContext(['pending' => 'subscription', 'retry_token' => 'review-token']);
+    $em->persist($hosting);
+    $em->flush();
+    $this->order->setStatus(Order::STATUS_FAILED_SETUP)->setServiceId($hosting->getId());
+    $em->flush();
+
+    expect($this->di['mod_service']('Order')->activateOrder($this->order, ['provisioning_retry_token' => 'review-token']))->toBeTrue()
+        ->and($hosting->getProvisioningContext())->toBe(['pending' => 'subscription', 'retry_approved' => true])
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_PENDING_PAYMENT)
+        ->and($this->connection->fetchOne('SELECT queue_name FROM job_message'))->toBe('jobs');
+});
+
+test('a paid hosting add-on retry keeps its parent after background provisioning is disabled', function (): void {
+    $em = $this->di['em'];
+    [$addon, $addonItem] = addWhmInvoiceAddon($em, $this->order, $this->invoice);
+    $this->server->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $this->order->setStatus(Order::STATUS_ACTIVE);
+    $this->invoice->setStatus(Invoice::STATUS_PAID);
+    $addonItem->setStatus(InvoiceItem::STATUS_FAILED);
+    $hosting = (new ServiceHosting())->setServiceHostingServer($this->server)->setProvisioningStep('plesk')
+        ->setProvisioningContext(['pending' => 'subscription', 'retry_token' => 'review-token']);
+    $em->persist($hosting);
+    $em->flush();
+    $addon->setServiceType(ProductService::HOSTING)->setStatus(Order::STATUS_FAILED_SETUP)->setServiceId($hosting->getId());
+    $em->flush();
+
+    $item = $this->di['mod_service']('Invoice', 'InvoiceItem')->requeueItem($addonItem->getId(), 'review-token');
+
+    expect($item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($hosting->getProvisioningContext())->toBe(['pending' => 'subscription', 'retry_approved' => true])
+        ->and($this->connection->fetchOne('SELECT queue_name FROM job_message'))->toBe('jobs');
+    $this->order->setStatus(Order::STATUS_SUSPENDED);
+    $em->flush();
+    expect($this->di['job_queue']->run(1, 60))->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$addonItem->getId()]))->toBe(InvoiceItem::STATUS_PENDING_SETUP)
+        ->and($this->calls)->toBe([]);
+
+    $billing = $this->di['mod_service']('Invoice');
+    expect($billing->doBatchPaidInvoiceActivation())->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$addonItem->getId()]))->toBe(InvoiceItem::STATUS_PENDING_SETUP);
+
+    $em->find(Order::class, $this->order->getId())->setStatus(Order::STATUS_ACTIVE);
+    $em->flush();
+    expect($billing->doBatchPaidInvoiceActivation())->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$addonItem->getId()]))->toBe(InvoiceItem::STATUS_QUEUED);
+});
+
 test('an uncertain add-on attempt requires staff review and leaves its parent active', function (): void {
     [$addon, $addonItem] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);
     [$sibling] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);
