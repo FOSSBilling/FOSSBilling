@@ -2355,6 +2355,7 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
 
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_step');
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_target');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_identity');
     $di = container();
     $di['em'] = $em;
     $patcher = new FOSSBilling\Core\Update\Patcher();
@@ -2364,13 +2365,15 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
     expect($model->getUsername())->toBe('existing')
         ->and($model->getPass())->toBe('********')
         ->and($model->getProvisioningStep())->toBeNull()
-        ->and($model->getProvisioningTarget())->toBeNull();
-    $model->setProvisioningStep('setacls')->setProvisioningTarget(str_repeat('a', 64));
+        ->and($model->getProvisioningTarget())->toBeNull()
+        ->and($model->getProvisioningIdentity())->toBeNull();
+    $model->setProvisioningStep('domain')->setProvisioningTarget(str_repeat('a', 64))->setProvisioningIdentity(str_repeat('b', 64));
     $em->flush();
     $em->clear();
     $model = $em->find(ServiceHosting::class, $id);
-    expect($model->getProvisioningStep())->toBe('setacls')
-        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64));
+    expect($model->getProvisioningStep())->toBe('domain')
+        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64))
+        ->and($model->getProvisioningIdentity())->toBe(str_repeat('b', 64));
     $em->close();
 });
 

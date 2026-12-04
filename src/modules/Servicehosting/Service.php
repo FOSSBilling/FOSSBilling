@@ -381,7 +381,7 @@ class Service implements InjectionAwareInterface
         try {
             $class = $this->di['server_manager_class']($manager);
 
-            return $class !== null && $class::supportsResumableAccountCreation();
+            return $class !== null && $class::isResumableAccountCreationEnabled($server->getConfig() ?? []);
         } catch (\Throwable) {
             // A broken adapter is reported at activation, after the payment is recorded.
             return false;
@@ -487,7 +487,12 @@ class Service implements InjectionAwareInterface
         }
 
         try {
-            if ($step !== null) {
+            if ($adapter instanceof \Server_ProvisioningCheckpointInterface && $model->getProvisioningStep() !== null) {
+                $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity) use ($model): void {
+                    $model->setProvisioningStep($nextStep)->setProvisioningIdentity($identity);
+                    $this->di['em']->flush();
+                });
+            } elseif ($step !== null) {
                 $adapter->resumeAccountProvisioning($account, $step);
             } elseif ($adapter->createAccount($account) === false) {
                 throw new BaseException('The server manager did not create the hosting account.');
@@ -504,6 +509,7 @@ class Service implements InjectionAwareInterface
         $model->setUsername($account->getUsername());
         $model->setProvisioningStep(null);
         $model->setProvisioningTarget(null);
+        $model->setProvisioningIdentity(null);
     }
 
     private function getProvisioningTarget(ServiceHosting $model): string
@@ -531,8 +537,9 @@ class Service implements InjectionAwareInterface
             }
         };
 
-        $serverId = $model->getServiceHostingServer()?->getId();
-        if ($serverId === null || !$adapter::supportsResumableAccountCreation()) {
+        $server = $model->getServiceHostingServer();
+        $serverId = $server?->getId();
+        if ($serverId === null || !$adapter::isResumableAccountCreationEnabled($server->getConfig() ?? [])) {
             $prepare();
 
             return;

@@ -226,6 +226,12 @@ abstract class Server_Manager
         return false;
     }
 
+    /** Whether this server has enabled resumable provisioning for its configuration. */
+    public static function isResumableAccountCreationEnabled(array $config): bool
+    {
+        return static::supportsResumableAccountCreation();
+    }
+
     /**
      * Checks a new account before saving a creation checkpoint.
      * Returns true when the manager can reconcile an interrupted creation request.

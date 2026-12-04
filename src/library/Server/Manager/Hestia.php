@@ -8,8 +8,24 @@ declare(strict_types=1);
  * @copyright FOSSBilling (https://www.fossbilling.org)
  * @license   http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
-class Server_Manager_Hestia extends Server_Manager
+class Server_Manager_Hestia extends Server_Manager implements Server_ProvisioningCheckpointInterface
 {
+    private const DOMAIN_SERVICES = [
+        'web' => 'web server',
+        'dns' => 'dns server',
+        'mail' => 'mail server',
+    ];
+
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return true;
+    }
+
+    public static function isResumableAccountCreationEnabled(array $config): bool
+    {
+        return FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
+    }
+
     /**
      * Return server manager parameters.
      */
@@ -98,6 +114,12 @@ class Server_Manager_Hestia extends Server_Manager
      */
     public function testConnection(): bool
     {
+        if (self::isResumableAccountCreationEnabled($this->_config['config'] ?? [])) {
+            $this->enabledDomainServices();
+
+            return true;
+        }
+
         // Prepare POST query
         $postVars = [
             'cmd' => 'v-list-users',
@@ -136,52 +158,301 @@ class Server_Manager_Hestia extends Server_Manager
      */
     public function createAccount(Server_Account $account): bool
     {
-        $client = $account->getClient();
-
-        // Prepare POST query
-        $postVars = [
-            'cmd' => 'v-add-user',
-            'arg1' => $account->getUsername(),
-            'arg2' => $account->getPassword(),
-            'arg3' => $client->getEmail(),
-            'arg4' => $account->getPackage()->getName(),
-            'arg5' => trim((string) $client->getFullName()),
-        ];
-
-        // Make request and create user
-        $result1 = $this->request($postVars);
-        if (intval($result1) == 0) {
-            // Create Domain Prepare POST query
-            $postVars = [
-                'cmd' => 'v-add-domain',
-                'arg1' => $account->getUsername(),
-                'arg2' => $account->getDomain(),
-            ];
-            $result2 = $this->request($postVars);
-        } else {
-            $placeholders = [':action:' => __trans('create user'), ':type:' => 'HestiaCP'];
-
-            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+        if ($this->request($this->userCreateParameters($account)) !== 0) {
+            throw new Server_Exception('Could not create the hosting user in HestiaCP. Check the server logs.');
         }
 
-        if (intval($result2) !== 0) {
-            $postVars = [
-                'cmd' => 'v-delete-user',
-                'arg1' => $account->getUsername(),
-            ];
-
-            $result3 = $this->request($postVars);
-            if (intval($result3) !== 0) {
-                $placeholders = [':action1:' => __trans('delete domain'), ':action2:' => __trans('create domain'), ':type:' => 'HestiaCP'];
-
-                throw new Server_Exception('Failed to :action1: on the :type: server after failed to :action2:, check the error logs for further details', $placeholders);
+        if ($this->request($this->commandParameters('v-add-domain', [(string) $account->getUsername(), (string) $account->getDomain()])) !== 0) {
+            if ($this->request($this->commandParameters('v-delete-user', [(string) $account->getUsername()])) !== 0) {
+                throw new Server_Exception('HestiaCP could not remove the user after a domain setup error. Check the server logs.');
             }
-            $placeholders = [':action:' => __trans('create domain'), ':type:' => 'HestiaCP'];
 
-            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            throw new Server_Exception('HestiaCP could not create the hosting domain. Check the server logs.');
         }
 
         return true;
+    }
+
+    public function prepareAccountCreation(Server_Account $account): bool
+    {
+        if (!self::isResumableAccountCreationEnabled($this->_config['config'] ?? [])) {
+            return false;
+        }
+
+        $this->checkNewAccount($account);
+
+        return true;
+    }
+
+    public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint): void
+    {
+        $username = (string) $account->getUsername();
+        $domain = $this->provisioningDomain($account);
+
+        if ($step === null || $step === 'create') {
+            if ($step === 'create') {
+                $this->checkNewAccount($account);
+            }
+
+            $code = $this->provisioningWrite($this->userCreateParameters($account));
+            if ($code === 4) {
+                throw new Server_Exception('A HestiaCP user already exists for this username. Verify the user on the server before retrying.');
+            }
+            if ($code !== 0) {
+                throw new Server_Exception('Could not create the hosting user in HestiaCP. Check the server logs.');
+            }
+
+            $user = $this->confirmedUser($account);
+            $identity = $this->accountIdentity($user, $domain);
+            $checkpoint('domain', $identity);
+        } elseif ($step === 'domain' && $identity !== null) {
+            $user = $this->confirmedUser($account);
+            if (!hash_equals($identity, $this->accountIdentity($user, $domain))) {
+                throw new Server_Exception('The HestiaCP user or requested domain changed during provisioning. Check the server before retrying.');
+            }
+        } else {
+            throw new Server_Exception('Invalid HestiaCP provisioning checkpoint.');
+        }
+
+        $missing = [];
+        foreach ($this->requiredDomainComponents($user) as $component) {
+            if (!$this->domainComponentExists($component, $username, $domain)) {
+                $this->assertDomainUnclaimed($component, $domain);
+                $missing[] = $component;
+            }
+        }
+
+        foreach ($missing as $component) {
+            $args = [$username, $domain];
+            if ($component === 'dns') {
+                $args[] = $this->domainIp($username);
+            } elseif ($component === 'mail') {
+                // Match the defaults used by HestiaCP's combined domain command.
+                $args[] = 'no';
+            }
+            $code = $this->provisioningWrite($this->commandParameters("v-add-$component-domain", $args));
+            if (!in_array($code, [0, 4], true) || !$this->domainComponentExists($component, $username, $domain)) {
+                throw new Server_Exception('Could not verify the HestiaCP :component: domain after creation. Check the server before retrying.', [':component:' => $component]);
+            }
+        }
+    }
+
+    private function checkNewAccount(Server_Account $account): void
+    {
+        $username = (string) $account->getUsername();
+        if ($this->provisioningRead('v-list-user', [$username, 'json']) !== null) {
+            throw new Server_Exception('A HestiaCP user already exists for this username. Verify the user on the server before retrying.');
+        }
+
+        $package = $this->provisioningPackage($account);
+        $limits = $this->provisioningRecord('v-list-user-package', [$package, 'json'], $package);
+        if ($limits === null) {
+            throw new Server_Exception('The configured HestiaCP package does not exist.');
+        }
+
+        $domain = $this->provisioningDomain($account);
+        foreach ($this->requiredDomainComponents($limits) as $component) {
+            $this->assertDomainUnclaimed($component, $domain);
+            if ($this->domainComponentExists($component, $username, $domain)) {
+                throw new Server_Exception('A HestiaCP domain record already exists. Verify the domain before activating this order.');
+            }
+            if ($component === 'dns') {
+                $this->provisioningRead('v-list-user-ips', [$username, 'json']);
+            }
+        }
+    }
+
+    private function provisioningPackage(Server_Account $account): string
+    {
+        return $account->getPackage()->getName() ?: 'default';
+    }
+
+    private function provisioningDomain(Server_Account $account): string
+    {
+        $domain = idn_to_ascii(trim((string) $account->getDomain(), '.'));
+        if ($domain === false || $domain === '') {
+            throw new Server_Exception('The HestiaCP hosting domain is invalid.');
+        }
+
+        $domain = strtolower($domain);
+
+        // HestiaCP strips a leading www label before creating domain records.
+        return str_starts_with($domain, 'www.') ? substr($domain, 4) : $domain;
+    }
+
+    private function userCreateParameters(Server_Account $account): array
+    {
+        $client = $account->getClient();
+
+        return $this->commandParameters('v-add-user', [
+            (string) $account->getUsername(),
+            (string) $account->getPassword(),
+            (string) $client->getEmail(),
+            $this->provisioningPackage($account),
+            trim((string) $client->getFullName()),
+        ]);
+    }
+
+    private function confirmedUser(Server_Account $account): array
+    {
+        $username = (string) $account->getUsername();
+        $user = $this->provisioningRecord('v-list-user', [$username, 'json'], $username);
+        if ($user === null || ($user['ROLE'] ?? null) !== 'user' || ($user['SUSPENDED'] ?? null) !== 'no'
+            || ($user['PACKAGE'] ?? null) !== $this->provisioningPackage($account)
+            || !is_string($user['CONTACT'] ?? null) || strcasecmp($user['CONTACT'], (string) $account->getClient()->getEmail()) !== 0) {
+            throw new Server_Exception('The HestiaCP user could not be confirmed for this order. Check the server before retrying.');
+        }
+
+        return $user;
+    }
+
+    private function accountIdentity(array $user, string $domain): string
+    {
+        // A replacement user can have the same name, contact and package. Do not persist the reset key itself.
+        foreach (['RKEY', 'DATE', 'TIME'] as $field) {
+            if (!is_string($user[$field] ?? null) || $user[$field] === '') {
+                throw new Server_Exception('The HestiaCP response did not identify the hosting user.');
+            }
+        }
+
+        return hash('sha256', json_encode([$user['RKEY'], $user['DATE'], $user['TIME'], $domain], JSON_THROW_ON_ERROR));
+    }
+
+    private function enabledDomainServices(): array
+    {
+        $services = $this->provisioningJson('v-list-sys-services', ['json']);
+        $enabled = array_column($services ?? [], 'SYSTEM');
+        if ($enabled === []) {
+            throw new Server_Exception('Could not determine which HestiaCP domain services are enabled.');
+        }
+
+        return $enabled;
+    }
+
+    /** @return list<string> */
+    private function requiredDomainComponents(array $limits): array
+    {
+        $enabled = $this->enabledDomainServices();
+        $required = [];
+        foreach (self::DOMAIN_SERVICES as $component => $service) {
+            if (!in_array($service, $enabled, true)) {
+                continue;
+            }
+            $limit = $limits[strtoupper($component) . '_DOMAINS'] ?? null;
+            if (!is_string($limit) || ($limit !== 'unlimited' && !ctype_digit($limit))) {
+                throw new Server_Exception('Could not verify the HestiaCP package domain limits.');
+            }
+            if ($limit === 'unlimited' || (int) $limit > 0) {
+                $required[] = $component;
+            }
+        }
+        if ($required === []) {
+            throw new Server_Exception('The HestiaCP server and package do not allow any domains.');
+        }
+
+        return $required;
+    }
+
+    private function domainComponentExists(string $component, string $username, string $domain): bool
+    {
+        return $this->provisioningRecord("v-list-$component-domain", [$username, $domain, 'json'], $domain) !== null;
+    }
+
+    private function assertDomainUnclaimed(string $component, string $domain): void
+    {
+        // The search can also match a similar domain. Any candidate must be resolved before writing.
+        if ($this->provisioningRead('v-search-domain-owner', [$domain, $component]) !== null) {
+            throw new Server_Exception('HestiaCP reported a possible owner for the :component: domain. Verify the domain on the server before retrying.', [':component:' => $component]);
+        }
+    }
+
+    private function domainIp(string $username): string
+    {
+        $ips = $this->provisioningJson('v-list-user-ips', [$username, 'json']) ?? [];
+        ksort($ips, SORT_STRING);
+        $dedicated = array_filter($ips, static fn ($details): bool => ($details['OWNER'] ?? null) === $username);
+        $ip = array_key_first($dedicated ?: $ips);
+        $address = $ips[$ip]['NAT'] ?? '';
+        $address = $address !== '' ? $address : $ip;
+        if (!is_string($address) || filter_var($address, FILTER_VALIDATE_IP) === false) {
+            throw new Server_Exception('Could not determine the IP address for the HestiaCP DNS domain.');
+        }
+
+        return $address;
+    }
+
+    private function provisioningRecord(string $command, array $args, string $key): ?array
+    {
+        $records = $this->provisioningJson($command, $args);
+        if ($records === null) {
+            return null;
+        }
+        if (!is_array($records[$key] ?? null) || $records[$key] === []) {
+            throw new Server_Exception('HestiaCP returned a different or incomplete record for :command:. Check the server before retrying.', [':command:' => $command]);
+        }
+
+        return $records[$key];
+    }
+
+    private function provisioningJson(string $command, array $args): ?array
+    {
+        $body = $this->provisioningRead($command, $args);
+        if ($body === null) {
+            return null;
+        }
+
+        $data = json_decode($body, true);
+        if (!is_array($data)) {
+            throw new Server_Exception('HestiaCP returned an invalid response for :command:.', [':command:' => $command]);
+        }
+
+        return $data;
+    }
+
+    private function provisioningRead(string $command, array $args): ?string
+    {
+        [$status, $code, $body] = $this->provisioningResponse($this->commandParameters($command, $args), returnCode: false);
+        if ($status === 400 && $code === '3') {
+            return null;
+        }
+        if ($status !== 200 || $code !== '0' || $body === '') {
+            throw new Server_Exception('HestiaCP did not confirm the result of :command:. Check the server before retrying.', [':command:' => $command]);
+        }
+
+        return $body;
+    }
+
+    private function provisioningWrite(array $params): int
+    {
+        [$status, $code, $body] = $this->provisioningResponse($params, returnCode: true);
+        if ($status !== 200 || $body !== $code || !ctype_digit($body)) {
+            throw new Server_Exception('HestiaCP did not confirm the result of :command:. Check the server before retrying.', [':command:' => $params['cmd']]);
+        }
+
+        return (int) $body;
+    }
+
+    /** @return array{int, ?string, string} */
+    private function provisioningResponse(array $params, bool $returnCode): array
+    {
+        $response = $this->sendRequest($params, $returnCode);
+        $status = $response->getStatusCode();
+        $code = $response->getHeaders(false)['hestia-exit-code'][0] ?? null;
+        if ($status === 401 && $code === '10') {
+            throw new Server_Exception('The HestiaCP API key cannot run :command:. Check the API profile for asynchronous provisioning.', [':command:' => $params['cmd']]);
+        }
+
+        return [$status, $code, trim($response->getContent(false))];
+    }
+
+    private function commandParameters(string $command, array $args): array
+    {
+        $params = ['cmd' => $command];
+        foreach ($args as $index => $argument) {
+            $params['arg' . ($index + 1)] = $argument;
+        }
+
+        return $params;
     }
 
     /**
@@ -344,13 +615,26 @@ class Server_Manager_Hestia extends Server_Manager
     /**
      * @throws Server_Exception
      */
-    private function request($params): mixed
+    private function request(array $params): int
+    {
+        $body = trim($this->sendRequest($params, returnCode: true)->getContent());
+        if (!ctype_digit($body)) {
+            throw new Server_Exception('HestiaCP did not confirm the result of :command:. Check the server before retrying.', [':command:' => $params['cmd']]);
+        }
+        if ($body !== '0') {
+            $this->getLog()->error('HestiaCP returned exit code {code} for {command}.', ['code' => $body, 'command' => $params['cmd']]);
+        }
+
+        return (int) $body;
+    }
+
+    private function sendRequest(array $params, bool $returnCode): Symfony\Contracts\HttpClient\ResponseInterface
     {
         $verifyTls = FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
         $host = 'https://' . $this->_config['host'] . ':' . $this->getPort() . '/api/';
 
         // Set return code to yes
-        $params['returncode'] = 'yes';
+        $params['returncode'] = $returnCode ? 'yes' : 'no';
 
         // Server credentials
         if ($this->_config['accesshash'] != '' && $this->_config['username'] != '') {
@@ -369,18 +653,8 @@ class Server_Manager_Hestia extends Server_Manager
             'timeout' => 120,
         ]);
 
-        $response = $client->request('POST', $host, [
+        return $client->request('POST', $host, [
             'body' => $params,
         ]);
-
-        $result = $response->getContent();
-
-        if (str_contains($result, 'Error')) {
-            throw new Server_Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'HestiaCP']);
-        } elseif (intval($result) !== 0) {
-            $this->getLog()->error("HestiaCP returned error code $result for the " . $params['cmd'] . ' command');
-        }
-
-        return $result;
     }
 }

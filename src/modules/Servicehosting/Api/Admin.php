@@ -238,6 +238,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * @optional string $passwordLength - password length for generated accounts
      * @optional bool $secure - flag to define whether to use secure connection (https) to server or not (http)
      * @optional bool $tls_verify - flag to define whether to verify TLS certificates when calling server APIs
+     * @optional bool $async_provisioning - opt in to HestiaCP background provisioning
      * @optional bool $active - flag to enable/disable server
      *
      * @return int - server id
@@ -259,6 +260,9 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             'userprefix' => $data['userprefix'] ?? null,
             'tls_verify' => \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['tls_verify'] ?? true, true),
         ];
+        if (isset($data['async_provisioning'])) {
+            $data['config']['async_provisioning'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['async_provisioning']);
+        }
 
         return (int) $service->createServer($data['name'], $data['ip'], $data['manager'], $data);
     }
@@ -331,6 +335,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * @optional string $passwordLength - password length for generated accounts
      * @optional bool $secure - flag to define whether to use secure connection (https) to server or not (http)
      * @optional bool $tls_verify - flag to define whether to verify TLS certificates when calling server APIs
+     * @optional bool $async_provisioning - opt in to HestiaCP background provisioning
      * @optional bool $active - flag to enable/disable server
      *
      * @throws \FOSSBilling\Core\Exception\BaseException
@@ -348,6 +353,9 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $data['config'] = $existingConfig;
         $data['config']['userprefix'] = $data['userprefix'] ?? ($existingConfig['userprefix'] ?? null);
         $data['config']['tls_verify'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['tls_verify'] ?? ($existingConfig['tls_verify'] ?? true), true);
+        if (isset($data['async_provisioning'])) {
+            $data['config']['async_provisioning'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['async_provisioning']);
+        }
 
         $updated = (bool) $service->updateServer($model, $data);
 

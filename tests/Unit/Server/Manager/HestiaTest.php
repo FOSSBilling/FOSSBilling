@@ -2,9 +2,12 @@
 
 declare(strict_types=1);
 
+use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+
+// cspell:words RKEY
 
 test('Hestia rejects missing hostnames during initialization', function (array $config): void {
     expect(fn () => new Server_Manager_Hestia($config))->toThrow(
@@ -42,3 +45,179 @@ test('Hestia connects to a configured host', function (string $host, ?int $port)
     'hostname with default port' => ['hestia.example.com', null],
     'IP host with custom port' => ['192.0.2.1', 8443],
 ]);
+
+final class HestiaProvisioningFixture
+{
+    public array $writes = [];
+    public array $domains = [];
+    public ?array $user = null;
+    public ?string $loseResponse = null;
+    public ?string $denyCommand = null;
+    public ?string $lookalike = null;
+    public ?string $foreignComponent = null;
+    public array $limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => 'unlimited', 'MAIL_DOMAINS' => 'unlimited'];
+
+    public function adapter(bool $async = true): Server_Manager_Hestia
+    {
+        $http = new MockHttpClient(function (string $method, string $url, array $options): MockResponse {
+            parse_str($options['body'], $params);
+            $command = $params['cmd'];
+            if ($command === $this->denyCommand) {
+                return $this->response('Permission denied', 10, 401);
+            }
+
+            return match ($command) {
+                'v-list-user' => $this->user === null ? $this->missing() : $this->response(['example' => $this->user + $this->limits]),
+                'v-list-user-package' => $this->response(['default' => $this->limits]),
+                'v-list-sys-services' => $this->response([
+                    'apache2' => ['SYSTEM' => 'web server'],
+                    'bind9' => ['SYSTEM' => 'dns server'],
+                    'mail' => ['SYSTEM' => 'mail server'],
+                ]),
+                'v-list-user-ips' => $this->user === null ? $this->missing() : $this->response(['192.0.2.1' => ['OWNER' => 'admin', 'NAT' => '198.51.100.1']]),
+                'v-search-domain-owner' => $params['arg2'] === $this->foreignComponent ? $this->response('other-user') : $this->missing(),
+                'v-list-web-domain', 'v-list-dns-domain', 'v-list-mail-domain' => $this->domain(substr($command, 7, -7)),
+                'v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain' => $this->write($params),
+            };
+        });
+
+        return new class($http, $async) extends Server_Manager_Hestia {
+            public function __construct(private readonly HttpClientInterface $http, bool $async)
+            {
+                parent::__construct(['host' => 'hestia.example.com', 'config' => ['async_provisioning' => $async]]);
+            }
+
+            public function getHttpClient(): HttpClientInterface
+            {
+                return $this->http;
+            }
+        };
+    }
+
+    public function account(): Server_Account
+    {
+        return (new Server_Account())
+            ->setUsername('example')->setPassword('test-password')->setDomain('example.com')
+            ->setClient((new Server_Client())->setEmail('client@example.com'))
+            ->setPackage((new Server_Package())->setName('default'));
+    }
+
+    private function write(array $params): MockResponse
+    {
+        $command = $params['cmd'];
+        $this->writes[] = $command;
+
+        if ($command === 'v-add-user') {
+            $this->user = [
+                'PACKAGE' => $params['arg4'], 'CONTACT' => $params['arg3'], 'ROLE' => 'user', 'SUSPENDED' => 'no',
+                'RKEY' => 'test-account-key', 'DATE' => '2026-01-01', 'TIME' => '12:00:00',
+            ];
+        } else {
+            expect($params['arg2'])->toBe('example.com');
+            if ($command === 'v-add-dns-domain') {
+                expect($params['arg3'])->toBe('198.51.100.1');
+            }
+            $this->domains[] = substr($command, 6, -7);
+        }
+
+        if ($command === $this->loseResponse) {
+            throw new TransportException('The response was lost');
+        }
+
+        return $this->response('0');
+    }
+
+    private function domain(string $component): MockResponse
+    {
+        if ($component === $this->lookalike) {
+            return $this->response(['similar.example.com' => ['SUSPENDED' => 'no']]);
+        }
+
+        return in_array($component, $this->domains, true) ? $this->response(['example.com' => ['SUSPENDED' => 'no']]) : $this->missing();
+    }
+
+    private function missing(): MockResponse
+    {
+        return $this->response('Does not exist', 3, 400);
+    }
+
+    private function response(array|string $body, int $code = 0, int $status = 200): MockResponse
+    {
+        return new MockResponse(is_array($body) ? json_encode($body, JSON_THROW_ON_ERROR) : $body, [
+            'http_code' => $status, 'response_headers' => ["Hestia-Exit-Code: $code"],
+        ]);
+    }
+}
+
+test('Hestia background provisioning is opt-in and checks permissions before writing', function (): void {
+    $provider = new HestiaProvisioningFixture();
+    $account = $provider->account();
+    expect($provider->adapter(async: false)->prepareAccountCreation($account))->toBeFalse();
+
+    $provider->denyCommand = 'v-list-dns-domain';
+    expect(fn () => $provider->adapter()->prepareAccountCreation($account))->toThrow(Server_Exception::class, 'API key cannot run v-list-dns-domain')
+        ->and($provider->writes)->toBe([]);
+});
+
+test('Hestia checkpoints user creation before domain writes and resumes only missing components', function (string $lostResponse): void {
+    $provider = new HestiaProvisioningFixture();
+    $adapter = $provider->adapter();
+    $account = $provider->account();
+    $provider->loseResponse = $lostResponse;
+
+    $step = $identity = null;
+    $checkpoint = function (string $next, string $confirmedIdentity) use (&$step, &$identity, $provider): void {
+        expect($provider->writes)->toBe(['v-add-user']);
+        $step = $next;
+        $identity = $confirmedIdentity;
+    };
+    expect($adapter->prepareAccountCreation($account))->toBeTrue();
+    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(TransportException::class);
+    expect($step)->toBe('domain')->and($identity)->toHaveLength(64);
+
+    $provider->loseResponse = null;
+    $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint);
+    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain']);
+})->with(['v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain']);
+
+test('Hestia leaves an unconfirmed user untouched after a lost create response', function (): void {
+    $provider = new HestiaProvisioningFixture();
+    $adapter = $provider->adapter();
+    $account = $provider->account();
+    $provider->loseResponse = 'v-add-user';
+    $checkpoint = fn () => throw new LogicException('An uncertain user must not be saved as confirmed');
+
+    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(TransportException::class);
+    expect(fn () => $adapter->provisionWithCheckpoint($account, 'create', null, $checkpoint))->toThrow(Server_Exception::class, 'user already exists')
+        ->and($provider->writes)->toBe(['v-add-user']);
+});
+
+test('Hestia refuses to finish a domain for an unverified record', function (string $conflict, string $error): void {
+    $provider = new HestiaProvisioningFixture();
+    $adapter = $provider->adapter();
+    $account = $provider->account();
+    $provider->loseResponse = 'v-add-web-domain';
+    $identity = null;
+    $checkpoint = function (string $step, string $value) use (&$identity): void { $identity = $value; };
+
+    expect(fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint))->toThrow(TransportException::class);
+    match ($conflict) {
+        'user' => $provider->user['RKEY'] = 'replacement-key',
+        'lookalike' => $provider->lookalike = 'dns',
+        'foreign' => $provider->foreignComponent = 'mail',
+    };
+    expect(fn () => $adapter->provisionWithCheckpoint($account, 'domain', $identity, $checkpoint))->toThrow(Server_Exception::class, $error)
+        ->and($provider->writes)->toBe(['v-add-user', 'v-add-web-domain']);
+})->with([
+    ['user', 'user or requested domain changed'],
+    ['lookalike', 'different or incomplete record'],
+    ['foreign', 'possible owner'],
+]);
+
+test('Hestia skips domain components excluded by the package', function (): void {
+    $provider = new HestiaProvisioningFixture();
+    $provider->limits['DNS_DOMAINS'] = $provider->limits['MAIL_DOMAINS'] = '0';
+    $provider->adapter()->provisionWithCheckpoint($provider->account()->setDomain('WWW.Example.Com.'), null, null, static function (): void {});
+
+    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain']);
+});
