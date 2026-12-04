@@ -22,13 +22,18 @@ test('Hestia rejects missing hostnames during initialization', function (array $
     'IP without hostname' => [['ip' => '192.0.2.1']],
 ]);
 
-test('Hestia connects to a configured host', function (string $host, ?int $port): void {
-    $response = new MockResponse('0');
+test('Hestia connects to a configured host', function (string $host, ?int $port, bool $async = false): void {
+    $response = $async
+        ? new MockResponse('{"apache2":{"SYSTEM":"web server"}}', ['response_headers' => ['Hestia-Exit-Code: 0']])
+        : new MockResponse('0');
     $client = new MockHttpClient($response);
-    $manager = new class($client, $host, $port) extends Server_Manager_Hestia {
-        public function __construct(private readonly HttpClientInterface $httpClient, string $host, ?int $port)
+    $manager = new class($client, $host, $port, $async) extends Server_Manager_Hestia {
+        public function __construct(private readonly HttpClientInterface $httpClient, string $host, ?int $port, bool $async)
         {
-            parent::__construct(['host' => $host, 'port' => $port, 'username' => 'test-user', 'accesshash' => 'test-key']);
+            parent::__construct([
+                'host' => $host, 'port' => $port, 'username' => 'test-user', 'accesshash' => 'test-key',
+                'config' => ['async_provisioning' => $async],
+            ]);
         }
 
         public function getHttpClient(): HttpClientInterface
@@ -41,9 +46,14 @@ test('Hestia connects to a configured host', function (string $host, ?int $port)
         ->and($manager->testConnection())->toBeTrue();
     expect($response->getRequestMethod())->toBe('POST')
         ->and($response->getRequestUrl())->toBe('https://' . $host . ':' . ($port ?? 8083) . '/api/');
+    if ($async) {
+        parse_str($response->getRequestOptions()['body'], $params);
+        expect($params)->toMatchArray(['access_key' => 'test-user', 'secret_key' => 'test-key']);
+    }
 })->with([
     'hostname with default port' => ['hestia.example.com', null],
     'IP host with custom port' => ['192.0.2.1', 8443],
+    'background provisioning with access key' => ['hestia.example.com', null, true],
 ]);
 
 final class HestiaProvisioningFixture
@@ -69,7 +79,6 @@ final class HestiaProvisioningFixture
         $http = new MockHttpClient(function (string $method, string $url, array $options): MockResponse {
             parse_str($options['body'], $params);
             $command = $params['cmd'];
-            expect($params['access_key'])->toBe('access-id')->and($params['secret_key'])->toBe('access-secret');
             if ($command === $this->denyCommand) {
                 return $this->response('Permission denied', 10, 401);
             }
@@ -89,7 +98,7 @@ final class HestiaProvisioningFixture
                 'v-list-user-ips' => $this->user === null ? $this->missing() : $this->response($this->ips),
                 'v-search-domain-owner' => $params['arg2'] === $this->foreignComponent ? $this->response('other-user') : $this->missing(),
                 'v-list-web-domain', 'v-list-dns-domain', 'v-list-mail-domain' => $this->domain(substr($command, 7, -7), $params['arg1'], $params['arg2']),
-                'v-restart-web', 'v-reload-fossbilling-proxy', 'v-restart-dns' => $this->reload($command, $params['arg1']),
+                'v-restart-web', 'v-restart-proxy', 'v-restart-dns' => $this->reload($command, $params['arg1']),
                 'v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain' => $this->write($params),
             };
         });
@@ -207,7 +216,7 @@ test('Hestia background provisioning is opt-in and checks permissions before wri
     $provider->denyCommand = $deniedCommand;
     expect(fn () => $provider->adapter()->prepareAccountCreation($account))->toThrow(Server_Exception::class, 'API key cannot run ' . $deniedCommand)
         ->and($provider->writes)->toBe([]);
-})->with(['v-list-dns-domain', 'v-restart-dns', 'v-reload-fossbilling-proxy']);
+})->with(['v-list-dns-domain', 'v-restart-dns', 'v-restart-proxy']);
 
 test('Hestia requires both key fields for background provisioning', function (array $credentials): void {
     $provider = new HestiaProvisioningFixture();
@@ -244,7 +253,7 @@ test('Hestia checkpoints user creation before domain writes and resumes only mis
     $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint);
     expect($provider->writes)->toBe([
         'v-add-user', 'v-add-web-domain', 'v-add-dns-domain', 'v-add-mail-domain',
-        'v-restart-web', 'v-reload-fossbilling-proxy', 'v-restart-dns',
+        'v-restart-web', 'v-restart-proxy', 'v-restart-dns',
     ])
         ->and($provider->serviceInventoryReads)->toBe(2)
         ->and($step)->toBe('mail-created');
@@ -275,8 +284,8 @@ test('Hestia retries a failed service reload without recreating the stored domai
     expect($provider->writes)->toBe($reloads);
 })->with([
     'DNS-only package' => ['dns', 'v-restart-dns', 'using v-restart-dns', 'domain', ['v-restart-dns']],
-    'web-only package' => ['web', 'v-reload-fossbilling-proxy', 'using v-reload-fossbilling-proxy', 'domain', ['v-restart-web', 'v-reload-fossbilling-proxy']],
-    'mail-only package' => ['mail', 'v-reload-fossbilling-proxy', 'using v-reload-fossbilling-proxy', 'mail-created', ['v-restart-web', 'v-reload-fossbilling-proxy']],
+    'web-only package' => ['web', 'v-add-web-domain', 'Could not verify the HestiaCP web domain', 'domain', ['v-restart-web', 'v-restart-proxy']],
+    'mail-only package' => ['mail', 'v-restart-proxy', 'using v-restart-proxy', 'mail-created', ['v-restart-web', 'v-restart-proxy']],
 ]);
 
 test('Hestia stops before writes when mail creation was not confirmed', function (): void {
@@ -334,7 +343,7 @@ test('Hestia reports a leftover web directory without treating it as a configure
         ->and($provider->domains)->toBe([]);
     $provider->webDirectoryExists = false;
     $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint);
-    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain', 'v-add-web-domain', 'v-reload-fossbilling-proxy']);
+    expect($provider->writes)->toBe(['v-add-user', 'v-add-web-domain', 'v-add-web-domain']);
 });
 
 test('Hestia allows provisioning when an owner search only matches a similar domain', function (): void {

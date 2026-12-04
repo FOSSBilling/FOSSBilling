@@ -453,10 +453,10 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         $mail = in_array('mail', $components, true);
         if (($web && !$webApplied) || $mail) {
             $commands[] = 'v-restart-web';
-        }
-        if (($web || $mail) && in_array('reverse proxy', $enabled, true)) {
-            // HestiaCP's native proxy command may return before it tests or applies the configuration.
-            $commands[] = 'v-reload-fossbilling-proxy';
+            if (in_array('reverse proxy', $enabled, true)) {
+                // HestiaCP may defer the actual proxy reload.
+                $commands[] = 'v-restart-proxy';
+            }
         }
         if (in_array('dns', $components, true)) {
             $commands[] = 'v-restart-dns';
