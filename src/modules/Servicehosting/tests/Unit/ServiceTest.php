@@ -1060,7 +1060,7 @@ test('create server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
@@ -1128,7 +1128,7 @@ test('update server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -1140,6 +1140,33 @@ test('update server', function (): void {
     expect($hostingServerModel->isActive())->toBeTrue();
     expect($hostingServerModel->isSecure())->toBeFalse();
     expect($hostingServerModel->getMaxAccounts())->toBe(12);
+});
+
+test('Hestia server settings require access keys when enabling background provisioning', function (): void {
+    $service = new Service();
+    $service->setDi(require PATH_ROOT . '/di.php');
+    $enabled = ['async_provisioning' => true];
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('admin')->setConfig(['async_provisioning' => false]);
+
+    $previousIgnoreArgs = ini_set('zend.exception_ignore_args', '0');
+
+    try {
+        expect(fn () => $service->createServer('Hestia', '192.0.2.1', 'Hestia', ['accesshash' => 'fixture-secret', 'config' => $enabled]))
+            ->toThrow(function (Server_Exception $error): void {
+                $arguments = json_encode(array_column($error->getTrace(), 'args'), JSON_PARTIAL_OUTPUT_ON_ERROR);
+                expect($error->getMessage())->toContain('requires an access key ID and secret key')
+                    ->and(str_contains((string) $arguments, 'fixture-secret'))->toBeFalse();
+            });
+        expect(ini_get('zend.exception_ignore_args'))->toBe('0');
+    } finally {
+        if ($previousIgnoreArgs !== false) {
+            ini_set('zend.exception_ignore_args', $previousIgnoreArgs);
+        }
+    }
+
+    expect(fn () => $service->updateServer($server, ['config' => $enabled]))
+        ->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
+        ->and($server->getConfig())->toBe(['async_provisioning' => false]);
 });
 
 test('get server manager', function (): void {
@@ -1756,7 +1783,7 @@ test('updateServer keeps the existing secret when the incoming value is blank', 
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -1791,7 +1818,7 @@ test('updateServer replaces the stored secret when a new value is submitted', fu
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -2226,8 +2253,9 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $orderService->shouldReceive('getConfig')->andReturn($configuredPassword ? ['password' => 'configured-secret'] : []);
     $orderService->shouldReceive('saveStatusChange')->andReturnNull();
     if ($uncancel) {
+        $sqlite = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $connection = Mockery::mock(Connection::class);
-        $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+        $connection->shouldReceive('getDatabasePlatform')->andReturn($sqlite->getDatabasePlatform());
         $em->shouldReceive('getConnection')->andReturn($connection);
         $metadata = Mockery::mock(Box\Mod\Order\Repository\OrderMetaRepository::class);
         $metadata->shouldReceive('getPairsForOrder')->with(1)->andReturn([]);
@@ -2355,6 +2383,7 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
 
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_step');
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_target');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_identity');
     $di = container();
     $di['em'] = $em;
     $patcher = new FOSSBilling\Core\Update\Patcher();
@@ -2364,13 +2393,15 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
     expect($model->getUsername())->toBe('existing')
         ->and($model->getPass())->toBe('********')
         ->and($model->getProvisioningStep())->toBeNull()
-        ->and($model->getProvisioningTarget())->toBeNull();
-    $model->setProvisioningStep('setacls')->setProvisioningTarget(str_repeat('a', 64));
+        ->and($model->getProvisioningTarget())->toBeNull()
+        ->and($model->getProvisioningIdentity())->toBeNull();
+    $model->setProvisioningStep('domain')->setProvisioningTarget(str_repeat('a', 64))->setProvisioningIdentity(str_repeat('b', 64));
     $em->flush();
     $em->clear();
     $model = $em->find(ServiceHosting::class, $id);
-    expect($model->getProvisioningStep())->toBe('setacls')
-        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64));
+    expect($model->getProvisioningStep())->toBe('domain')
+        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64))
+        ->and($model->getProvisioningIdentity())->toBe(str_repeat('b', 64));
     $em->close();
 });
 

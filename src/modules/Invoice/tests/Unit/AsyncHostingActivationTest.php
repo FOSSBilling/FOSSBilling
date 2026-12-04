@@ -24,6 +24,7 @@ use Box\Mod\Order\Job\ActivateHostingOrder;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\ProductPayment;
 use Box\Mod\Product\Service as ProductService;
+use Box\Mod\Servicehosting\Entity\ServiceHosting;
 use Box\Mod\Servicehosting\Entity\ServiceHostingHp;
 use Box\Mod\Servicehosting\Entity\ServiceHostingServer;
 use Doctrine\DBAL\Exception\DriverException;
@@ -77,6 +78,21 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
     });
 
     return $di;
+}
+
+function setHestiaActivationHttpClient(Pimple\Container $di, HttpClientInterface $http): void
+{
+    $di['server_manager'] = $di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $http) extends Server_Manager_Hestia {
+        public function __construct(array $config, private readonly HttpClientInterface $http)
+        {
+            parent::__construct($config);
+        }
+
+        public function getHttpClient(): HttpClientInterface
+        {
+            return $this->http;
+        }
+    });
 }
 
 function paidWhmStripeCallback(Pimple\Container $di, Invoice $invoice): array
@@ -876,6 +892,121 @@ test('manual activation and duplicate deliveries share one WHM account', functio
         ->and(array_count_values($this->calls)['createacct'])->toBe(1)
         ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_EXECUTED)
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
+});
+
+test('queued Hestia orders and their hosting add-ons finish after background provisioning is disabled', function (bool $interruptParent): void {
+    $em = $this->di['em'];
+    $this->server->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-secret')->setConfig(['async_provisioning' => true]);
+    [$addon, $addonItem] = addWhmInvoiceAddon($em, $this->order, $this->invoice);
+    $em->find(Product::class, $addon->getProductId())->setType(ProductService::HOSTING);
+    $addon->setServiceType(ProductService::HOSTING)->setConfig(array_replace($this->order->getConfig(), $addon->getConfig(), [
+        'sld' => 'addon', 'username' => 'addon',
+    ]));
+    $em->flush();
+
+    $users = [];
+    $domains = [];
+    $writes = [];
+    $limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => '0', 'MAIL_DOMAINS' => '0'];
+    $interruptUser = $interruptParent ? 'example' : 'addon';
+    $http = new MockHttpClient(function (string $method, string $url, array $options) use ($interruptUser, $limits, &$users, &$domains, &$writes): MockResponse {
+        parse_str($options['body'], $params);
+        $command = $params['cmd'];
+        $user = $params['arg1'] ?? '';
+        if (str_starts_with($command, 'v-add-')) {
+            $writes[] = [$command, $user];
+        }
+        if ($command === 'v-add-user') {
+            expect($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting WHERE username = ?', [$user]))->toBe('create');
+            $users[$user] = true;
+        }
+        if ($command === 'v-add-web-domain') {
+            $domains[$user] = $params['arg2'];
+            if ($user === $interruptUser) {
+                throw new TransportException('Hestia stored the web domain before the response was lost');
+            }
+        }
+
+        $body = match ($command) {
+            'v-list-sys-services' => ['apache2' => ['SYSTEM' => 'web server']],
+            'v-list-user-package' => ['basic' => $limits],
+            'v-list-user' => isset($users[$user]) ? [$user => $limits + [
+                'ROLE' => 'user', 'SUSPENDED' => 'no', 'PACKAGE' => 'basic', 'CONTACT' => 'customer@example.test',
+                'DATE' => '2026-01-01', 'TIME' => '12:00:00',
+            ]] : null,
+            'v-list-web-domain' => isset($domains[$user]) ? [$domains[$user] => ['SUSPENDED' => 'no']] : null,
+            'v-search-domain-owner' => null,
+            'v-add-user', 'v-add-web-domain', 'v-restart-web' => '0',
+            default => throw new LogicException('Unexpected Hestia command: ' . $command),
+        };
+
+        return $body === null
+            ? new MockResponse('Does not exist', ['http_code' => 400, 'response_headers' => ['Hestia-Exit-Code: 3']])
+            : new MockResponse(is_array($body) ? json_encode($body, JSON_THROW_ON_ERROR) : $body, ['response_headers' => ['Hestia-Exit-Code: 0']]);
+    });
+    setHestiaActivationHttpClient($this->di, $http);
+    $queue = $this->di['job_queue'];
+    expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment))->toBeTrue()
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($addonItem->getStatus())->toBe(InvoiceItem::STATUS_QUEUED);
+
+    if ($interruptParent) {
+        expect($queue->run(10, 60))->toBeFalse()
+            ->and($this->connection->fetchOne("SELECT provisioning_step FROM service_hosting WHERE username = 'example'"))->toBe('domain');
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
+    }
+    $em->find(ServiceHostingServer::class, $this->server->getId())->setConfig(['async_provisioning' => false]);
+    $em->flush();
+    $order = $em->find(Order::class, $this->order->getId());
+    expect($this->di['mod_service']('Order')->supportsQueuedHostingActivation($order))->toBe($interruptParent);
+
+    if (!$interruptParent) {
+        expect($queue->run(10, 60))->toBeFalse()
+            ->and($this->connection->fetchOne("SELECT provisioning_step FROM service_hosting WHERE username = 'addon'"))->toBe('domain');
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
+    }
+
+    expect($queue->run(10, 60))->toBeTrue()
+        ->and($this->connection->fetchFirstColumn('SELECT status FROM client_order ORDER BY id'))->toBe([Order::STATUS_ACTIVE, Order::STATUS_ACTIVE])
+        ->and($this->connection->fetchFirstColumn('SELECT status FROM invoice_item ORDER BY id'))->toBe([InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_EXECUTED])
+        ->and($this->connection->fetchFirstColumn('SELECT provisioning_step FROM service_hosting ORDER BY id'))->toBe([null, null])
+        ->and($writes)->toBe([
+            ['v-add-user', 'example'], ['v-add-web-domain', 'example'],
+            ['v-add-user', 'addon'], ['v-add-web-domain', 'addon'],
+        ]);
+})->with(['before the first attempt, then add-on response lost' => [false], 'after saving the parent checkpoint' => [true]]);
+
+test('direct Hestia creation respects queued username reservations after opt-out', function (): void {
+    $em = $this->di['em'];
+    $this->server->setManager('Hestia')->setConfig(['async_provisioning' => false]);
+    $reservation = (new ServiceHosting())->setServiceHostingServer($this->server)->setUsername('Example')->setProvisioningStep('create');
+    $em->persist($reservation);
+    $em->flush();
+
+    $commands = [];
+    $lock = 'fb:hosting-account:' . hash('sha1', $this->server->getId() . ':example');
+    setHestiaActivationHttpClient($this->di, new MockHttpClient(function (string $method, string $url, array $options) use (&$commands, $lock): MockResponse {
+        parse_str($options['body'], $params);
+        $commands[] = $params['cmd'];
+        if ($params['cmd'] === 'v-add-user') {
+            $acquired = NamedLock::acquire($this->connection, $lock, 0);
+            if ($acquired) {
+                NamedLock::release($this->connection, $lock);
+            }
+            expect($acquired)->toBeFalse('The username lock must cover the direct create');
+        }
+
+        return new MockResponse('0');
+    }));
+
+    $activate = fn () => $this->di['mod_service']('Order')->activateOrder($this->order);
+    expect($activate)->toThrow(InformationException::class, 'already reserved by an unfinished setup')
+        ->and($commands)->toBe([]);
+
+    $em->remove($reservation);
+    $em->flush();
+    expect($activate())->toBeTrue()
+        ->and($commands)->toBe(['v-add-user', 'v-add-domain']);
 });
 
 test('staff can requeue an exhausted WHM activation without running it inline', function (): void {

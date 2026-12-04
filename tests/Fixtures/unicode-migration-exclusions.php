@@ -224,6 +224,7 @@ return [
         'service_custom.plugin',
         'service_domain.action',
         'service_hosting.provisioning_step',
+        'service_hosting.provisioning_identity',
         'service_hosting.provisioning_target',
         'service_hosting_server.manager',
         'service_license.plugin',

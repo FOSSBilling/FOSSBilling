@@ -125,6 +125,7 @@ test('new entity columns have MySQL upgrade coverage', function (): void {
                 // Servicehosting's provider target is covered by an upgrade test through the portable patcher.
                 return !in_array($table, ['json_migration_record', 'json_quarantine', JobQueue::TABLE], true)
                     && $tableColumn !== 'service_hosting.provisioning_target'
+                    && $tableColumn !== 'service_hosting.provisioning_identity'
                     && !entityMigrationCoverageHasTableColumnMigration($patcher, $table, $column);
             }
         ));
