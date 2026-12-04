@@ -21,6 +21,7 @@ use Box\Mod\Servicehosting\Repository\ServiceHostingRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingServerRepository;
 use Box\Mod\Servicehosting\Service;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityManagerInterface;
 
 use function Tests\Helpers\container;
@@ -2254,7 +2255,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $orderService->shouldReceive('saveStatusChange')->andReturnNull();
     if ($uncancel) {
         $connection = Mockery::mock(Connection::class);
-        $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+        $connection->shouldReceive('getDatabasePlatform')->andReturn(new SQLitePlatform());
         $em->shouldReceive('getConnection')->andReturn($connection);
         $metadata = Mockery::mock(Box\Mod\Order\Repository\OrderMetaRepository::class);
         $metadata->shouldReceive('getPairsForOrder')->with(1)->andReturn([]);
