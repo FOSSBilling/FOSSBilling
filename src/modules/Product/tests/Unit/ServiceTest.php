@@ -4322,3 +4322,23 @@ test('domain waits for eligible paid hosting setup across invoices without grant
     'unrelated domain' => ['paid', 'pending_setup', false, 7, false],
     'another client invoice' => ['paid', 'pending_setup', true, 8, false],
 ]);
+
+test('a domain order renews for the years of its period', function (?string $period, ?int $years): void {
+    $service = new Service();
+    $di = container();
+    $di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
+    $service->setDi($di);
+
+    $order = createEntity(Order::class, ['period' => $period]);
+
+    expect($service->getDomainRenewalYears($order))->toBe($years);
+})->with([
+    'years' => ['2Y', 2],
+    'one year' => ['1Y', 1],
+    'whole years in months' => ['24M', 2],
+    'part of a year' => ['6M', null],
+    'weeks' => ['2W', null],
+    'no period' => [null, null],
+    'empty' => ['', null],
+    'invalid' => ['XY', null],
+]);
