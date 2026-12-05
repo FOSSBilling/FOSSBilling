@@ -175,9 +175,11 @@
                     {% elseif provisioning_retry_token and order.provisioning_retry_invoice_status %}
                     <span class="text-secondary">{{ 'Wait for the invoice activation item to finish before approving a retry.'|trans }}</span>
                     {% elseif provisioning_retry_token %}
+                    {% set confirm_provisioning = order.provisioning_review_action|default('retry') == 'confirm' %}
+                    {% set provisioning_action = order.status == 'canceled' ? 'order/uncancel' : 'order/activate' %}
                     <a class="btn btn-warning"
-                        {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id, provisioning_retry_token: provisioning_retry_token}), modal: {type: 'confirm', title: 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>
-                        {{ 'Approve one retry'|trans }}
+                        {{ fb_api_link({href: provisioning_action|api_url(query: {id: order.id, provisioning_retry_token: provisioning_retry_token}), modal: {type: 'confirm', title: confirm_provisioning ? 'Have you verified that the hosting account and its domain are fully set up in the control panel?'|trans : 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>
+                        {{ confirm_provisioning ? 'Confirm setup complete'|trans : 'Approve one retry'|trans }}
                     </a>
                     {% elseif order.status == 'pending_setup' or order.status == 'failed_setup' %}
                     <a class="btn btn-primary"
@@ -240,7 +242,7 @@
                     </a>
                     {% endif %}
 
-                    {% if order.status == 'canceled' %}
+                    {% if order.status == 'canceled' and not provisioning_retry_token %}
                     <a class="btn btn-primary"
                         {{ fb_api_link({href: 'order/uncancel'|api_url(query: {id: order.id}), modal: {type: 'confirm', title: 'Are you sure?'|trans}, reload: true}) }}>
                         <svg class="icon" width="24" height="24">

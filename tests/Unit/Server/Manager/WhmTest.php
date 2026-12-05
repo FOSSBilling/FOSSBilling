@@ -51,26 +51,29 @@ function createWhmAccountCreationClient(array &$requests): MockHttpClient
         }
 
         if (str_contains($url, 'createacct')) {
-            return new MockResponse(json_encode(['result' => [['status' => 1]]]));
+            return new MockResponse(json_encode(['metadata' => ['result' => 1]]));
         }
 
         return new MockResponse(json_encode(['status' => 1]));
     });
 }
 
-test('createAccount sets up the reseller but does not touch the ACL list when the plan has no acl custom value', function (): void {
+test('createAccount explicitly grants reseller privileges even when the plan has no ACL', function (): void {
     $requests = [];
     $manager = createWhmManager(createWhmAccountCreationClient($requests));
+    $logger = new Tests\Helpers\TestLogger();
+    $manager->setLog($logger);
     $account = createWhmAccount(new Server_Package(), true);
 
     expect($manager->createAccount($account))->toBeTrue();
 
     $actions = array_map(actionOf(...), $requests);
 
-    // Calling "setacls" with an empty acllist would strip the initial privileges "setupreseller"
-    // just granted, so it must be skipped when the plan has no 'acl' custom value.
-    expect($actions)->toBe(['listpkgs', 'addpkg', 'createacct', 'listaccts', 'setupreseller'])
-        ->and($actions)->not->toContain('setacls');
+    expect($actions)->toBe(['listpkgs', 'addpkg', 'createacct', 'listaccts', 'setupreseller']);
+    parse_str((string) $requests[2]['options']['body'], $fields);
+    // cspell:ignore showpass
+    expect($fields)->toMatchArray(['api_version' => '1', 'showpass' => 'n'])->not->toHaveKey('reseller');
+    expect(serialize($logger->calls))->toContain('createacct')->not->toContain($fields['password']);
 });
 
 test('createAccount assigns the plan\'s acl custom value to the reseller via setacls', function (): void {
@@ -167,7 +170,7 @@ test('createAccount skips addpkg when listpkgs uses the modern data.pkg format',
     expect($actions)->toBe(['listpkgs', 'createacct']);
 });
 
-test('createAccount updates the existing package via editpkg when addpkg reports already exists (see #4560)', function (): void {
+test('createAccount uses an existing package without editing it when addpkg reports already exists (see #4560)', function (): void {
     $requests = [];
     $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests): MockResponse {
         $requests[] = ['method' => $method, 'url' => $url, 'options' => $options];
@@ -180,10 +183,6 @@ test('createAccount updates the existing package via editpkg when addpkg reports
             return new MockResponse(json_encode(['result' => [['status' => 0, 'statusmsg' => '(XID n25fcu) The package "admin_FOSSBilling" already exists. If you wish to make changes, please edit the package.']]]));
         }
 
-        if (str_contains($url, 'editpkg')) {
-            return new MockResponse(json_encode(['status' => 1]));
-        }
-
         if (str_contains($url, 'createacct')) {
             return new MockResponse(json_encode(['result' => [['status' => 1]]]));
         }
@@ -196,39 +195,7 @@ test('createAccount updates the existing package via editpkg when addpkg reports
     expect($manager->createAccount($account))->toBeTrue();
 
     $actions = array_map(actionOf(...), $requests);
-    expect($actions)->toBe(['listpkgs', 'addpkg', 'editpkg', 'createacct']);
-});
-
-test('createAccount still creates the account when editpkg also fails after already-exists (see #4560)', function (): void {
-    $requests = [];
-    $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests): MockResponse {
-        $requests[] = ['method' => $method, 'url' => $url, 'options' => $options];
-
-        if (str_contains($url, 'listpkgs')) {
-            return new MockResponse(json_encode(['package' => []]));
-        }
-
-        if (str_contains($url, 'addpkg')) {
-            return new MockResponse(json_encode(['result' => [['status' => 0, 'statusmsg' => '(XID n25fcu) The package "admin_FOSSBilling" already exists.']]]));
-        }
-
-        if (str_contains($url, 'editpkg')) {
-            return new MockResponse(json_encode(['result' => [['status' => 0, 'statusmsg' => 'Permission denied']]]));
-        }
-
-        if (str_contains($url, 'createacct')) {
-            return new MockResponse(json_encode(['result' => [['status' => 1]]]));
-        }
-
-        return new MockResponse(json_encode(['status' => 1]));
-    });
-    $manager = createWhmManager($client);
-    $account = createWhmAccount(new Server_Package(), false);
-
-    expect($manager->createAccount($account))->toBeTrue();
-
-    $actions = array_map(actionOf(...), $requests);
-    expect($actions)->toBe(['listpkgs', 'addpkg', 'editpkg', 'createacct']);
+    expect($actions)->toBe(['listpkgs', 'addpkg', 'createacct']);
 });
 
 test('createAccount rethrows addpkg failures unrelated to already-exists', function (): void {
@@ -359,7 +326,7 @@ test('WHM does not resume provisioning from an unverified lookup', function (arr
     'different domain' => [['metadata' => ['result' => 1], 'data' => ['acct' => [['user' => 'example', 'domain' => 'other.com', 'owner' => 'admin', 'plan' => 'admin_FOSSBilling']]]]],
     'different owner' => [['metadata' => ['result' => 1], 'data' => ['acct' => [['user' => 'example', 'domain' => 'example.com', 'owner' => 'other', 'plan' => 'admin_FOSSBilling']]]]],
     'different plan' => [['metadata' => ['result' => 1], 'data' => ['acct' => [['user' => 'example', 'domain' => 'example.com', 'owner' => 'admin', 'plan' => 'other']]]]],
-])->with(['create', 'setupreseller', 'setacls']);
+])->with(['create']);
 
 test('WHM refuses reseller recovery when the account has disappeared', function (string $step): void {
     $actions = [];

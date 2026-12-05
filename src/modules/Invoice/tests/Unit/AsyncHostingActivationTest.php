@@ -95,6 +95,21 @@ function setHestiaActivationHttpClient(Pimple\Container $di, HttpClientInterface
     });
 }
 
+function setCwpActivationHttpClient(Pimple\Container $di, HttpClientInterface $http): void
+{
+    $di['server_manager'] = $di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $http) extends Server_Manager_CWP {
+        public function __construct(array $config, private readonly HttpClientInterface $http)
+        {
+            parent::__construct($config);
+        }
+
+        public function getHttpClient(): HttpClientInterface
+        {
+            return $this->http;
+        }
+    });
+}
+
 function paidWhmStripeCallback(Pimple\Container $di, Invoice $invoice): array
 {
     $secret = 'whsec_whm_test';
@@ -424,7 +439,7 @@ test('requeuing a failed WHM parent picks up its unattempted paid add-ons', func
 test('an unpaid activation item does not block staff from retrying their own hosting activation', function (): void {
     $em = $this->di['em'];
     $em->find(Product::class, $this->order->getProductId())->setSetup(ProductService::SETUP_AFTER_PAYMENT);
-    $this->server->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $this->server->setManager('Plesk')->setSecure(true)->setConfig(['async_provisioning' => false]);
     $hosting = (new ServiceHosting())->setServiceHostingServer($this->server)->setProvisioningStep('plesk')
         ->setProvisioningContext(['pending' => 'subscription', 'retry_token' => 'review-token']);
     $em->persist($hosting);
@@ -441,7 +456,7 @@ test('an unpaid activation item does not block staff from retrying their own hos
 test('a paid hosting add-on retry keeps its parent after background provisioning is disabled', function (): void {
     $em = $this->di['em'];
     [$addon, $addonItem] = addWhmInvoiceAddon($em, $this->order, $this->invoice);
-    $this->server->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $this->server->setManager('Plesk')->setSecure(true)->setConfig(['async_provisioning' => false]);
     $this->order->setStatus(Order::STATUS_ACTIVE);
     $this->invoice->setStatus(Invoice::STATUS_PAID);
     $addonItem->setStatus(InvoiceItem::STATUS_FAILED);
@@ -460,7 +475,8 @@ test('a paid hosting add-on retry keeps its parent after background provisioning
     expect($approve)->toThrow(InformationException::class, 'Wait for the invoice activation item');
     $addonItem->setStatus(InvoiceItem::STATUS_FAILED);
 
-    $replacement = (new ServiceHostingServer())->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $replacement = (new ServiceHostingServer())->setManager('Plesk')->setHostname('other.example.test')
+        ->setSecure(true)->setUsername('admin')->setPassword('test-password')->setConfig(['async_provisioning' => false]);
     $em->persist($replacement);
     $em->flush();
     $config = $this->order->getConfig();
@@ -1004,6 +1020,95 @@ test('manual activation and duplicate deliveries share one WHM account', functio
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
 });
 
+test('CWP replays a create with the original idempotency key and password in a fresh process', function (bool $queued): void {
+    $this->server->setManager('CWP')->setIp('203.0.113.10')->setAccesshash('cwp2_test')->setConfig(['async_provisioning' => $queued]);
+    $this->di['em']->flush();
+
+    $key = $payload = $account = null;
+    $replayed = false;
+    $http = new MockHttpClient(function (string $method, string $url, array $options) use (&$key, &$payload, &$account, &$replayed): MockResponse {
+        $path = parse_url($url, PHP_URL_PATH);
+        if ($method === 'POST' && $path === '/v2/accounts') {
+            $header = array_values(array_filter($options['headers'], static fn (string $header): bool => str_starts_with($header, 'Idempotency-Key: ')))[0];
+            $body = json_decode($options['body'], true, 512, JSON_THROW_ON_ERROR);
+            if ($account === null) {
+                $key = $header;
+                $payload = $body;
+                $account = array_diff_key($body, ['password' => true]);
+                $account['package'] = ['name' => $account['package']];
+                $account += ['status' => 'active', 'reseller' => null, 'created' => '2026-12-04T15:00:00+00:00'];
+
+                throw new TransportException('CWP accepted the job before the response was lost');
+            }
+            expect($replayed)->toBeFalse()->and($header)->toBe($key)->and($body)->toBe($payload);
+            $replayed = true;
+
+            return new MockResponse('{"data":{"id":"job_create"}}', ['http_code' => 202]);
+        }
+
+        return match ($path) {
+            '/v2/accounts/example' => $account === null
+                ? new MockResponse('{"code":"account_not_found"}', ['http_code' => 404])
+                : new MockResponse(json_encode(['data' => $account], JSON_THROW_ON_ERROR)),
+            '/v2/jobs/job_create' => new MockResponse(json_encode(['data' => ['status' => 'succeeded', 'result' => ['account' => $account]]], JSON_THROW_ON_ERROR)),
+            default => throw new LogicException('Unexpected CWP request: ' . $path),
+        };
+    });
+    setCwpActivationHttpClient($this->di, $http);
+    if ($queued) {
+        expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment))->toBeTrue()
+            ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+            ->and($this->di['job_queue']->run(1, 60))->toBeFalse();
+    } else {
+        expect(fn () => $this->di['mod_service']('Order')->activateOrder($this->order))
+            ->toThrow(Server_Exception::class, 'The CWP server did not finish responding');
+    }
+    expect($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBe('cwp-create');
+
+    $worker = paidWhmTestContainer($this->connection, $this->http);
+    setCwpActivationHttpClient($worker, $http);
+    if ($queued) {
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
+        expect($worker['job_queue']->run(1, 60))->toBeTrue()
+            ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_EXECUTED);
+    } else {
+        $order = $worker['em']->find(Order::class, $this->order->getId());
+        expect($worker['mod_service']('Order')->activateOrder($order))->toBeTrue();
+    }
+    expect($replayed)->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM client_order'))->toBe(Order::STATUS_ACTIVE)
+        ->and($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBeNull();
+})->with(['queued' => [true], 'inline' => [false]]);
+
+test('a queued hosting add-on on CWP v1 uses the guarded inline create', function (): void {
+    $em = $this->di['em'];
+    $this->order->setStatus(Order::STATUS_ACTIVE);
+    $server = (new ServiceHostingServer())->setManager('CWP')->setHostname('cwp.example.test')
+        ->setIp('203.0.113.10')->setAccesshash('legacy-key');
+    $em->persist($server);
+    $em->flush();
+    [$addon] = addWhmInvoiceAddon($em, $this->order, $this->invoice);
+    $em->find(Product::class, $addon->getProductId())->setType(ProductService::HOSTING)->setSetup(ProductService::SETUP_AFTER_PAYMENT);
+    $addon->setServiceType(ProductService::HOSTING)->setConfig([
+        'server_id' => $server->getId(), 'sld' => 'addon', 'username' => 'addon',
+    ] + $addon->getConfig() + $this->order->getConfig());
+    $em->flush();
+
+    $requests = 0;
+    setCwpActivationHttpClient($this->di, new MockHttpClient(function (string $method, string $url) use (&$requests): never {
+        expect(parse_url($url, PHP_URL_PATH))->toBe('/v1/account');
+        ++$requests;
+
+        throw new TransportException('Lost the response to the v1 create');
+    }));
+    $orders = $this->di['mod_service']('Order');
+    expect(fn () => $orders->activateQueuedHostingAddon($this->order, $addon->getId()))
+        ->toThrow(Server_Exception::class, 'The CWP server could not be reached');
+    expect($orders->activateQueuedHostingAddon($this->order, $addon->getId()))->toBeFalse()
+        ->and($orders->isAddonActivationPending($addon))->toBeTrue()
+        ->and($requests)->toBe(1);
+});
+
 test('queued Hestia orders and their hosting add-ons finish after background provisioning is disabled', function (bool $interruptParent): void {
     $em = $this->di['em'];
     $this->server->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-secret')->setConfig(['async_provisioning' => true]);
@@ -1015,11 +1120,9 @@ test('queued Hestia orders and their hosting add-ons finish after background pro
     $em->flush();
 
     $users = [];
-    $domains = [];
     $writes = [];
-    $limits = ['WEB_DOMAINS' => 'unlimited', 'DNS_DOMAINS' => '0', 'MAIL_DOMAINS' => '0'];
     $interruptUser = $interruptParent ? 'example' : 'addon';
-    $http = new MockHttpClient(function (string $method, string $url, array $options) use ($interruptUser, $limits, &$users, &$domains, &$writes): MockResponse {
+    $http = new MockHttpClient(function (string $method, string $url, array $options) use ($interruptUser, &$users, &$writes): MockResponse {
         parse_str($options['body'], $params);
         $command = $params['cmd'];
         $user = $params['arg1'] ?? '';
@@ -1028,25 +1131,21 @@ test('queued Hestia orders and their hosting add-ons finish after background pro
         }
         if ($command === 'v-add-user') {
             expect($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting WHERE username = ?', [$user]))->toBe('create');
-            $users[$user] = true;
+            $users[$user] = '0';
         }
-        if ($command === 'v-add-web-domain') {
-            $domains[$user] = $params['arg2'];
+        if ($command === 'v-add-domain') {
+            $users[$user] = '1';
             if ($user === $interruptUser) {
-                throw new TransportException('Hestia stored the web domain before the response was lost');
+                throw new TransportException('Hestia set up the domain before the response was lost');
             }
         }
 
         $body = match ($command) {
-            'v-list-sys-services' => ['apache2' => ['SYSTEM' => 'web server']],
-            'v-list-user-package' => ['basic' => $limits],
-            'v-list-user' => isset($users[$user]) ? [$user => $limits + [
+            'v-list-user' => isset($users[$user]) ? [$user => [
                 'ROLE' => 'user', 'SUSPENDED' => 'no', 'PACKAGE' => 'basic', 'CONTACT' => 'customer@example.test',
-                'DATE' => '2026-01-01', 'TIME' => '12:00:00',
+                'DATE' => '2026-01-01', 'TIME' => '12:00:00', 'U_WEB_DOMAINS' => $users[$user],
             ]] : null,
-            'v-list-web-domain' => isset($domains[$user]) ? [$domains[$user] => ['SUSPENDED' => 'no']] : null,
-            'v-search-domain-owner' => null,
-            'v-add-user', 'v-add-web-domain', 'v-restart-web' => '0',
+            'v-add-user', 'v-add-domain' => '0',
             default => throw new LogicException('Unexpected Hestia command: ' . $command),
         };
 
@@ -1061,30 +1160,78 @@ test('queued Hestia orders and their hosting add-ons finish after background pro
         ->and($addonItem->getStatus())->toBe(InvoiceItem::STATUS_QUEUED);
 
     if ($interruptParent) {
-        expect($queue->run(10, 60))->toBeFalse()
-            ->and($this->connection->fetchOne("SELECT provisioning_step FROM service_hosting WHERE username = 'example'"))->toBe('domain');
-        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
+        expect($queue->run(10, 60))->toBeFalse();
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00' WHERE queue_name = 'jobs'");
+        $hosting = $this->di['mod_service']('Order')->getOrderService($this->order);
+        $target = $hosting->getProvisioningTarget();
+        $hosting->setProvisioningTarget(hash('sha256', json_encode(['Hestia', $this->server->getHostname(), null, $this->server->isSecure() ?? false, 'access-id'], JSON_THROW_ON_ERROR)));
+        $em->flush();
+        $this->di['mod_service']('Servicehosting')->updateServer($this->server, ['username' => 'rotated-id', 'accesshash' => 'rotated-secret', 'port' => '8083']);
+        expect($hosting->getProvisioningTarget())->toBe($target);
     }
     $em->find(ServiceHostingServer::class, $this->server->getId())->setConfig(['async_provisioning' => false]);
     $em->flush();
-    $order = $em->find(Order::class, $this->order->getId());
-    expect($this->di['mod_service']('Order')->supportsQueuedHostingActivation($order))->toBe($interruptParent);
 
-    if (!$interruptParent) {
-        expect($queue->run(10, 60))->toBeFalse()
-            ->and($this->connection->fetchOne("SELECT provisioning_step FROM service_hosting WHERE username = 'addon'"))->toBe('domain');
-        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
+    for ($attempt = $interruptParent ? 1 : 0; $attempt < 4; ++$attempt) {
+        expect($queue->run(10, 60))->toBeFalse();
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00' WHERE queue_name = 'jobs'");
     }
+
+    $failedOrder = $em->find(Order::class, $interruptParent ? $this->order->getId() : $addon->getId());
+    $failedItemId = $interruptParent ? $this->item->getId() : $addonItem->getId();
+    expect($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$failedItemId]))->toBe(InvoiceItem::STATUS_FAILED)
+        ->and($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting WHERE username = ?', [$interruptUser]))->toBe('hestia-review');
+    $service = $this->di['mod_service']('Order')->getOrderService($failedOrder);
+    expect($service->getProvisioningContext())->not->toHaveKey('encrypted_password');
+    $review = $this->di['mod_service']('Servicehosting')->getProvisioningReview($failedOrder);
+    expect($review['action'])->toBe('confirm');
+    $this->di['mod_service']('Invoice', 'InvoiceItem')->requeueItem($failedItemId, $review['token']);
 
     expect($queue->run(10, 60))->toBeTrue()
         ->and($this->connection->fetchFirstColumn('SELECT status FROM client_order ORDER BY id'))->toBe([Order::STATUS_ACTIVE, Order::STATUS_ACTIVE])
         ->and($this->connection->fetchFirstColumn('SELECT status FROM invoice_item ORDER BY id'))->toBe([InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_EXECUTED])
         ->and($this->connection->fetchFirstColumn('SELECT provisioning_step FROM service_hosting ORDER BY id'))->toBe([null, null])
         ->and($writes)->toBe([
-            ['v-add-user', 'example'], ['v-add-web-domain', 'example'],
-            ['v-add-user', 'addon'], ['v-add-web-domain', 'addon'],
+            ['v-add-user', 'example'], ['v-add-domain', 'example'],
+            ['v-add-user', 'addon'], ['v-add-domain', 'addon'],
         ]);
-})->with(['before the first attempt, then add-on response lost' => [false], 'after saving the parent checkpoint' => [true]]);
+})->with(['before the first attempt, then add-on response lost' => [false], 'after rotating credentials on a legacy parent checkpoint' => [true]]);
+
+test('staff can confirm an interrupted Hestia uncancel and complete the original order', function (): void {
+    $em = $this->di['em'];
+    $order = $this->order;
+    $this->server->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-secret')->setConfig(['async_provisioning' => true]);
+    $user = ['ROLE' => 'user', 'SUSPENDED' => 'no', 'PACKAGE' => 'basic', 'CONTACT' => 'customer@example.test',
+        'DATE' => '2026-01-01', 'TIME' => '12:00:00'];
+    $identity = hash('sha256', json_encode(['example', $user['DATE'], $user['TIME'], 'example.test'], JSON_THROW_ON_ERROR));
+    $hosting = (new ServiceHosting())->setServiceHostingServer($this->server)
+        ->setServiceHostingHp($em->find(ServiceHostingHp::class, $order->getConfig()['hosting_plan_id']))
+        ->setClientId($order->getClientId())->setUsername('example')->setSld('example')->setTld('.test')
+        ->setProvisioningStep('hestia-review')->setProvisioningIdentity($identity)
+        ->setProvisioningContext(['retry_token' => 'review-token', 'retry_action' => 'confirm']);
+    $em->persist($hosting);
+    $em->flush();
+    $order->setServiceId($hosting->getId())->setStatus(Order::STATUS_CANCELED)->setCanceledAt(new DateTimeImmutable());
+    $em->flush();
+
+    setHestiaActivationHttpClient($this->di, new MockHttpClient(function (string $method, string $url, array $options) use ($user): MockResponse {
+        expect($this->connection->isTransactionActive())->toBeFalse();
+        parse_str($options['body'], $params);
+        expect($params['cmd'])->toBe('v-list-user');
+
+        return new MockResponse(json_encode(['example' => $user], JSON_THROW_ON_ERROR), ['response_headers' => ['Hestia-Exit-Code: 0']]);
+    }));
+    $orders = $this->di['mod_service']('Order');
+    $services = $this->di['mod_service']('Servicehosting');
+    $review = $services->getProvisioningReview($order);
+    expect($review)->toBe(['token' => 'review-token', 'action' => 'confirm'])
+        ->and(fn () => $services->approveProvisioningRetry($order, $review['token']))->toThrow(InformationException::class, 'no longer awaiting review')
+        ->and(fn () => $orders->uncancelFromOrder($order, 'stale-token'))->toThrow(InformationException::class, 'The hosting setup attempt changed')
+        ->and($orders->uncancelFromOrder($order, $review['token']))->toBeTrue()
+        ->and($order->getStatus())->toBe(Order::STATUS_ACTIVE)
+        ->and($order->getCanceledAt())->toBeNull()
+        ->and($hosting->getProvisioningStep())->toBeNull();
+});
 
 test('direct Hestia creation respects queued username reservations after opt-out', function (): void {
     $em = $this->di['em'];

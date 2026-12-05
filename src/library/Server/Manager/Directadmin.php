@@ -889,13 +889,6 @@ class Server_Manager_Directadmin extends Server_Manager
      */
     private function getUserPackages(): array
     {
-        // CMD_API_PACKAGES_USER is documented as GET-only by DirectAdmin.
-        $results = $this->request('API_PACKAGES_USER', [], false);
-
-        if (isset($results['error']) && $results['error'] == 1) {
-            throw new Server_Exception('Failed to retrieve user packages: ' . $results['text'] . ': ' . $results['details']);
-        }
-
-        return $results['list'] ?? [];
+        return $this->request('API_PACKAGES_USER', [], false)['list'] ?? [];
     }
 }

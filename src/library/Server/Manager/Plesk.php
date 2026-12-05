@@ -26,12 +26,23 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         return true;
     }
 
+    public static function canResumeAccountCreation(#[SensitiveParameter] array $options): bool
+    {
+        return !empty($options['secure']) && trim((string) ($options['username'] ?? '')) !== ''
+            && (string) ($options['password'] ?? '') !== '' && trim((string) ($options['host'] ?? '')) !== '';
+    }
+
+    public function requiresSavedProvisioningPassword(): bool
+    {
+        return true;
+    }
+
     public static function isResumableAccountCreationEnabled(array $config): bool
     {
         return Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
     }
 
-    public static function newServerConfig(): array
+    public static function newServerConfig(#[SensitiveParameter] ?string $accesshash = null): array
     {
         return ['async_provisioning' => true];
     }
@@ -55,11 +66,11 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
 
     private function assertProvisioningConnectionSettings(): void
     {
-        if (!$this->_config['secure'] || trim((string) $this->_config['username']) === '' || (string) $this->_config['password'] === '') {
-            throw new Server_Exception('Plesk background provisioning requires HTTPS and administrator credentials.');
-        }
         if (trim((string) $this->_config['host']) === '') {
             throw new Server_Exception('Enter a Plesk hostname before enabling background provisioning.');
+        }
+        if (!self::canResumeAccountCreation($this->_config)) {
+            throw new Server_Exception('Plesk background provisioning requires HTTPS and administrator credentials.');
         }
     }
 
@@ -196,15 +207,18 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
             // Plesk may omit the plan name from the external-ID response.
             return $operator === 'service-plan' ? $named : $marked;
         };
-        $remote = $find();
         if (isset($state[$stage])) {
-            if ($remote === null || $this->pleskGuid($remote) !== $state[$stage]) {
+            $remote = $operator === 'service-plan' ? $find() : $this->pleskLookup($operator, 'guid', $state[$stage], $scope);
+            if ($remote === null || $this->pleskGuid($remote) !== $state[$stage]
+                || ($operator !== 'service-plan' && $this->pleskExternalId($remote) !== $marker)) {
                 throw new Server_Exception('A previously verified Plesk resource disappeared or changed. Check the hosting order before retrying.');
             }
             $verify?->__invoke($remote);
 
             return $remote;
         }
+
+        $remote = $find();
         if ($remote === null) {
             if (($state['pending'] ?? null) === $stage && empty($state['retry_approved'])) {
                 throw new Server_Exception('Plesk has no verified :resource: after an earlier request. Confirm the outcome before approving a retry.', [':resource:' => $operator]);

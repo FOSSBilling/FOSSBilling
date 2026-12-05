@@ -154,7 +154,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      *
      * @optional bool $force - Skip order status checking. Force activate even active order
      * @optional string $addon_activation_attempt - Attempt staff verified did not activate the add-on
-     * @optional string $provisioning_retry_token - Approve and queue one retry of a reviewed hosting setup attempt
+     * @optional string $provisioning_retry_token - Requeue a reviewed hosting setup after staff verify its outcome
      *
      * @return bool
      */
@@ -280,6 +280,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     /**
      * Uncancel canceled order.
      *
+     * @optional string $provisioning_retry_token - Approve the reviewed hosting setup from a previous uncancel attempt
+     *
      * @return bool
      */
     public function uncancel($data)
@@ -291,7 +293,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             throw new InformationException('Only canceled orders can be uncanceled');
         }
 
-        return $this->getService()->uncancelFromOrder($order);
+        return $this->getService()->uncancelFromOrder($order, $data['provisioning_retry_token'] ?? null);
     }
 
     /**

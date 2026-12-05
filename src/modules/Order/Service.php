@@ -708,10 +708,13 @@ class Service implements InjectionAwareInterface
             $data['plugin'] = $hasProduct ? $productService->getProductPluginById($productId) : null;
             $product = $hasProduct ? $productService->getProductRepository()->find($productId) : null;
             $data['product_suspension_grace_days'] = $product instanceof Product ? $product->getSuspensionGraceDays() : null;
-            if ($model->getServiceType() === \Box\Mod\Product\Service::HOSTING && $model->getStatus() === Order::STATUS_FAILED_SETUP
-                && ($token = $this->di['mod_service']('Servicehosting')->getProvisioningRetryToken($model)) !== null) {
-                $data['provisioning_retry_token'] = $token;
-                $data['provisioning_retry_invoice_status'] = $this->getProvisioningRetryInvoiceStatus($model, $product);
+            if ($model->getServiceType() === \Box\Mod\Product\Service::HOSTING && in_array($model->getStatus(), [Order::STATUS_FAILED_SETUP, Order::STATUS_CANCELED], true)
+                && ($review = $this->di['mod_service']('Servicehosting')->getProvisioningReview($model)) !== null) {
+                $data['provisioning_retry_token'] = $review['token'];
+                $data['provisioning_review_action'] = $review['action'];
+                $data['provisioning_retry_invoice_status'] = $model->getStatus() === Order::STATUS_FAILED_SETUP
+                    ? $this->getProvisioningRetryInvoiceStatus($model, $product)
+                    : null;
             }
         }
 
@@ -1604,6 +1607,12 @@ class Service implements InjectionAwareInterface
                 return false;
             }
             $resumable = $this->supportsResumableActivation($addon, alreadyQueued: true);
+            if (!$resumable && $addon->getServiceType() === \Box\Mod\Product\Service::HOSTING) {
+                $service = $this->getOrderService($addon);
+                if ($service instanceof \Box\Mod\Servicehosting\Entity\ServiceHosting && $service->getProvisioningStep() !== null) {
+                    throw new InformationException('The hosting server connection cannot resume the existing add-on setup.');
+                }
+            }
             $pending = $this->isAddonActivationPending($addon);
             if ($pending || (!$resumable && $addon->getStatus() === Order::STATUS_FAILED_SETUP)) {
                 if (!$pending) {
@@ -2962,13 +2971,13 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    public function uncancelFromOrder(Order $order): bool
+    public function uncancelFromOrder(Order $order, mixed $provisioningRetryToken = null): bool
     {
         if ($order->getId() === null) {
-            return $this->uncancelFromOrderLocked($order);
+            return $this->uncancelFromOrderLocked($order, $provisioningRetryToken);
         }
 
-        return $this->withCancellationScheduleLock($order, function () use ($order): bool {
+        return $this->withCancellationScheduleLock($order, function () use ($order, $provisioningRetryToken): bool {
             $this->di['em']->refresh($order);
             $meta = $this->getOrderMetaRepository()->getPairsForOrder($this->orderId($order));
             if (in_array($meta[self::META_SCHEDULED_CANCEL_CLAIM] ?? null, ['1', '2'], true)
@@ -2976,14 +2985,18 @@ class Service implements InjectionAwareInterface
                 throw new InformationException('Finish or review the scheduled cancellation before reactivating this order.');
             }
 
-            return $this->uncancelFromOrderLocked($order);
+            return $this->uncancelFromOrderLocked($order, $provisioningRetryToken);
         });
     }
 
-    private function uncancelFromOrderLocked(Order $order): bool
+    private function uncancelFromOrderLocked(Order $order, mixed $provisioningRetryToken): bool
     {
         $this->assertOrderNotDeleting($order);
         $orderId = $this->orderId($order);
+        if ($provisioningRetryToken !== null) {
+            $this->di['mod_service']('Servicehosting')->approveProvisioningRetry($order, $provisioningRetryToken, uncanceling: true);
+            $this->di['em']->flush();
+        }
         $this->di['event_dispatcher']->dispatch(new BeforeAdminOrderUncancelEvent($orderId));
 
         $this->_callOnService($order, Order::ACTION_UNCANCEL);

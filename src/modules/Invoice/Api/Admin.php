@@ -453,8 +453,10 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
             if ($item->getType() === \Box\Mod\Invoice\Entity\InvoiceItem::TYPE_ORDER && $item->getTask() === \Box\Mod\Invoice\Entity\InvoiceItem::TASK_ACTIVATE) {
                 $order = $this->getDi()['em']->find(Order::class, $invoiceItemService->getOrderId($item));
-                if ($order instanceof Order && $order->getServiceType() === 'hosting') {
-                    $data['provisioning_retry_token'] = $this->getDi()['mod_service']('Servicehosting')->getProvisioningRetryToken($order);
+                if ($order instanceof Order && $order->getServiceType() === 'hosting' && $order->getStatus() === Order::STATUS_FAILED_SETUP
+                    && ($review = $this->getDi()['mod_service']('Servicehosting')->getProvisioningReview($order)) !== null) {
+                    $data['provisioning_retry_token'] = $review['token'];
+                    $data['provisioning_review_action'] = $review['action'];
                 }
             }
 
@@ -465,7 +467,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     /**
      * Re-queue a failed invoice item for execution by resetting its status and attempt counter.
      *
-     * @optional string $provisioning_retry_token - Approve one retry of a reviewed hosting setup attempt
+     * @optional string $provisioning_retry_token - Requeue a reviewed hosting setup after staff verify its outcome
      */
     #[RequiredParams(['id' => 'Invoice item ID was not passed'])]
     public function item_requeue($data): bool

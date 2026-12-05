@@ -145,7 +145,7 @@
                         <input class="form-control" type="text" name="userprefix" value="{{ server.config.userprefix|default('') }}" placeholder="{{ 'Prefix for created users (especially for database)'|trans }}">
                         <div class="form-text">{{ 'Some server managers may ignore this option due to limitations or requirements imposed by the control panel.'|trans }}</div>
                     </div>
-                    {% set supports_background = server.manager in ['Hestia', 'Plesk'] %}
+                    {% set supports_background = server.manager in ['CWP', 'Hestia', 'Plesk'] %}
                     {% set background_enabled = supports_background and server.config.async_provisioning|default(false) %}
                     <div class="col-lg-6" id="server-background-provisioning"{% if not supports_background %} hidden{% endif %}>
                         <label class="form-label" for="async-provisioning">{{ 'Background provisioning'|trans }}</label>
@@ -154,7 +154,8 @@
                             <option value="1"{% if background_enabled %} selected{% endif %}>{{ 'Enabled'|trans }}</option>
                         </select>
                         <div class="form-text">
-                            <span id="hestia-background-help"{% if server.manager != 'Hestia' %} hidden{% endif %}>{{ 'Requires a HestiaCP API profile with domain lookup and individual domain creation commands.'|trans }}</span>
+                            <span id="cwp-background-help"{% if server.manager != 'CWP' %} hidden{% endif %}>{{ 'Requires a CWP REST API v2 token.'|trans }}</span>
+                            <span id="hestia-background-help"{% if server.manager != 'Hestia' %} hidden{% endif %}>{{ 'Requires a HestiaCP access key with the billing profile.'|trans }}</span>
                             <span id="plesk-background-help"{% if server.manager != 'Plesk' %} hidden{% endif %}>{{ 'Requires HTTPS and administrator access to both Plesk APIs.'|trans }}</span>
                         </div>
                     </div>
@@ -234,9 +235,10 @@
         const manager = select.value;
         const background = document.getElementById('server-background-provisioning');
         const asyncProvisioning = document.getElementById('async-provisioning');
-        background.hidden = manager !== 'Hestia' && manager !== 'Plesk';
+        background.hidden = !['CWP', 'Hestia', 'Plesk'].includes(manager);
         asyncProvisioning.disabled = background.hidden;
         asyncProvisioning.value = manager === savedManager ? asyncProvisioning.dataset.savedValue : '0';
+        document.getElementById('cwp-background-help').hidden = manager !== 'CWP';
         document.getElementById('hestia-background-help').hidden = manager !== 'Hestia';
         document.getElementById('plesk-background-help').hidden = manager !== 'Plesk';
         document.getElementById('api-connection-help').hidden = manager === 'Plesk';
