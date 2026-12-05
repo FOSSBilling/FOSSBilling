@@ -1020,8 +1020,8 @@ test('manual activation and duplicate deliveries share one WHM account', functio
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
 });
 
-test('a fresh worker replays a CWP create with the original idempotency key and password', function (): void {
-    $this->server->setManager('CWP')->setIp('203.0.113.10')->setAccesshash('cwp2_test')->setConfig(['async_provisioning' => true]);
+test('CWP replays a create with the original idempotency key and password in a fresh process', function (bool $queued): void {
+    $this->server->setManager('CWP')->setIp('203.0.113.10')->setAccesshash('cwp2_test')->setConfig(['async_provisioning' => $queued]);
     $this->di['em']->flush();
 
     $key = $payload = $account = null;
@@ -1055,20 +1055,30 @@ test('a fresh worker replays a CWP create with the original idempotency key and 
         };
     });
     setCwpActivationHttpClient($this->di, $http);
-    expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment))->toBeTrue()
-        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
-        ->and($this->di['job_queue']->run(1, 60))->toBeFalse()
-        ->and($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBe('cwp-create');
+    if ($queued) {
+        expect($this->di['mod_service']('invoice')->markAsPaidByAdmin($this->invoice, $this->payment))->toBeTrue()
+            ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+            ->and($this->di['job_queue']->run(1, 60))->toBeFalse();
+    } else {
+        expect(fn () => $this->di['mod_service']('Order')->activateOrder($this->order))
+            ->toThrow(Server_Exception::class, 'The CWP server did not finish responding');
+    }
+    expect($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBe('cwp-create');
 
     $worker = paidWhmTestContainer($this->connection, $this->http);
     setCwpActivationHttpClient($worker, $http);
-    $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
-    expect($worker['job_queue']->run(1, 60))->toBeTrue()
-        ->and($replayed)->toBeTrue()
+    if ($queued) {
+        $this->connection->executeStatement("UPDATE job_message SET available_at = '2000-01-01 00:00:00'");
+        expect($worker['job_queue']->run(1, 60))->toBeTrue()
+            ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_EXECUTED);
+    } else {
+        $order = $worker['em']->find(Order::class, $this->order->getId());
+        expect($worker['mod_service']('Order')->activateOrder($order))->toBeTrue();
+    }
+    expect($replayed)->toBeTrue()
         ->and($this->connection->fetchOne('SELECT status FROM client_order'))->toBe(Order::STATUS_ACTIVE)
-        ->and($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBeNull()
-        ->and($this->connection->fetchOne('SELECT status FROM invoice_item'))->toBe(InvoiceItem::STATUS_EXECUTED);
-});
+        ->and($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBeNull();
+})->with(['queued' => [true], 'inline' => [false]]);
 
 test('a queued hosting add-on on CWP v1 uses the guarded inline create', function (): void {
     $em = $this->di['em'];
@@ -1121,16 +1131,19 @@ test('queued Hestia orders and their hosting add-ons finish after background pro
         }
         if ($command === 'v-add-user') {
             expect($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting WHERE username = ?', [$user]))->toBe('create');
-            $users[$user] = true;
+            $users[$user] = '0';
         }
-        if ($command === 'v-add-domain' && $user === $interruptUser) {
-            throw new TransportException('Hestia set up the domain before the response was lost');
+        if ($command === 'v-add-domain') {
+            $users[$user] = '1';
+            if ($user === $interruptUser) {
+                throw new TransportException('Hestia set up the domain before the response was lost');
+            }
         }
 
         $body = match ($command) {
             'v-list-user' => isset($users[$user]) ? [$user => [
                 'ROLE' => 'user', 'SUSPENDED' => 'no', 'PACKAGE' => 'basic', 'CONTACT' => 'customer@example.test',
-                'DATE' => '2026-01-01', 'TIME' => '12:00:00',
+                'DATE' => '2026-01-01', 'TIME' => '12:00:00', 'U_WEB_DOMAINS' => $users[$user],
             ]] : null,
             'v-add-user', 'v-add-domain' => '0',
             default => throw new LogicException('Unexpected Hestia command: ' . $command),
@@ -1153,7 +1166,7 @@ test('queued Hestia orders and their hosting add-ons finish after background pro
         $target = $hosting->getProvisioningTarget();
         $hosting->setProvisioningTarget(hash('sha256', json_encode(['Hestia', $this->server->getHostname(), null, $this->server->isSecure() ?? false, 'access-id'], JSON_THROW_ON_ERROR)));
         $em->flush();
-        $this->di['mod_service']('Servicehosting')->updateServer($this->server, ['username' => 'rotated-id', 'accesshash' => 'rotated-secret']);
+        $this->di['mod_service']('Servicehosting')->updateServer($this->server, ['username' => 'rotated-id', 'accesshash' => 'rotated-secret', 'port' => '8083']);
         expect($hosting->getProvisioningTarget())->toBe($target);
     }
     $em->find(ServiceHostingServer::class, $this->server->getId())->setConfig(['async_provisioning' => false]);

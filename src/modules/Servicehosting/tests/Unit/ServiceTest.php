@@ -2240,16 +2240,19 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     });
 
     $timedOut = $failedStep === 'createacct timeout';
+    $failureAttempts = $timedOut || $failedStep === 'reseller lookup' ? 1 : 2;
     $remoteAccount = null;
     $actions = [];
-    $failuresRemaining = 2;
+    $failuresRemaining = $failureAttempts;
     $client = new Symfony\Component\HttpClient\MockHttpClient(function (string $method, string $url, array $options) use (&$actions, &$failuresRemaining, &$model, &$remoteAccount, $failedStep, $configuredPassword, $timedOut): Symfony\Component\HttpClient\Response\MockResponse {
         $action = basename((string) parse_url($url, PHP_URL_PATH));
         $actions[] = $action;
         // Even a flush inside the adapter must not save a transient password.
         expect($model->getPass())->toBe('********');
         if ($action === 'listaccts') {
-            $response = ['metadata' => ['result' => 1], 'data' => ['acct' => $remoteAccount ? [$remoteAccount] : []]];
+            $response = $failedStep === 'reseller lookup' && $remoteAccount !== null && $failuresRemaining-- > 0
+                ? ['metadata' => ['result' => 0]]
+                : ['metadata' => ['result' => 1], 'data' => ['acct' => $remoteAccount ? [$remoteAccount] : []]];
         } elseif ($action === 'accountsummary') {
             $response = ['acct' => [['user' => 'example', 'domain' => 'example.com', 'suspended' => 0, 'ip' => '203.0.113.10']]];
         } elseif ($action === 'listpkgs') {
@@ -2328,7 +2331,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
     $serverRepo->shouldReceive('find')->andReturn(new ServiceHostingServer());
     $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
-    $hosting->shouldReceive('_getAM')->times($timedOut ? 3 : 4)->andReturnUsing(function () use (&$model, $manager): array {
+    $hosting->shouldReceive('_getAM')->times($failureAttempts + 2)->andReturnUsing(function () use (&$model, $manager): array {
         $account = (new Server_Account())
             ->setUsername($model->getUsername())->setPassword($model->getPass())
             ->setDomain('example.com')->setReseller(true)
@@ -2353,11 +2356,15 @@ test('hosting provisioning retries failed steps without saving passwords', funct
 
     $provision = fn () => $uncancel ? $orderService->uncancelFromOrder($order) : $orderService->createFromOrder($order);
 
-    for ($attempt = 0; $attempt < ($timedOut ? 1 : 2); ++$attempt) {
+    for ($attempt = 0; $attempt < $failureAttempts; ++$attempt) {
         expect($provision)->toThrow($timedOut ? Symfony\Component\HttpClient\Exception\TransportException::class : ($failedStep === 'createacct' ? Server_Exception::class : Server_PartialProvisioningException::class));
         expect($order->getStatus())->toBe($uncancel ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP)
             ->and($snapshot->getUsername())->toBe('example')
-            ->and($snapshot->getProvisioningStep())->toBe($failedStep === 'createacct' || $timedOut ? 'create' : $failedStep)
+            ->and($snapshot->getProvisioningStep())->toBe(match ($failedStep) {
+                'createacct', 'createacct timeout' => 'create',
+                'reseller lookup' => 'setupreseller',
+                default => $failedStep,
+            })
             ->and($snapshot->getProvisioningTarget())->toHaveLength(64);
         $model = clone $snapshot;
     }
@@ -2389,6 +2396,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     'account creation, configured password' => ['createacct', true, false],
     'account creation, generated password' => ['createacct', false, false],
     'reseller setup denied' => ['setupreseller', false, false],
+    'reseller lookup fails after account creation' => ['reseller lookup', false, false],
     'ACL assignment, configured password' => ['setacls', true, false],
     'ACL assignment, generated password' => ['setacls', false, false],
     'uncancel ACL assignment' => ['setacls', false, true],

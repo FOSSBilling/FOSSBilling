@@ -58,6 +58,9 @@ final class HestiaProvisioningFixture
 {
     public array $writes = [];
     public ?array $user = null;
+    public array $domains = [];
+    public bool $createDomain = true;
+    public bool $missingUsers = false;
     public ?string $loseResponse = null;
     public ?string $denyCommand = null;
 
@@ -72,7 +75,9 @@ final class HestiaProvisioningFixture
 
             return match ($command) {
                 'v-list-user' => $this->user === null ? $this->response('Does not exist', 3, 400) : $this->response(['example' => $this->user]),
-                'v-list-users' => $this->response([]),
+                'v-list-users' => $this->missingUsers ? $this->response('Does not exist', 3, 400) : $this->response([]),
+                'v-list-dns-domain', 'v-list-mail-domain' => isset($this->domains[$command])
+                    ? $this->response([$params['arg2'] => $this->domains[$command]]) : $this->response('Does not exist', 3, 400),
                 'v-add-user', 'v-add-domain' => $this->write($params),
                 default => throw new LogicException('Unexpected Hestia command: ' . $command),
             };
@@ -107,8 +112,10 @@ final class HestiaProvisioningFixture
         if ($command === 'v-add-user') {
             $this->user = [
                 'PACKAGE' => $params['arg4'], 'CONTACT' => $params['arg3'], 'ROLE' => 'user', 'SUSPENDED' => 'no',
-                'DATE' => '2026-01-01', 'TIME' => '12:00:00',
+                'DATE' => '2026-01-01', 'TIME' => '12:00:00', 'U_WEB_DOMAINS' => '0',
             ];
+        } elseif ($this->createDomain) {
+            $this->user['U_WEB_DOMAINS'] = '1';
         }
 
         if ($command === $this->loseResponse) {
@@ -136,6 +143,13 @@ test('Hestia background provisioning is opt-in and checks permissions before wri
         ->and($provider->writes)->toBe([]);
 });
 
+test('Hestia reports a missing users response as a failed connection test', function (): void {
+    $provider = new HestiaProvisioningFixture();
+    $provider->missingUsers = true;
+
+    expect($provider->adapter()->testConnection())->toBeFalse();
+});
+
 test('Hestia requires both key fields for background provisioning', function (array $credentials): void {
     $provider = new HestiaProvisioningFixture();
     $adapter = $provider->adapter(credentials: $credentials);
@@ -143,20 +157,27 @@ test('Hestia requires both key fields for background provisioning', function (ar
         ->and(fn () => $adapter->prepareAccountCreation($provider->account()))->toThrow(Server_Exception::class, 'requires an access key ID and secret key');
 })->with([[['username' => 'admin']], [['accesshash' => 'legacy-hash']]]);
 
-test('Hestia uses the stock command for domain setup', function (): void {
+test('Hestia uses the stock command for domain setup and checks that it created a domain', function (bool $created): void {
     $provider = new HestiaProvisioningFixture();
+    $provider->createDomain = $created;
     $adapter = $provider->adapter();
     $account = $provider->account();
     $steps = [];
 
     expect($adapter->prepareQueuedAccountCreation($account))->toBeTrue();
-    $adapter->provisionWithCheckpoint($account, null, null, function (string $step) use (&$steps): void {
+    $checkpoint = function (string $step) use (&$steps): void {
         $steps[] = $step;
-    });
+    };
+    $provision = fn () => $adapter->provisionWithCheckpoint($account, null, null, $checkpoint);
+    if ($created) {
+        $provision();
+    } else {
+        expect($provision)->toThrow(Server_Exception::class, 'did not confirm domain setup');
+    }
 
     expect($provider->writes)->toBe(['v-add-user', 'v-add-domain'])
         ->and($steps)->toBe(['hestia-domain', 'hestia-review']);
-});
+})->with(['domain created' => [true], 'no usable domain services' => [false]]);
 
 test('Hestia offers confirmation after losing the response and never repeats the domain command', function (string $lostCommand): void {
     $provider = new HestiaProvisioningFixture();
@@ -176,6 +197,7 @@ test('Hestia offers confirmation after losing the response and never repeats the
     expect($provision)->toThrow(Server_Exception::class, 'Confirm that setup is complete');
     expect($context['retry_action'])->toBe('confirm');
     $context['retry_approved'] = true;
+    $account->getClient()->setEmail('updated@example.com');
     $provision();
     expect($provider->writes)->toBe($lostCommand === 'v-add-user' ? ['v-add-user'] : ['v-add-user', 'v-add-domain']);
 
@@ -183,18 +205,28 @@ test('Hestia offers confirmation after losing the response and never repeats the
     expect($provision)->toThrow(Server_Exception::class, 'user or requested domain changed');
 })->with(['user create' => ['v-add-user'], 'domain create' => ['v-add-domain']]);
 
-test('Hestia routes an existing component checkpoint to staff review', function (): void {
+test('Hestia routes a verified legacy component checkpoint to staff review', function (array $components): void {
     $provider = new HestiaProvisioningFixture();
     $adapter = $provider->adapter();
     $account = $provider->account();
     $adapter->createAccount($account);
     $provider->writes = [];
 
+    $identity = hash('sha256', json_encode(['example', $provider->user['DATE'], $provider->user['TIME'], 'example.com'], JSON_THROW_ON_ERROR));
+    foreach ($components as $component) {
+        $record = ['DATE' => '2026-01-01', 'TIME' => '12:05:00'];
+        $provider->domains["v-list-$component-domain"] = $record;
+        $identity = hash('sha256', json_encode([$identity, $record['DATE'], $record['TIME']], JSON_THROW_ON_ERROR));
+    }
+    $step = end($components) . '-created';
     $checkpoint = function (string $step, string $identity, array $context): void {
         expect($step)->toBe('hestia-review')
             ->and($context['retry_action'])->toBe('confirm');
     };
-    expect(fn () => $adapter->provisionWithCheckpoint($account, 'mail-created', 'legacy-identity', $checkpoint))
-        ->toThrow(Server_Exception::class, 'Confirm that setup is complete')
+    expect(fn () => $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint))
+        ->toThrow(Server_Exception::class, 'Confirm that setup is complete');
+    $provider->user['TIME'] = '12:10:00';
+    expect(fn () => $adapter->provisionWithCheckpoint($account, $step, $identity, static fn () => throw new LogicException('A replacement user cannot be reviewed')))
+        ->toThrow(Server_Exception::class, 'user or requested domain changed')
         ->and($provider->writes)->toBe([]);
-});
+})->with(['DNS' => [['dns']], 'mail only' => [['mail']], 'DNS and mail' => [['dns', 'mail']]]);

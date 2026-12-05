@@ -573,15 +573,15 @@ class Service implements InjectionAwareInterface
     {
         $manager = $server?->getManager();
         $class = !$legacy && $manager !== null ? $this->di['server_manager_class']($manager) : null;
+        $port = \FOSSBilling\Core\Utils\Normalizer::normalizePort($server?->getPort());
+        $secure = (bool) $server?->isSecure();
         $username = $server?->getUsername();
 
         // Pin the configured endpoint and API identity while allowing credential rotation.
         return hash('sha256', json_encode([
             $manager,
             strtolower((string) $server?->getHostname()),
-            \FOSSBilling\Core\Utils\Normalizer::normalizePort($server?->getPort()),
-            (bool) $server?->isSecure(),
-            $class !== null ? $class::provisioningScope($username) : $username,
+            ...($class !== null ? $class::provisioningTarget($port, $secure, $username) : [$port, $secure, $username]),
         ], JSON_THROW_ON_ERROR));
     }
 

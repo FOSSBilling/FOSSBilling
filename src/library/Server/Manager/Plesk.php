@@ -208,8 +208,9 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
             return $operator === 'service-plan' ? $named : $marked;
         };
         if (isset($state[$stage])) {
-            $remote = $this->pleskLookup($operator, 'guid', $state[$stage], $scope);
-            if ($remote === null || $this->pleskGuid($remote) !== $state[$stage] || $this->pleskExternalId($remote) !== $marker) {
+            $remote = $operator === 'service-plan' ? $find() : $this->pleskLookup($operator, 'guid', $state[$stage], $scope);
+            if ($remote === null || $this->pleskGuid($remote) !== $state[$stage]
+                || ($operator !== 'service-plan' && $this->pleskExternalId($remote) !== $marker)) {
                 throw new Server_Exception('A previously verified Plesk resource disappeared or changed. Check the hosting order before retrying.');
             }
             $verify?->__invoke($remote);

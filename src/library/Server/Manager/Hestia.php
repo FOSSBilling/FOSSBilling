@@ -10,6 +10,8 @@ declare(strict_types=1);
  */
 class Server_Manager_Hestia extends Server_Manager implements Server_ProvisioningCheckpointInterface
 {
+    private const DEFAULT_PORT = 8083;
+
     public static function supportsResumableAccountCreation(): bool
     {
         return true;
@@ -20,10 +22,10 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return self::hasAccessKey($options['username'] ?? null, $options['accesshash'] ?? null);
     }
 
-    public static function provisioningScope(#[SensitiveParameter] ?string $username): ?string
+    public static function provisioningTarget(?int $port, bool $secure, #[SensitiveParameter] ?string $username): array
     {
-        // Hestia stores the replaceable access key ID in the username field.
-        return null;
+        // Hestia always uses HTTPS, and the username field holds a replaceable key ID.
+        return [$port ?? self::DEFAULT_PORT, true, null];
     }
 
     public function requiresSavedProvisioningPassword(): bool
@@ -109,7 +111,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
 
     public function getPort(): int
     {
-        return FOSSBilling\Core\Utils\Normalizer::normalizePort($this->_config['port'] ?? null, 8083);
+        return FOSSBilling\Core\Utils\Normalizer::normalizePort($this->_config['port'] ?? null, self::DEFAULT_PORT);
     }
 
     #[Override]
@@ -137,9 +139,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
     public function testConnection(): bool
     {
         if (self::isResumableAccountCreationEnabled($this->_config['config'] ?? [])) {
-            $this->provisioningRead('v-list-users', ['json']);
-
-            return true;
+            return $this->provisioningRead('v-list-users', ['json']) !== null;
         }
 
         // Prepare POST query
@@ -227,20 +227,17 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
             $step = 'hestia-domain';
         }
 
-        $user ??= $this->confirmedUser($account);
+        $user ??= $this->confirmedUser($account, verifyContact: $step === 'create');
         $current = $this->accountIdentity($user, $username, $domain);
 
-        if ($step === 'hestia-domain' || $step === 'hestia-review') {
-            if ($identity === null || !hash_equals($identity, $current)) {
-                throw new Server_Exception('The HestiaCP user or requested domain changed during provisioning. Check the server before retrying.');
-            }
-        } elseif (!in_array($step, ['create', 'domain', 'dns-created', 'mail-created'], true)) {
-            throw new Server_Exception('Invalid HestiaCP provisioning checkpoint.');
-        } elseif ($step === 'domain') {
-            $oldDomain = $this->legacyDomainName($account);
-            if ($identity === null || !hash_equals($identity, $this->accountIdentity($user, $username, $oldDomain))) {
-                throw new Server_Exception('The HestiaCP user or requested domain changed during provisioning. Check the server before retrying.');
-            }
+        $verified = match ($step) {
+            'create' => true,
+            'hestia-domain', 'hestia-review' => $identity !== null && hash_equals($identity, $current),
+            'domain', 'dns-created', 'mail-created' => $identity !== null && $this->matchesLegacyIdentity($step, $identity, $account, $user),
+            default => throw new Server_Exception('Invalid HestiaCP provisioning checkpoint.'),
+        };
+        if (!$verified) {
+            throw new Server_Exception('The HestiaCP user or requested domain changed during provisioning. Check the server before retrying.');
         }
 
         if ($step === 'hestia-review') {
@@ -263,6 +260,62 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         if ($this->provisioningWrite($this->commandParameters('v-add-domain', [$username, $domain])) !== 0) {
             throw new Server_Exception('HestiaCP did not confirm domain setup. Review and finish setup in the panel.');
         }
+
+        // The stock billing key can read user counters. The combined command can
+        // exit successfully without adding anything if no domain service is usable.
+        $updated = $this->confirmedUser($account, verifyContact: false);
+        if (hash_equals($current, $this->accountIdentity($updated, $username, $domain))) {
+            foreach (['U_WEB_DOMAINS', 'U_DNS_DOMAINS', 'U_MAIL_DOMAINS'] as $field) {
+                if (ctype_digit((string) ($user[$field] ?? '')) && ctype_digit((string) ($updated[$field] ?? ''))
+                    && (int) $updated[$field] > (int) $user[$field]) {
+                    return;
+                }
+            }
+        }
+
+        throw new Server_Exception('HestiaCP did not confirm domain setup. Review and finish setup in the panel.');
+    }
+
+    private function matchesLegacyIdentity(string $step, string $identity, Server_Account $account, array $user): bool
+    {
+        $username = (string) $account->getUsername();
+        $domain = $this->legacyDomainName($account);
+        $base = $this->accountIdentity($user, $username, $domain);
+        if ($step === 'domain') {
+            return hash_equals($identity, $base);
+        }
+
+        // Earlier releases chained the user fingerprint with the creation times
+        // of confirmed DNS and mail records, in that order.
+        $mail = null;
+        if ($step === 'mail-created') {
+            $mail = $this->provisioningRecord('v-list-mail-domain', [$username, $domain, 'json'], $domain);
+            if ($mail === null) {
+                return false;
+            }
+            if (hash_equals($identity, $this->legacyDomainIdentity($base, $mail))) {
+                return true;
+            }
+        }
+
+        $dns = $this->provisioningRecord('v-list-dns-domain', [$username, $domain, 'json'], $domain);
+        if ($dns === null) {
+            return false;
+        }
+        $confirmed = $this->legacyDomainIdentity($base, $dns);
+
+        return hash_equals($identity, $mail === null ? $confirmed : $this->legacyDomainIdentity($confirmed, $mail));
+    }
+
+    private function legacyDomainIdentity(string $identity, array $record): string
+    {
+        foreach (['DATE', 'TIME'] as $field) {
+            if (!is_string($record[$field] ?? null) || $record[$field] === '') {
+                throw new Server_Exception('The HestiaCP response did not identify the existing domain.');
+            }
+        }
+
+        return hash('sha256', json_encode([$identity, $record['DATE'], $record['TIME']], JSON_THROW_ON_ERROR));
     }
 
     private function findUser(Server_Account $account): ?array
@@ -303,13 +356,13 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         ]);
     }
 
-    private function confirmedUser(Server_Account $account): array
+    private function confirmedUser(Server_Account $account, bool $verifyContact = true): array
     {
         $user = $this->findUser($account);
         if ($user === null || ($user['ROLE'] ?? null) !== 'user' || ($user['SUSPENDED'] ?? null) !== 'no'
             || ($user['PACKAGE'] ?? null) !== $this->provisioningPackage($account)
-            || !is_string($user['CONTACT'] ?? null)
-            || strcasecmp($user['CONTACT'], (string) $account->getClient()->getEmail()) !== 0) {
+            || ($verifyContact && (!is_string($user['CONTACT'] ?? null)
+                || strcasecmp($user['CONTACT'], (string) $account->getClient()->getEmail()) !== 0))) {
             throw new Server_Exception('The HestiaCP user could not be confirmed for this order. Check the server before retrying.');
         }
 

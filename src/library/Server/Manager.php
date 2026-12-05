@@ -234,10 +234,10 @@ abstract class Server_Manager
         return static::supportsResumableAccountCreation();
     }
 
-    /** Stable provider account identity to pin alongside the endpoint. */
-    public static function provisioningScope(#[SensitiveParameter] ?string $username): ?string
+    /** Panel endpoint settings and stable provider account identity. */
+    public static function provisioningTarget(?int $port, bool $secure, #[SensitiveParameter] ?string $username): array
     {
-        return $username;
+        return [$port, $secure, $username];
     }
 
     /** Whether this server has enabled resumable provisioning for new accounts. */

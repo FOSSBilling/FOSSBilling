@@ -270,7 +270,13 @@ class Server_Manager_Whm extends Server_Manager
 
         if ($result && $account->getReseller()) {
             // WHM can silently ignore the createacct reseller flag for a restricted token.
-            $this->resumeAccountProvisioning($account, 'setupreseller');
+            try {
+                $this->resumeAccountProvisioning($account, 'setupreseller');
+            } catch (Server_PartialProvisioningException $e) {
+                throw $e;
+            } catch (Throwable) {
+                throw new Server_PartialProvisioningException('setupreseller');
+            }
         }
 
         // Return the result of the account creation
