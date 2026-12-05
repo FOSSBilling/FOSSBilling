@@ -26,6 +26,12 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         return true;
     }
 
+    public static function canResumeAccountCreation(#[SensitiveParameter] array $options): bool
+    {
+        return !empty($options['secure']) && trim((string) ($options['username'] ?? '')) !== ''
+            && (string) ($options['password'] ?? '') !== '' && trim((string) ($options['host'] ?? '')) !== '';
+    }
+
     public function requiresSavedProvisioningPassword(): bool
     {
         return true;
@@ -60,11 +66,11 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
 
     private function assertProvisioningConnectionSettings(): void
     {
-        if (!$this->_config['secure'] || trim((string) $this->_config['username']) === '' || (string) $this->_config['password'] === '') {
-            throw new Server_Exception('Plesk background provisioning requires HTTPS and administrator credentials.');
-        }
         if (trim((string) $this->_config['host']) === '') {
             throw new Server_Exception('Enter a Plesk hostname before enabling background provisioning.');
+        }
+        if (!self::canResumeAccountCreation($this->_config)) {
+            throw new Server_Exception('Plesk background provisioning requires HTTPS and administrator credentials.');
         }
     }
 

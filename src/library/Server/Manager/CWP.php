@@ -28,6 +28,11 @@ class Server_Manager_CWP extends Server_Manager implements Server_ProvisioningCh
         return true;
     }
 
+    public static function canResumeAccountCreation(#[SensitiveParameter] array $options): bool
+    {
+        return self::isRestToken($options['accesshash'] ?? null);
+    }
+
     public function requiresSavedProvisioningPassword(): bool
     {
         return true;

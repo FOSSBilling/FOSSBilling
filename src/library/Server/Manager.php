@@ -201,6 +201,8 @@ abstract class Server_Manager
     /**
      * Used to test the connection to the server and verify the server configuration is correct.
      *
+     * @return bool true if the connection is usable, false if the check failed
+     *
      * @throws Server_Exception
      */
     abstract public function testConnection();
@@ -226,7 +228,19 @@ abstract class Server_Manager
         return false;
     }
 
-    /** Whether this server has enabled resumable provisioning for its configuration. */
+    /** Whether the configured connection supports recovery, regardless of the queue setting. */
+    public static function canResumeAccountCreation(#[SensitiveParameter] array $options): bool
+    {
+        return static::supportsResumableAccountCreation();
+    }
+
+    /** Stable provider account identity to pin alongside the endpoint. */
+    public static function provisioningScope(#[SensitiveParameter] ?string $username): ?string
+    {
+        return $username;
+    }
+
+    /** Whether this server has enabled resumable provisioning for new accounts. */
     public static function isResumableAccountCreationEnabled(array $config): bool
     {
         return static::supportsResumableAccountCreation();

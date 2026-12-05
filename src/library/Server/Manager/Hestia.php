@@ -15,6 +15,17 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return true;
     }
 
+    public static function canResumeAccountCreation(#[SensitiveParameter] array $options): bool
+    {
+        return self::hasAccessKey($options['username'] ?? null, $options['accesshash'] ?? null);
+    }
+
+    public static function provisioningScope(#[SensitiveParameter] ?string $username): ?string
+    {
+        // Hestia stores the replaceable access key ID in the username field.
+        return null;
+    }
+
     public function requiresSavedProvisioningPassword(): bool
     {
         return false;
@@ -25,11 +36,16 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
     }
 
-    public static function validateResumableAccountCreationCredentials(?string $username, ?string $accesshash): void
+    public static function validateResumableAccountCreationCredentials(#[SensitiveParameter] ?string $username, #[SensitiveParameter] ?string $accesshash): void
     {
-        if (trim((string) $username) === '' || trim((string) $accesshash) === '') {
+        if (!self::hasAccessKey($username, $accesshash)) {
             throw Server_Exception::withoutTraceArguments(static fn (): Server_Exception => new Server_Exception('HestiaCP background provisioning requires an access key ID and secret key.'));
         }
+    }
+
+    private static function hasAccessKey(#[SensitiveParameter] ?string $username, #[SensitiveParameter] ?string $accesshash): bool
+    {
+        return trim((string) $username) !== '' && trim((string) $accesshash) !== '';
     }
 
     /**

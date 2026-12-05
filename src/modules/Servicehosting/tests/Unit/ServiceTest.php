@@ -1084,12 +1084,7 @@ test('create server', function (): void {
 
 test('new CWP servers default to background provisioning for a verified v2 connection', function (string $key, array $config, bool $enabled, bool $connects): void {
     $service = Mockery::mock(Service::class)->makePartial();
-    $connectionTest = $service->shouldReceive('testConnection')->times((int) $enabled);
-    if ($connects) {
-        $connectionTest->andReturn(true);
-    } else {
-        $connectionTest->andThrow(new Server_Exception('CWP job access denied'));
-    }
+    $service->shouldReceive('testConnection')->times((int) $enabled)->andReturn($connects);
 
     $em = Mockery::mock(EntityManagerInterface::class);
     $em->shouldReceive('persist')->times((int) $connects)->andReturnUsing(function (ServiceHostingServer $server) use ($enabled): void {
@@ -1106,7 +1101,7 @@ test('new CWP servers default to background provisioning for a verified v2 conne
     if ($connects) {
         expect($create())->toBe(1);
     } else {
-        expect($create)->toThrow(Server_Exception::class, 'CWP job access denied');
+        expect($create)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection test failed');
     }
 })->with([
     'REST v2' => ['cwp2_test', [], true, true],
@@ -1114,6 +1109,20 @@ test('new CWP servers default to background provisioning for a verified v2 conne
     'explicitly disabled' => ['cwp2_test', ['async_provisioning' => false], false, true],
     'connection check fails' => ['cwp2_test', [], true, false],
 ]);
+
+test('a failed connection test leaves background provisioning disabled on an existing server', function (): void {
+    $di = require PATH_ROOT . '/di.php';
+    $adapter = Mockery::mock(Server_Manager_CWP::class);
+    $adapter->shouldReceive('testConnection')->once()->andReturn(false);
+    $di['server_manager'] = $di->protect(fn () => $adapter);
+    $service = new Service();
+    $service->setDi($di);
+    $server = (new ServiceHostingServer())->setManager('CWP')->setAccesshash('cwp2_test');
+
+    expect(fn () => $service->updateServer($server, ['config' => ['async_provisioning' => true]]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection test failed')
+        ->and($server->getConfig())->toBeNull();
+});
 
 test('delete server', function (): void {
     $service = new Service();
@@ -2313,6 +2322,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     }
     $orderService->setDi($di);
     $di['mod_service'] = $di->protect(fn () => $orderService);
+    $di['server_manager_class'] = $di->protect(fn () => Server_Manager_Whm::class);
     $hosting = Mockery::mock(Service::class)->makePartial();
     $hosting->shouldReceive('getServerManager')->andReturn($manager);
     $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);

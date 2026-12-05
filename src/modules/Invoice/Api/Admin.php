@@ -453,7 +453,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
             if ($item->getType() === \Box\Mod\Invoice\Entity\InvoiceItem::TYPE_ORDER && $item->getTask() === \Box\Mod\Invoice\Entity\InvoiceItem::TASK_ACTIVATE) {
                 $order = $this->getDi()['em']->find(Order::class, $invoiceItemService->getOrderId($item));
-                if ($order instanceof Order && $order->getServiceType() === 'hosting'
+                if ($order instanceof Order && $order->getServiceType() === 'hosting' && $order->getStatus() === Order::STATUS_FAILED_SETUP
                     && ($review = $this->getDi()['mod_service']('Servicehosting')->getProvisioningReview($order)) !== null) {
                     $data['provisioning_retry_token'] = $review['token'];
                     $data['provisioning_review_action'] = $review['action'];

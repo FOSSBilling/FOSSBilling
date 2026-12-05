@@ -300,7 +300,9 @@ class Service implements InjectionAwareInterface
         $model = $this->_getOrderService($order);
         $step = $model->getProvisioningStep();
         $target = $model->getProvisioningTarget();
-        if ($step !== null && $target !== null && $target !== $this->getProvisioningTarget($model)) {
+        $server = $model->getServiceHostingServer();
+        if ($step !== null && $target !== null && $target !== $this->getProvisioningTarget($server)
+            && $target !== $this->getProvisioningTarget($server, legacy: true)) {
             throw new InformationException('The hosting server connection changed after account creation was attempted. Restore the original connection settings before retrying.');
         }
 
@@ -382,9 +384,8 @@ class Service implements InjectionAwareInterface
             $class = $this->di['server_manager_class']($manager);
             $hasCheckpoint = $model instanceof ServiceHosting && $model->getProvisioningStep() !== null;
 
-            return $class !== null && (($alreadyQueued || $hasCheckpoint)
-                ? $class::supportsResumableAccountCreation()
-                : $class::isResumableAccountCreationEnabled($server->getConfig() ?? []));
+            return $class !== null && $class::canResumeAccountCreation($this->getServerManagerOptions($server))
+                && ($alreadyQueued || $hasCheckpoint || $class::isResumableAccountCreationEnabled($server->getConfig() ?? []));
         } catch (\Throwable) {
             // A broken adapter is reported at activation, after the payment is recorded.
             return false;
@@ -535,7 +536,7 @@ class Service implements InjectionAwareInterface
     /** @return array{token: string, action: string}|null */
     public function getProvisioningReview(Order $order): ?array
     {
-        if ($order->getServiceType() !== 'hosting' || $order->getStatus() !== Order::STATUS_FAILED_SETUP) {
+        if ($order->getServiceType() !== 'hosting' || !in_array($order->getStatus(), [Order::STATUS_FAILED_SETUP, Order::STATUS_CANCELED], true)) {
             return null;
         }
 
@@ -547,10 +548,11 @@ class Service implements InjectionAwareInterface
         return is_string($token) ? ['token' => $token, 'action' => (($context['retry_action'] ?? null) === 'confirm' ? 'confirm' : 'retry')] : null;
     }
 
-    /** Call under the order lifecycle lock in the transaction that requeues activation. */
-    public function approveProvisioningRetry(Order $order, mixed $token): void
+    /** Commit approval under the order lifecycle lock before any provider calls. */
+    public function approveProvisioningRetry(Order $order, mixed $token, bool $uncanceling = false): void
     {
-        if ($order->getServiceType() !== 'hosting' || $order->getStatus() !== Order::STATUS_FAILED_SETUP) {
+        $expectedStatus = $uncanceling ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP;
+        if ($order->getServiceType() !== 'hosting' || $order->getStatus() !== $expectedStatus) {
             throw new InformationException('The hosting order is no longer awaiting review.');
         }
 
@@ -567,17 +569,19 @@ class Service implements InjectionAwareInterface
         $model->setProvisioningContext($context);
     }
 
-    private function getProvisioningTarget(ServiceHosting $model): string
+    private function getProvisioningTarget(?ServiceHostingServer $server, bool $legacy = false): string
     {
-        $server = $model->getServiceHostingServer();
+        $manager = $server?->getManager();
+        $class = !$legacy && $manager !== null ? $this->di['server_manager_class']($manager) : null;
+        $username = $server?->getUsername();
 
         // Pin the configured endpoint and API identity while allowing credential rotation.
         return hash('sha256', json_encode([
-            $server?->getManager(),
+            $manager,
             strtolower((string) $server?->getHostname()),
             \FOSSBilling\Core\Utils\Normalizer::normalizePort($server?->getPort()),
             (bool) $server?->isSecure(),
-            $server?->getUsername(),
+            $class !== null ? $class::provisioningScope($username) : $username,
         ], JSON_THROW_ON_ERROR));
     }
 
@@ -595,7 +599,7 @@ class Service implements InjectionAwareInterface
             if ($prepared) {
                 $model->setUsername($account->getUsername());
                 $model->setProvisioningStep('create');
-                $model->setProvisioningTarget($this->getProvisioningTarget($model));
+                $model->setProvisioningTarget($this->getProvisioningTarget($model->getServiceHostingServer()));
                 $this->di['em']->flush();
             } elseif ($queuedProvisioning) {
                 throw new InformationException('The hosting server could not prepare resumable account creation for the queued order.');
@@ -1366,8 +1370,8 @@ class Service implements InjectionAwareInterface
         $model->setPasswordLength(is_numeric($data['passwordLength'] ?? '') ? intval($data['passwordLength']) : null);
         $model->setSecure(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['secure'] ?? true));
 
-        if ($this->requiresProvisioningConnectionTest($manager, $config)) {
-            $this->testConnection($model);
+        if ($this->requiresProvisioningConnectionTest($manager, $config) && $this->testConnection($model) === false) {
+            throw new InformationException('The hosting server connection test failed.');
         }
 
         $this->di['em']->persist($model);
@@ -1424,11 +1428,16 @@ class Service implements InjectionAwareInterface
                     || array_replace($existing, $updated) !== $existing
                     || \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['tls_verify'] ?? true, true)
                         !== \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($existing['config']['tls_verify'] ?? true, true)) {
-                    $this->buildServerManager($manager, $updated + ['config' => $config] + $existing)->testConnection();
+                    if ($this->buildServerManager($manager, $updated + ['config' => $config] + $existing)->testConnection() === false) {
+                        throw new InformationException('The hosting server connection test failed.');
+                    }
                 }
             }
         }
 
+        $keyChanged = $model->getId() !== null && $username !== $model->getUsername();
+        $previousTarget = $keyChanged ? $this->getProvisioningTarget($model) : null;
+        $legacyTarget = $keyChanged ? $this->getProvisioningTarget($model, legacy: true) : null;
         $model->setName($data['name'] ?? $model->getName());
         $model->setIp($data['ip'] ?? $model->getIp());
         $model->setHostname($data['hostname'] ?? $model->getHostname());
@@ -1458,6 +1467,14 @@ class Service implements InjectionAwareInterface
         $model->setAccesshash($this->normalizeCredential('accesshash', $data['accesshash'] ?? null, $model->getAccesshash(), $model->getId(), true));
         $model->setPasswordLength(is_numeric($data['passwordLength'] ?? '') ? intval($data['passwordLength']) : $model->getPasswordLength());
 
+        if ($legacyTarget !== $previousTarget && $this->getProvisioningTarget($model) === $previousTarget) {
+            // Rebind only legacy checkpoints on the same endpoint when the credential ID changes.
+            foreach ($this->getServiceHostingRepository()->findBy(['serviceHostingServer' => $model, 'provisioningTarget' => $legacyTarget]) as $hosting) {
+                if ($hosting->getProvisioningStep() !== null) {
+                    $hosting->setProvisioningTarget($previousTarget);
+                }
+            }
+        }
         $this->di['em']->flush();
 
         $this->di['logger']->info('Update hosting server {model_id}', ['model_id' => $model->getId()]);

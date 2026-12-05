@@ -280,6 +280,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     /**
      * Uncancel canceled order.
      *
+     * @optional string $provisioning_retry_token - Approve the reviewed hosting setup from a previous uncancel attempt
+     *
      * @return bool
      */
     public function uncancel($data)
@@ -291,7 +293,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             throw new InformationException('Only canceled orders can be uncanceled');
         }
 
-        return $this->getService()->uncancelFromOrder($order);
+        return $this->getService()->uncancelFromOrder($order, $data['provisioning_retry_token'] ?? null);
     }
 
     /**
