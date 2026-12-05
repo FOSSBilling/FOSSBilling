@@ -33,7 +33,7 @@ test('a CLI bootstrap response that interrupts a command exits with failure', fu
 test('CLI cron runs legacy tasks with no job handlers registered', function (): void {
     $cron = Mockery::mock(Service::class);
     $cron->shouldReceive('getLastExecutionTime')->once()->andReturn(null);
-    $cron->shouldReceive('runCrons')->once()->andReturn(true);
+    $cron->shouldReceive('runCrons')->once()->with(true)->andReturn(true);
     $di = new Container();
     $di['job_handlers'] = [];
     $di['mod_service'] = $di->protect(static fn (): Service => $cron);
@@ -75,7 +75,7 @@ test('CLI cron runs both phases even if either leaves a failed database transact
             PHP, $path, $lockPath, $failingPhase], timeout: 5);
         $cron = Mockery::mock(Service::class);
         $cron->shouldReceive('getLastExecutionTime')->once()->andReturn(null);
-        $cron->shouldReceive('runCrons')->once()->andReturnUsing(function () use ($connection, $failingPhase, $lockPath): bool {
+        $cron->shouldReceive('runCrons')->once()->with(true)->andReturnUsing(function () use ($connection, $failingPhase, $lockPath): bool {
             $probe = fopen($lockPath, 'c');
 
             try {

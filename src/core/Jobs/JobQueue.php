@@ -11,7 +11,9 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Core\Jobs;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use Pimple\Container;
 use Pimple\Psr11\Container as ServiceLocator;
 use Psr\Log\LoggerInterface;
@@ -41,19 +43,24 @@ final readonly class JobQueue
 
     private const string READY = 'jobs';
     private const string FAILED = 'failed';
+    private const int REDELIVER_TIMEOUT = 3600;
 
     private JobSerializer $serializer;
     private DoctrineTransport $transport;
+    private Connection $connection;
 
     /**
+     * @param \Closure(): EntityManagerInterface                                 $getEntityManager
      * @param array<class-string, array{handle: callable, onFailure?: callable}> $handlers
      */
     public function __construct(
-        private EntityManagerInterface $entityManager,
+        private \Closure $getEntityManager,
         private array $handlers,
         private LoggerInterface $logger,
     ) {
         $this->serializer = new JobSerializer();
+        // A handler can replace a closed manager while keeping the transport connection.
+        $this->connection = ($this->getEntityManager)()->getConnection();
         $this->transport = $this->createTransport(self::READY);
     }
 
@@ -67,6 +74,61 @@ final readonly class JobQueue
         $this->transport->send(new Envelope($message));
     }
 
+    /** Coalesce a scheduled sweep by message type while the caller holds its schedule lock. */
+    public function enqueueSweep(object $message): void
+    {
+        // Messenger's JSON headers start with the message type, including on retries.
+        $type = SearchQueryHelper::escapeLike('{"type":' . json_encode($message::class, JSON_THROW_ON_ERROR));
+        $pending = $this->connection->fetchOne(
+            'SELECT 1 FROM ' . self::TABLE . " WHERE queue_name = :queue AND headers LIKE :type ESCAPE '!' LIMIT 1",
+            ['queue' => self::READY, 'type' => $type . '%'],
+        );
+        if ($pending === false) {
+            $this->enqueue($message);
+        }
+    }
+
+    /**
+     * Inspect the live transport without loading job payloads or handlers.
+     *
+     * @return array{ready: int, oldest_ready_at: ?string, claimed: int, delayed: int, next_retry_at: ?string}
+     */
+    public static function getStatus(Connection $connection): array
+    {
+        $now = time();
+        $rows = $connection->fetchAllAssociativeIndexed(
+            <<<'SQL'
+                SELECT state, COUNT(*) AS total, MIN(available_at) AS first_available_at
+                FROM (
+                    SELECT CASE
+                        WHEN delivered_at >= :redeliver_before THEN 'claimed'
+                        WHEN available_at > :now THEN 'delayed'
+                        ELSE 'ready'
+                    END AS state, available_at
+                    FROM job_message
+                    WHERE queue_name = :queue
+                ) AS messages
+                GROUP BY state
+                SQL,
+            [
+                'queue' => self::READY,
+                'now' => gmdate('Y-m-d H:i:s', $now),
+                'redeliver_before' => gmdate('Y-m-d H:i:s', $now - self::REDELIVER_TIMEOUT),
+            ],
+        );
+        $utc = new \DateTimeZone('UTC');
+        $oldestReady = $rows['ready']['first_available_at'] ?? null;
+        $nextRetry = $rows['delayed']['first_available_at'] ?? null;
+
+        return [
+            'ready' => (int) ($rows['ready']['total'] ?? 0),
+            'oldest_ready_at' => $oldestReady === null ? null : (new \DateTimeImmutable($oldestReady, $utc))->format(DATE_ATOM),
+            'claimed' => (int) ($rows['claimed']['total'] ?? 0),
+            'delayed' => (int) ($rows['delayed']['total'] ?? 0),
+            'next_retry_at' => $nextRetry === null ? null : (new \DateTimeImmutable($nextRetry, $utc))->format(DATE_ATOM),
+        ];
+    }
+
     public function run(int $limit, int $timeLimit): bool
     {
         $this->assertWorkerState();
@@ -74,7 +136,7 @@ final readonly class JobQueue
         $events->addSubscriber(new StopWorkerOnMessageLimitListener($limit));
         $events->addSubscriber(new StopWorkerOnTimeLimitListener($timeLimit));
         $events->addListener(WorkerRunningEvent::class, function (WorkerRunningEvent $event): void {
-            if ($event->isWorkerIdle() || !$this->entityManager->isOpen()) {
+            if ($event->isWorkerIdle() || !($this->getEntityManager)()->isOpen()) {
                 $event->getWorker()->stop();
             }
         });
@@ -95,7 +157,7 @@ final readonly class JobQueue
                 return;
             }
 
-            $this->entityManager->getConnection()->transactional(function () use ($event, $sendFailed): void {
+            $this->connection->transactional(function () use ($event, $sendFailed): void {
                 $sendFailed->onMessageFailed($event);
                 $envelope = $event->getEnvelope();
                 $message = $envelope->getMessage();
@@ -109,7 +171,9 @@ final readonly class JobQueue
         }, -100);
 
         $hadFailures = false;
-        $events->addListener(WorkerMessageHandledEvent::class, $this->entityManager->clear(...));
+        $events->addListener(WorkerMessageHandledEvent::class, function (): void {
+            ($this->getEntityManager)()->clear();
+        });
         $events->addListener(WorkerMessageFailedEvent::class, function () use (&$hadFailures): void {
             $hadFailures = true;
             $this->resetAfterFailure();
@@ -139,21 +203,23 @@ final readonly class JobQueue
         return new DoctrineTransport(new TransportConnection([
             'table_name' => self::TABLE,
             'queue_name' => $queue,
+            'redeliver_timeout' => self::REDELIVER_TIMEOUT,
             'auto_setup' => false,
-        ], $this->entityManager->getConnection()), $this->serializer);
+        ], $this->connection), $this->serializer);
     }
 
     private function resetAfterFailure(): void
     {
-        $connection = $this->entityManager->getConnection();
+        $entityManager = ($this->getEntityManager)();
+        $connection = $this->connection;
         if (!$connection->isTransactionActive()) {
-            $this->entityManager->clear();
+            $entityManager->clear();
 
             return;
         }
 
         // Roll back the handler's work before Messenger writes the retry using this connection.
-        $this->entityManager->close();
+        $entityManager->close();
         for ($level = $connection->getTransactionNestingLevel(); $level > 0; --$level) {
             $connection->rollBack();
         }
@@ -164,7 +230,8 @@ final readonly class JobQueue
 
     private function assertWorkerState(): void
     {
-        if (!$this->entityManager->isOpen() || $this->entityManager->getConnection()->isTransactionActive()) {
+        $entityManager = ($this->getEntityManager)();
+        if (!$entityManager->isOpen() || $entityManager->getConnection() !== $this->connection || $this->connection->isTransactionActive()) {
             throw new \LogicException('The job worker needs an open EntityManager and a connection outside a transaction.');
         }
     }

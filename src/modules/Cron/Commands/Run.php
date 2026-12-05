@@ -48,7 +48,7 @@ class Run extends Command implements InjectionAwareInterface
         try {
             $service = $this->di['mod_service']('cron');
             $output->writeln('Last executed: ' . $service->getLastExecutionTime());
-            $success = $service->runCrons();
+            $success = $service->runCrons(queueScheduledTasks: true);
         } catch (\Throwable $e) {
             $output->writeln('<error>Cron jobs failed. ' . OutputFormatter::escape($e->getMessage()) . '</error>');
 
