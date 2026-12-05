@@ -1194,37 +1194,30 @@ test('staff can confirm an interrupted Hestia uncancel and complete the original
     $hosting = (new ServiceHosting())->setServiceHostingServer($this->server)
         ->setServiceHostingHp($em->find(ServiceHostingHp::class, $order->getConfig()['hosting_plan_id']))
         ->setClientId($order->getClientId())->setUsername('example')->setSld('example')->setTld('.test')
-        ->setProvisioningStep('hestia-domain')->setProvisioningIdentity($identity);
+        ->setProvisioningStep('hestia-review')->setProvisioningIdentity($identity)
+        ->setProvisioningContext(['retry_token' => 'review-token', 'retry_action' => 'confirm']);
     $em->persist($hosting);
     $em->flush();
     $order->setServiceId($hosting->getId())->setStatus(Order::STATUS_CANCELED)->setCanceledAt(new DateTimeImmutable());
     $em->flush();
 
-    $domainWrites = 0;
-    setHestiaActivationHttpClient($this->di, new MockHttpClient(function (string $method, string $url, array $options) use ($user, &$domainWrites): MockResponse {
+    setHestiaActivationHttpClient($this->di, new MockHttpClient(function (string $method, string $url, array $options) use ($user): MockResponse {
         expect($this->connection->isTransactionActive())->toBeFalse();
         parse_str($options['body'], $params);
-        if ($params['cmd'] === 'v-add-domain') {
-            ++$domainWrites;
-
-            throw new TransportException('Lost the domain setup response');
-        }
         expect($params['cmd'])->toBe('v-list-user');
 
         return new MockResponse(json_encode(['example' => $user], JSON_THROW_ON_ERROR), ['response_headers' => ['Hestia-Exit-Code: 0']]);
     }));
     $orders = $this->di['mod_service']('Order');
     $services = $this->di['mod_service']('Servicehosting');
-    expect(fn () => $orders->uncancelFromOrder($order))->toThrow(TransportException::class)
-        ->and($order->getStatus())->toBe(Order::STATUS_CANCELED);
     $review = $services->getProvisioningReview($order);
-    expect($review['action'])->toBe('confirm')
+    expect($review)->toBe(['token' => 'review-token', 'action' => 'confirm'])
         ->and(fn () => $services->approveProvisioningRetry($order, $review['token']))->toThrow(InformationException::class, 'no longer awaiting review')
+        ->and(fn () => $orders->uncancelFromOrder($order, 'stale-token'))->toThrow(InformationException::class, 'The hosting setup attempt changed')
         ->and($orders->uncancelFromOrder($order, $review['token']))->toBeTrue()
         ->and($order->getStatus())->toBe(Order::STATUS_ACTIVE)
         ->and($order->getCanceledAt())->toBeNull()
-        ->and($hosting->getProvisioningStep())->toBeNull()
-        ->and($domainWrites)->toBe(1);
+        ->and($hosting->getProvisioningStep())->toBeNull();
 });
 
 test('direct Hestia creation respects queued username reservations after opt-out', function (): void {

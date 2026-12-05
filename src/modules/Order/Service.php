@@ -2994,8 +2994,8 @@ class Service implements InjectionAwareInterface
         $this->assertOrderNotDeleting($order);
         $orderId = $this->orderId($order);
         if ($provisioningRetryToken !== null) {
-            $this->di['em']->wrapInTransaction(fn () => $this->di['mod_service']('Servicehosting')
-                ->approveProvisioningRetry($order, $provisioningRetryToken, uncanceling: true));
+            $this->di['mod_service']('Servicehosting')->approveProvisioningRetry($order, $provisioningRetryToken, uncanceling: true);
+            $this->di['em']->flush();
         }
         $this->di['event_dispatcher']->dispatch(new BeforeAdminOrderUncancelEvent($orderId));
 
