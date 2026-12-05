@@ -210,29 +210,6 @@ test('staff_basket_checkout requires invoice permission for mark as paid', funct
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
-test('batchExpire skips staff baskets', function (): void {
-    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
-
-    $logStub = $this->createStub(FOSSBilling\Core\Logging\Logger::class);
-
-    $conn = Mockery::mock(Doctrine\DBAL\Connection::class);
-    $conn->shouldReceive('fetchAllKeyValue')
-        ->once()
-        ->with(Mockery::on(fn (string $sql): bool => str_contains($sql, "session_id NOT LIKE 'staff:%'")), Mockery::any())
-        ->andReturn([]);
-    $conn->shouldNotReceive('executeStatement');
-
-    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
-    $emMock->shouldReceive('getConnection')->atLeast()->once()->andReturn($conn);
-
-    $di = container();
-    $di['em'] = $emMock;
-    $di['logger'] = $logStub;
-    $adminApi->setDi($di);
-
-    expect($adminApi->batch_expire([]))->toBeTrue();
-});
-
 test('staff_basket_add_item converts the override to the base currency', function (): void {
     $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
 
@@ -350,27 +327,11 @@ function cartApiClientRepoEm(int $clientId): Mockery\MockInterface
     return $emMock;
 }
 
-test('batchExpire returns true', function (): void {
-    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+test('the manual cart expiry action runs the cleanup', function (): void {
+    $api = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+    $service = Mockery::mock(Box\Mod\Cart\Service::class);
+    $service->shouldReceive('expireAbandonedCarts')->once();
+    $api->setService($service);
 
-    $logStub = $this->createStub(FOSSBilling\Core\Logging\Logger::class);
-
-    $conn = Mockery::mock(Doctrine\DBAL\Connection::class);
-    $conn->shouldReceive('fetchAllKeyValue')->atLeast()->once()->andReturn([1 => date('Y-m-d H:i:s')]);
-    $conn->shouldReceive('executeStatement')->atLeast()->once()->andReturn(1);
-
-    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
-    $emMock->shouldReceive('getConnection')->atLeast()->once()->andReturn($conn);
-
-    $di = container();
-    $di['em'] = $emMock;
-    $di['logger'] = $logStub;
-    $adminApi->setDi($di);
-
-    $data = [
-        'id' => 1,
-    ];
-    $result = $adminApi->batch_expire($data);
-
-    expect($result)->toBeTrue();
+    expect($api->batch_expire([]))->toBeTrue();
 });

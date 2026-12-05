@@ -752,6 +752,13 @@ test('cron recovers after saved payment settlement closes its entity manager', f
             return $system;
         }
 
+        if ($module === 'Cron' && $sub === 'Schedule') {
+            $schedule = new Box\Mod\Cron\ServiceSchedule();
+            $schedule->setDi($di);
+
+            return $schedule;
+        }
+
         if ($sub === '') {
             $invoices = new Box\Mod\Invoice\Service();
             $invoices->setDi($di);
@@ -799,6 +806,10 @@ test('cron recovers after saved payment settlement closes its entity manager', f
     $finalization->shouldReceive('healSchemaDrift')->andReturnNull();
     $di['update_finalization'] = $finalization;
     $di['api_system'] = $api;
+    $di['job_handlers'] = [
+        Box\Mod\Cart\Job\ExpireAbandonedCarts::class => ['handle' => static fn () => $api->cart_batch_expire([])],
+        Box\Mod\Client\Job\ExpirePasswordReminders::class => ['handle' => static fn () => $api->client_batch_expire_password_reminders([])],
+    ];
     $cron = new Box\Mod\Cron\Service();
     $cron->setDi($di);
     ob_start();

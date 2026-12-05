@@ -13,6 +13,7 @@ declare(strict_types=1);
 use Box\Mod\Cron\Service;
 use Box\Mod\System\Entity\Setting;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Events\Event;
@@ -39,6 +40,19 @@ class CronServiceApiDouble
     }
 }
 
+function mockCleanupSchedules(Pimple\Container $di, object $api): Mockery\MockInterface
+{
+    $di['job_handlers'] = [
+        Box\Mod\Cart\Job\ExpireAbandonedCarts::class => ['handle' => static fn () => $api->cart_batch_expire([])],
+        Box\Mod\Client\Job\ExpirePasswordReminders::class => ['handle' => static fn () => $api->client_batch_expire_password_reminders([])],
+    ];
+    $schedule = Mockery::mock();
+    $schedule->shouldReceive('dispatchDue')->twice()
+        ->andReturnUsing(static fn (string $name, int $interval, object $job, Closure $dispatch) => $dispatch($job));
+
+    return $schedule;
+}
+
 test('getDi returns dependency injection container', function (): void {
     $di = container();
     $service = new Service();
@@ -54,6 +68,11 @@ test('getCronInfo formats the last execution timestamp', function (): void {
 
     $di = container();
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $systemServiceMock);
+    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection->shouldReceive('fetchAssociative')->once()->andReturn(false);
+    $connection->shouldReceive('fetchAllAssociativeIndexed')->once()->andReturn([]);
+    $di['em'] = Mockery::mock(EntityManagerInterface::class);
+    $di['em']->shouldReceive('getConnection')->once()->andReturn($connection);
     $service = new Service();
     $service->setDi($di);
 
@@ -153,7 +172,8 @@ test('runCrons clears cached setting misses between tasks', function (): void {
         $di['api_system'] = $api;
         $di['logger'] = new Tests\Helpers\TestLogger();
         $di['update_finalization'] = $updateFinalization;
-        $di['mod_service'] = $di->protect(fn (): Box\Mod\System\Service => $systemService);
+        $schedule = mockCleanupSchedules($di, $api);
+        $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'Cron' ? $schedule : $systemService);
 
         $service = new Service();
         $service->setDi($di);
@@ -203,7 +223,8 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
     $di['em']->shouldReceive('getConnection')->andReturn($connection);
     $di['event_dispatcher'] = $eventDispatcher;
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+    $schedule = mockCleanupSchedules($di, $api);
+    $di['mod_service'] = $di->protect(fn (string $name): Mockery\MockInterface => $name === 'Cron' ? $schedule : $systemService);
     $di['update_finalization'] = $updateFinalization;
 
     $service = new Service();
@@ -219,6 +240,7 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
         ->toBeLessThan($positions['invoice_batch_send_reminders'])
         ->and($positions['invoice_batch_send_reminders'])
         ->toBeLessThan($positions['invoice_batch_invoke_due_event'])
+        ->and($api->methods)->toContain('client_batch_expire_password_reminders', 'cart_batch_expire')
         ->and($api->methods)->toContain('email_batch_sendmail')
         ->and(end($api->methods))->toBe('support_batch_ticket_retry_close_events')
         ->and(array_map(static fn (Event $event): string => $event::class, $eventDispatcher->events))
@@ -293,7 +315,8 @@ test('runCrons still executes tasks when schema drift healing fails', function (
     $di['em']->shouldReceive('getConnection')->andReturn($connection);
     $di['event_dispatcher'] = $eventDispatcher;
     $di['logger'] = $logger;
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+    $schedule = mockCleanupSchedules($di, $api);
+    $di['mod_service'] = $di->protect(fn (string $name): Mockery\MockInterface => $name === 'Cron' ? $schedule : $systemService);
     $di['update_finalization'] = $updateFinalization;
 
     $service = new Service();
