@@ -219,6 +219,11 @@ test('Hestia routes a verified legacy component checkpoint to staff review', fun
         $identity = hash('sha256', json_encode([$identity, $record['DATE'], $record['TIME']], JSON_THROW_ON_ERROR));
     }
     $step = end($components) . '-created';
+    $provider->denyCommand = 'v-list-' . $components[0] . '-domain';
+    expect(fn () => $adapter->provisionWithCheckpoint($account, $step, $identity, static fn () => throw new LogicException('An unverified checkpoint cannot be reviewed')))
+        ->toThrow(Server_Exception::class, 'Legacy HestiaCP recovery requires permission to run ' . $provider->denyCommand);
+    $provider->denyCommand = null;
+
     $checkpoint = function (string $step, string $identity, array $context): void {
         expect($step)->toBe('hestia-review')
             ->and($context['retry_action'])->toBe('confirm');

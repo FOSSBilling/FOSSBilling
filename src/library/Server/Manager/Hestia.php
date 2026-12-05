@@ -426,6 +426,10 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         $status = $response->getStatusCode();
         $code = $response->getHeaders(false)['hestia-exit-code'][0] ?? null;
         if ($status === 401 && $code === '10') {
+            if (in_array($params['cmd'], ['v-list-dns-domain', 'v-list-mail-domain'], true)) {
+                throw new Server_Exception('Legacy HestiaCP recovery requires permission to run :command:. Use the previous provisioning key or a billing profile that includes this command, then retry the order.', [':command:' => $params['cmd']]);
+            }
+
             throw new Server_Exception('The HestiaCP API key cannot run :command:. Check the API profile for asynchronous provisioning.', [':command:' => $params['cmd']]);
         }
 
