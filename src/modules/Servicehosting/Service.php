@@ -1335,7 +1335,7 @@ class Service implements InjectionAwareInterface
         }
 
         $class = $this->di['server_manager_class']($manager);
-        $config = ($data['config'] ?? []) + ($class === null ? [] : $class::newServerConfig());
+        $config = ($data['config'] ?? []) + ($class === null ? [] : $class::newServerConfig($data['accesshash'] ?? null));
         $this->validateServerProvisioningCredentials($manager, $config, $data['username'] ?? null, $data['accesshash'] ?? null);
         $model = new ServiceHostingServer();
         $model->setName($name);

@@ -1082,6 +1082,39 @@ test('create server', function (): void {
     expect($persistedServer->getMaxAccounts())->toBeNull();
 });
 
+test('new CWP servers default to background provisioning for a verified v2 connection', function (string $key, array $config, bool $enabled, bool $connects): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $connectionTest = $service->shouldReceive('testConnection')->times((int) $enabled);
+    if ($connects) {
+        $connectionTest->andReturn(true);
+    } else {
+        $connectionTest->andThrow(new Server_Exception('CWP job access denied'));
+    }
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('persist')->times((int) $connects)->andReturnUsing(function (ServiceHostingServer $server) use ($enabled): void {
+        expect($server->getConfig()['async_provisioning'])->toBe($enabled);
+        setEntityId($server, 1);
+    });
+    $em->shouldReceive('flush')->times((int) $connects);
+    $di = require PATH_ROOT . '/di.php';
+    $di['em'] = $em;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $service->setDi($di);
+
+    $create = fn () => $service->createServer('CWP', '192.0.2.1', 'CWP', ['accesshash' => $key, 'config' => $config]);
+    if ($connects) {
+        expect($create())->toBe(1);
+    } else {
+        expect($create)->toThrow(Server_Exception::class, 'CWP job access denied');
+    }
+})->with([
+    'REST v2' => ['cwp2_test', [], true, true],
+    'legacy API key' => ['legacy-key', [], false, true],
+    'explicitly disabled' => ['cwp2_test', ['async_provisioning' => false], false, true],
+    'connection check fails' => ['cwp2_test', [], true, false],
+]);
+
 test('delete server', function (): void {
     $service = new Service();
     $hostingServerModel = new ServiceHostingServer();

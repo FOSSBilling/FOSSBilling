@@ -306,10 +306,14 @@
                                 <div class="col-md-6" id="new-server-background-provisioning" hidden>
                                     <label class="form-label" for="new-server-async-provisioning">{{ 'Background provisioning'|trans }}</label>
                                     <select class="form-select" id="new-server-async-provisioning" name="async_provisioning" disabled>
+                                        <option value="auto" id="new-server-async-default" hidden disabled>{{ 'Automatic'|trans }}</option>
                                         <option value="1" selected>{{ 'Enabled'|trans }}</option>
                                         <option value="0">{{ 'Disabled'|trans }}</option>
                                     </select>
-                                    <div class="form-text">{{ 'Requires HTTPS and administrator access to both Plesk APIs.'|trans }}</div>
+                                    <div class="form-text">
+                                        <span id="new-server-plesk-background-help">{{ 'Requires HTTPS and administrator access to both Plesk APIs.'|trans }}</span>
+                                        <span id="new-server-cwp-background-help" hidden>{{ 'Automatic enables background provisioning for REST API v2 tokens. Legacy keys provision orders inline.'|trans }}</span>
+                                    </div>
                                 </div>
                             </div>
                         </section>
@@ -404,8 +408,14 @@
         document.getElementById('new-server-api-connection-help').hidden = manager === 'Plesk';
         document.getElementById('new-server-plesk-connection-help').hidden = manager !== 'Plesk';
         var backgroundProvisioning = document.getElementById('new-server-background-provisioning');
-        backgroundProvisioning.hidden = manager !== 'Plesk';
-        document.getElementById('new-server-async-provisioning').disabled = backgroundProvisioning.hidden;
+        var asyncProvisioning = document.getElementById('new-server-async-provisioning');
+        var automatic = document.getElementById('new-server-async-default');
+        backgroundProvisioning.hidden = manager !== 'Plesk' && manager !== 'CWP';
+        asyncProvisioning.disabled = backgroundProvisioning.hidden;
+        automatic.hidden = automatic.disabled = manager !== 'CWP';
+        asyncProvisioning.value = manager === 'CWP' ? 'auto' : '1';
+        document.getElementById('new-server-plesk-background-help').hidden = manager !== 'Plesk';
+        document.getElementById('new-server-cwp-background-help').hidden = manager !== 'CWP';
         var data = defaults.form.credentials.fields;
 
         var generatedFields = document.querySelectorAll('[data-generated-credential="true"]');

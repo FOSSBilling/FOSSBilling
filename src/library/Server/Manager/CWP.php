@@ -38,6 +38,11 @@ class Server_Manager_CWP extends Server_Manager implements Server_ProvisioningCh
         return Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
     }
 
+    public static function newServerConfig(#[SensitiveParameter] ?string $accesshash = null): array
+    {
+        return ['async_provisioning' => self::isRestToken($accesshash)];
+    }
+
     public static function requiresProvisioningConnectionTest(): bool
     {
         return true;
@@ -45,14 +50,19 @@ class Server_Manager_CWP extends Server_Manager implements Server_ProvisioningCh
 
     public static function validateResumableAccountCreationCredentials(?string $username, #[SensitiveParameter] ?string $accesshash): void
     {
-        if (!str_starts_with(trim((string) $accesshash), 'cwp2_')) {
+        if (!self::isRestToken($accesshash)) {
             throw Server_Exception::withoutTraceArguments(static fn (): Server_Exception => new Server_Exception('CWP background provisioning requires a REST API v2 token.'));
         }
     }
 
     private function usesRest(): bool
     {
-        return str_starts_with($this->_config['accesshash'], 'cwp2_');
+        return self::isRestToken($this->_config['accesshash']);
+    }
+
+    private static function isRestToken(#[SensitiveParameter] ?string $accesshash): bool
+    {
+        return str_starts_with(trim((string) $accesshash), 'cwp2_');
     }
 
     #[Override]

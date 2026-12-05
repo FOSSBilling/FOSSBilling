@@ -36,7 +36,7 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         return Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
     }
 
-    public static function newServerConfig(): array
+    public static function newServerConfig(#[SensitiveParameter] ?string $accesshash = null): array
     {
         return ['async_provisioning' => true];
     }

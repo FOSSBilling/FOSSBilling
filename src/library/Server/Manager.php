@@ -232,7 +232,7 @@ abstract class Server_Manager
         return static::supportsResumableAccountCreation();
     }
 
-    public static function newServerConfig(): array
+    public static function newServerConfig(#[SensitiveParameter] ?string $accesshash = null): array
     {
         return [];
     }
