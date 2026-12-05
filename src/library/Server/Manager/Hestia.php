@@ -10,7 +10,7 @@ declare(strict_types=1);
  */
 class Server_Manager_Hestia extends Server_Manager implements Server_ProvisioningCheckpointInterface
 {
-    private const DEFAULT_PORT = 8083;
+    private const int DEFAULT_PORT = 8083;
 
     public static function supportsResumableAccountCreation(): bool
     {
