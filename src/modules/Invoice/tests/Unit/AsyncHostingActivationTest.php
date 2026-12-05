@@ -421,6 +421,116 @@ test('requeuing a failed WHM parent picks up its unattempted paid add-ons', func
         ->and(array_count_values($this->calls)['createacct'])->toBe(1);
 });
 
+test('an unpaid activation item does not block staff from retrying their own hosting activation', function (): void {
+    $em = $this->di['em'];
+    $em->find(Product::class, $this->order->getProductId())->setSetup(ProductService::SETUP_AFTER_PAYMENT);
+    $this->server->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $hosting = (new ServiceHosting())->setServiceHostingServer($this->server)->setProvisioningStep('plesk')
+        ->setProvisioningContext(['pending' => 'subscription', 'retry_token' => 'review-token']);
+    $em->persist($hosting);
+    $em->flush();
+    $this->order->setStatus(Order::STATUS_FAILED_SETUP)->setServiceId($hosting->getId());
+    $em->flush();
+
+    expect($this->di['mod_service']('Order')->activateOrder($this->order, ['provisioning_retry_token' => 'review-token']))->toBeTrue()
+        ->and($hosting->getProvisioningContext())->toBe(['pending' => 'subscription', 'retry_approved' => true])
+        ->and($this->item->getStatus())->toBe(InvoiceItem::STATUS_PENDING_PAYMENT)
+        ->and($this->connection->fetchOne('SELECT queue_name FROM job_message'))->toBe('jobs');
+});
+
+test('a paid hosting add-on retry keeps its parent after background provisioning is disabled', function (): void {
+    $em = $this->di['em'];
+    [$addon, $addonItem] = addWhmInvoiceAddon($em, $this->order, $this->invoice);
+    $this->server->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $this->order->setStatus(Order::STATUS_ACTIVE);
+    $this->invoice->setStatus(Invoice::STATUS_PAID);
+    $addonItem->setStatus(InvoiceItem::STATUS_FAILED);
+    $hosting = (new ServiceHosting())->setServiceHostingServer($this->server)->setProvisioningStep('plesk')
+        ->setProvisioningContext(['pending' => 'subscription', 'retry_token' => 'review-token']);
+    $em->persist($hosting);
+    $em->flush();
+    $addon->setServiceType(ProductService::HOSTING)->setStatus(Order::STATUS_FAILED_SETUP)->setServiceId($hosting->getId());
+    $em->flush();
+
+    $orders = $this->di['mod_service']('Order');
+    $approve = fn () => $orders->activateOrder($addon, ['provisioning_retry_token' => 'review-token']);
+    expect($approve)->toThrow(InformationException::class, 'from the failed invoice item');
+    $addonItem->setStatus(InvoiceItem::STATUS_QUEUED);
+    $em->flush();
+    expect($approve)->toThrow(InformationException::class, 'Wait for the invoice activation item');
+    $addonItem->setStatus(InvoiceItem::STATUS_FAILED);
+
+    $replacement = (new ServiceHostingServer())->setManager('Plesk')->setConfig(['async_provisioning' => false]);
+    $em->persist($replacement);
+    $em->flush();
+    $config = $this->order->getConfig();
+    $this->order->setConfig(array_replace($config, ['server_id' => $replacement->getId()]));
+    $em->flush();
+    expect($orders->supportsQueuedHostingAddon($this->order, $addon))->toBeFalse();
+    $this->order->setConfig($config);
+    $em->flush();
+
+    $item = $this->di['mod_service']('Invoice', 'InvoiceItem')->requeueItem($addonItem->getId(), 'review-token');
+
+    expect($item->getStatus())->toBe(InvoiceItem::STATUS_QUEUED)
+        ->and($hosting->getProvisioningContext())->toBe(['pending' => 'subscription', 'retry_approved' => true])
+        ->and($this->connection->fetchOne('SELECT queue_name FROM job_message'))->toBe('jobs');
+    $this->order->setStatus(Order::STATUS_SUSPENDED);
+    $em->flush();
+    expect($this->di['job_queue']->run(1, 60))->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$addonItem->getId()]))->toBe(InvoiceItem::STATUS_PENDING_SETUP)
+        ->and($this->calls)->toBe([]);
+
+    $billing = $this->di['mod_service']('Invoice');
+    expect($billing->doBatchPaidInvoiceActivation())->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$addonItem->getId()]))->toBe(InvoiceItem::STATUS_PENDING_SETUP);
+
+    $em->find(Order::class, $this->order->getId())->setStatus(Order::STATUS_ACTIVE);
+    $em->flush();
+    expect($billing->doBatchPaidInvoiceActivation())->toBeTrue()
+        ->and($this->connection->fetchOne('SELECT status FROM invoice_item WHERE id = ?', [$addonItem->getId()]))->toBe(InvoiceItem::STATUS_QUEUED);
+});
+
+test('queued Plesk provisioning preserves the generated password in the encrypted checkpoint', function (): void {
+    $em = $this->di['em'];
+    $this->server->setManager('Plesk')->setSecure(true)->setIp('192.0.2.10');
+    $passwords = new ArrayObject();
+    $this->di['server_manager'] = $this->di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $passwords) extends Server_Manager_Plesk {
+        public function __construct(array $config, private readonly ArrayObject $passwords)
+        {
+            parent::__construct($config);
+        }
+
+        public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint, ?array $context = null): void
+        {
+            $this->passwords->append($account->getPassword());
+            if ($context === null) {
+                $checkpoint('plesk', 'intent', ['pending' => 'account']);
+
+                throw new TransportException('Plesk account create response was lost');
+            }
+            expect($context)->toBe(['pending' => 'account']);
+        }
+    });
+    $hosting = $this->di['mod_service']('Servicehosting');
+    $model = $hosting->action_create($this->order);
+    $this->order->setServiceId($model->getId());
+    $em->flush();
+
+    expect(fn () => $hosting->action_activate($this->order, true))->toThrow(TransportException::class);
+    $stored = $this->connection->fetchOne('SELECT provisioning_context FROM service_hosting WHERE id = ?', [$model->getId()]);
+    expect($passwords[0])->toHaveLength(12)
+        ->and($stored)->not->toContain($passwords[0]);
+    $context = json_decode($stored, true, flags: JSON_THROW_ON_ERROR);
+    expect($this->di['crypt']->decrypt($context['encrypted_password']))->toBe($passwords[0]);
+
+    $orderId = $this->order->getId();
+    $em->clear();
+    $hosting->action_activate($em->find(Order::class, $orderId), true);
+    expect($passwords[1])->toBe($passwords[0]);
+    expect($this->connection->fetchOne('SELECT provisioning_context FROM service_hosting WHERE id = ?', [$model->getId()]))->toBeNull();
+});
+
 test('an uncertain add-on attempt requires staff review and leaves its parent active', function (): void {
     [$addon, $addonItem] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);
     [$sibling] = addWhmInvoiceAddon($this->di['em'], $this->order, $this->invoice);

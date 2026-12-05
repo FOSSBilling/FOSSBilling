@@ -1169,6 +1169,23 @@ test('Hestia server settings require access keys when enabling background provis
         ->and($server->getConfig())->toBe(['async_provisioning' => false]);
 });
 
+test('changing the server manager drops inherited background provisioning settings', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['server_manager_class'] = $di->protect(static fn (string $manager): string => match ($manager) {
+        'Hestia' => Server_Manager_Hestia::class,
+        'Plesk' => Server_Manager_Plesk::class,
+    });
+    $service->setDi($di);
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-key')
+        ->setConfig(['async_provisioning' => true, 'tls_verify' => true]);
+
+    expect($service->updateServer($server, ['config' => ['tls_verify' => false]]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['async_provisioning' => true, 'tls_verify' => false]);
+    expect($service->updateServer($server, ['manager' => 'Plesk', 'config' => ['userprefix' => 'hosting']]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['tls_verify' => false, 'userprefix' => 'hosting']);
+});
+
 test('get server manager', function (): void {
     $service = new Service();
     $hostingServerModel = new ServiceHostingServer();
@@ -2384,6 +2401,7 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_step');
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_target');
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_identity');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_context');
     $di = container();
     $di['em'] = $em;
     $patcher = new FOSSBilling\Core\Update\Patcher();
@@ -2394,14 +2412,17 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
         ->and($model->getPass())->toBe('********')
         ->and($model->getProvisioningStep())->toBeNull()
         ->and($model->getProvisioningTarget())->toBeNull()
-        ->and($model->getProvisioningIdentity())->toBeNull();
-    $model->setProvisioningStep('domain')->setProvisioningTarget(str_repeat('a', 64))->setProvisioningIdentity(str_repeat('b', 64));
+        ->and($model->getProvisioningIdentity())->toBeNull()
+        ->and($model->getProvisioningContext())->toBeNull();
+    $context = ['pending' => 'subscription', 'attempt' => '90ddb7a4-44f5-4d41-b2fa-78a653222784'];
+    $model->setProvisioningStep('plesk')->setProvisioningTarget(str_repeat('a', 64))->setProvisioningIdentity(str_repeat('b', 64))->setProvisioningContext($context);
     $em->flush();
     $em->clear();
     $model = $em->find(ServiceHosting::class, $id);
-    expect($model->getProvisioningStep())->toBe('domain')
+    expect($model->getProvisioningStep())->toBe('plesk')
         ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64))
-        ->and($model->getProvisioningIdentity())->toBe(str_repeat('b', 64));
+        ->and($model->getProvisioningIdentity())->toBe(str_repeat('b', 64))
+        ->and($model->getProvisioningContext())->toBe($context);
     $em->close();
 });
 

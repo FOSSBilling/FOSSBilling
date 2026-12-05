@@ -50,6 +50,10 @@
                                     <a class="btn btn-sm btn-warning" href="{{ 'invoice/item_review_domain_renewal'|api_url(query: {id: item.id, decision: 'retry_zero'}) }}" {{ fb_api_link({modal: {type: 'confirm', title: 'Confirmed not renewed and the domain renewal price is zero?'|trans}, reload: true}) }}>{{ 'Retry zero-price renewal'|trans }}</a>
                                     <a class="btn btn-sm btn-secondary" href="{{ 'invoice/item_review_domain_renewal'|api_url(query: {id: item.id, decision: 'completed'}) }}" {{ fb_api_link({modal: {type: 'confirm', title: 'Confirmed already renewed and the order expiry reconciled?'|trans}, reload: true}) }}>{{ 'Mark completed'|trans }}</a>
                                 {% endif %}
+                                {% if item.provisioning_retry_token|default(null) %}
+                                    <a class="btn btn-sm btn-warning" href="{{ 'invoice/item_requeue'|api_url(query: {id: item.id, provisioning_retry_token: item.provisioning_retry_token}) }}"
+                                        {{ fb_api_link({modal: {type: 'confirm', title: 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>{{ 'Approve one retry'|trans }}</a>
+                                {% else %}
                                 <a class="btn btn-icon" href="{{ 'invoice/item_requeue'|api_url(query: { 'id': item.id }) }}"
                                     title="{{ 'Re-queue'|trans }}"
                                     {{ fb_api_link({message: 'Re-queued'|trans, reload: true}) }}>
@@ -57,6 +61,7 @@
                                         <use href="#refresh" />
                                     </svg>
                                 </a>
+                                {% endif %}
                             </td>
                         </tr>
                         {% else %}

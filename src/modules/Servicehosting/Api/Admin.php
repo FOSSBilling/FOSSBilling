@@ -238,7 +238,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * @optional string $passwordLength - password length for generated accounts
      * @optional bool $secure - flag to define whether to use secure connection (https) to server or not (http)
      * @optional bool $tls_verify - flag to define whether to verify TLS certificates when calling server APIs
-     * @optional bool $async_provisioning - opt in to HestiaCP background provisioning
+     * @optional bool $async_provisioning - enable background provisioning. Defaults to true for new Plesk servers
      * @optional bool $active - flag to enable/disable server
      *
      * @return int - server id
@@ -335,7 +335,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * @optional string $passwordLength - password length for generated accounts
      * @optional bool $secure - flag to define whether to use secure connection (https) to server or not (http)
      * @optional bool $tls_verify - flag to define whether to verify TLS certificates when calling server APIs
-     * @optional bool $async_provisioning - opt in to HestiaCP background provisioning
+     * @optional bool $async_provisioning - enable background provisioning on a supported server manager
      * @optional bool $active - flag to enable/disable server
      *
      * @throws \FOSSBilling\Core\Exception\BaseException
@@ -348,11 +348,13 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $model = $this->_getServer((int) $data['id']);
         $service = $this->getService();
 
-        $existingConfig = $model->getConfig() ?? [];
-
-        $data['config'] = $existingConfig;
-        $data['config']['userprefix'] = $data['userprefix'] ?? ($existingConfig['userprefix'] ?? null);
-        $data['config']['tls_verify'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['tls_verify'] ?? ($existingConfig['tls_verify'] ?? true), true);
+        $data['config'] = [];
+        if (isset($data['userprefix'])) {
+            $data['config']['userprefix'] = $data['userprefix'];
+        }
+        if (isset($data['tls_verify'])) {
+            $data['config']['tls_verify'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['tls_verify'], true);
+        }
         if (isset($data['async_provisioning'])) {
             $data['config']['async_provisioning'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['async_provisioning']);
         }

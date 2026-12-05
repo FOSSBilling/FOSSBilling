@@ -232,6 +232,16 @@ abstract class Server_Manager
         return static::supportsResumableAccountCreation();
     }
 
+    public static function newServerConfig(): array
+    {
+        return [];
+    }
+
+    public static function requiresProvisioningConnectionTest(): bool
+    {
+        return false;
+    }
+
     public static function validateResumableAccountCreationCredentials(?string $username, ?string $accesshash): void
     {
     }

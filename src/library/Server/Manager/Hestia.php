@@ -199,7 +199,7 @@ class Server_Manager_Hestia extends Server_Manager implements Server_Provisionin
         return true;
     }
 
-    public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint): void
+    public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint, ?array $context = null): void
     {
         $enabled = $step === null ? $this->preparedDomainServices : null;
         $this->preparedDomainServices = null;

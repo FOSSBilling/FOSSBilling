@@ -439,7 +439,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $invoiceItemService = $this->getDi()['mod_service']('Invoice', 'InvoiceItem');
         $items = $invoiceItemService->getFailedItems();
 
-        return array_map(function (\Box\Mod\Invoice\Entity\InvoiceItem $item): array {
+        return array_map(function (\Box\Mod\Invoice\Entity\InvoiceItem $item) use ($invoiceItemService): array {
             $data = $item->toApiArray();
             if ($item->getType() === \Box\Mod\Invoice\Entity\InvoiceItem::TYPE_ORDER && $item->getTask() === \Box\Mod\Invoice\Entity\InvoiceItem::TASK_RENEW) {
                 $order = $this->getDi()['em']->find(Order::class, (int) $item->getRelId());
@@ -451,12 +451,21 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
                 }
             }
 
+            if ($item->getType() === \Box\Mod\Invoice\Entity\InvoiceItem::TYPE_ORDER && $item->getTask() === \Box\Mod\Invoice\Entity\InvoiceItem::TASK_ACTIVATE) {
+                $order = $this->getDi()['em']->find(Order::class, $invoiceItemService->getOrderId($item));
+                if ($order instanceof Order && $order->getServiceType() === 'hosting') {
+                    $data['provisioning_retry_token'] = $this->getDi()['mod_service']('Servicehosting')->getProvisioningRetryToken($order);
+                }
+            }
+
             return $data;
         }, $items);
     }
 
     /**
      * Re-queue a failed invoice item for execution by resetting its status and attempt counter.
+     *
+     * @optional string $provisioning_retry_token - Approve one retry of a reviewed hosting setup attempt
      */
     #[RequiredParams(['id' => 'Invoice item ID was not passed'])]
     public function item_requeue($data): bool
@@ -464,7 +473,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $this->checkPermissions('invoice', 'manage_invoices');
 
         $invoiceItemService = $this->getDi()['mod_service']('Invoice', 'InvoiceItem');
-        $invoiceItemService->requeueItem((int) $data['id']);
+        $invoiceItemService->requeueItem((int) $data['id'], $data['provisioning_retry_token'] ?? null);
 
         return true;
     }

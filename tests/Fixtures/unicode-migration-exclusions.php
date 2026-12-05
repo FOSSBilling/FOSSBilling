@@ -30,6 +30,7 @@ return [
         'promo.requires_products',
         'service_apikey.config',
         'service_custom.config',
+        'service_hosting.provisioning_context',
         'service_hosting_hp.config',
         'service_hosting_server.config',
         'service_license.hosts',

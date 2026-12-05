@@ -538,11 +538,13 @@ test('testServerDeleteActiveStillBlockedWithForce', function (): void {
 
 test('testServerUpdate', function (): void {
     $api = apiEndpoint(new Admin());
-    $data['id'] = 1;
+    $data = ['id' => 1, 'manager' => 'Plesk', 'tls_verify' => '0'];
+    $serverModel = (new ServiceHostingServer())->setManager('Hestia')->setConfig(['async_provisioning' => true, 'userprefix' => 'hosting']);
 
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock
     ->shouldReceive('updateServer')
+    ->with($serverModel, $data + ['config' => ['tls_verify' => false]])
     ->atLeast()->once()
     ->andReturn(true);
     $serviceMock
@@ -550,7 +552,6 @@ test('testServerUpdate', function (): void {
     ->atLeast()->once()
     ->andReturn(new Server_Manager_Custom([]));
 
-    $serverModel = new ServiceHostingServer();
     $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
     $serverRepo->shouldReceive('find')->atLeast()->once()->andReturn($serverModel);
 

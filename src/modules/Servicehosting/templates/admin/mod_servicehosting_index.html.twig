@@ -284,7 +284,10 @@
                                             <span class="form-check-label">{{ 'No'|trans }}</span>
                                         </label>
                                     </div>
-                                    <div class="form-text">{{ 'Controls whether HTTPS or HTTP is used for API requests.'|trans }}</div>
+                                    <div class="form-text">
+                                        <span id="new-server-api-connection-help">{{ 'Controls whether HTTPS or HTTP is used for API requests.'|trans }}</span>
+                                        <span id="new-server-plesk-connection-help" hidden>{{ 'Plesk API requests always use HTTPS. This setting controls the panel link without single sign-on.'|trans }}</span>
+                                    </div>
                                 </div>
                                 <div class="col-12">
                                     <label class="form-label">{{ 'Verify TLS Certificate'|trans }}</label>
@@ -299,6 +302,14 @@
                                         </label>
                                     </div>
                                     <div class="form-text">{{ 'Recommended: keep enabled unless your server uses a self-signed or otherwise invalid certificate.'|trans }}</div>
+                                </div>
+                                <div class="col-md-6" id="new-server-background-provisioning" hidden>
+                                    <label class="form-label" for="new-server-async-provisioning">{{ 'Background provisioning'|trans }}</label>
+                                    <select class="form-select" id="new-server-async-provisioning" name="async_provisioning" disabled>
+                                        <option value="1" selected>{{ 'Enabled'|trans }}</option>
+                                        <option value="0">{{ 'Disabled'|trans }}</option>
+                                    </select>
+                                    <div class="form-text">{{ 'Requires HTTPS and administrator access to both Plesk APIs.'|trans }}</div>
                                 </div>
                             </div>
                         </section>
@@ -390,6 +401,11 @@
         };
         var credentialsAnchor = document.getElementById('credentials-anchor');
         var manager = select.value;
+        document.getElementById('new-server-api-connection-help').hidden = manager === 'Plesk';
+        document.getElementById('new-server-plesk-connection-help').hidden = manager !== 'Plesk';
+        var backgroundProvisioning = document.getElementById('new-server-background-provisioning');
+        backgroundProvisioning.hidden = manager !== 'Plesk';
+        document.getElementById('new-server-async-provisioning').disabled = backgroundProvisioning.hidden;
         var data = defaults.form.credentials.fields;
 
         var generatedFields = document.querySelectorAll('[data-generated-credential="true"]');
