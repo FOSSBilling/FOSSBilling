@@ -163,13 +163,25 @@
                     {% block summary_actions %}
                         {% set order_actions %}
                     {% set addon_activation_attempt = order.addon_activation_attempt|default(null) %}
+                    {% set provisioning_retry_token = order.provisioning_retry_token|default(null) %}
                     {% if addon_activation_attempt and order.status in ['pending_setup', 'failed_setup', 'active'] %}
                     <a class="btn btn-outline-primary"
                         {{ fb_api_link({href: 'order/confirm_addon_activation'|api_url(query: {id: order.id, addon_activation_attempt: addon_activation_attempt}), modal: {type: 'confirm', title: 'Have you verified that the provider already activated this add-on?'|trans}, reload: true}) }}>
                         {{ 'Confirm already active'|trans }}
                     </a>
                     {% endif %}
-                    {% if order.status == 'pending_setup' or order.status == 'failed_setup' %}
+                    {% if provisioning_retry_token and order.provisioning_retry_invoice_status == 'failed' %}
+                    <a class="btn btn-outline-primary" href="{{ 'invoice/failed-items'|url }}">{{ 'Review failed invoice items'|trans }}</a>
+                    {% elseif provisioning_retry_token and order.provisioning_retry_invoice_status %}
+                    <span class="text-secondary">{{ 'Wait for the invoice activation item to finish before approving a retry.'|trans }}</span>
+                    {% elseif provisioning_retry_token %}
+                    {% set confirm_provisioning = order.provisioning_review_action|default('retry') == 'confirm' %}
+                    {% set provisioning_action = order.status == 'canceled' ? 'order/uncancel' : 'order/activate' %}
+                    <a class="btn btn-warning"
+                        {{ fb_api_link({href: provisioning_action|api_url(query: {id: order.id, provisioning_retry_token: provisioning_retry_token}), modal: {type: 'confirm', title: confirm_provisioning ? 'Have you verified that the hosting account and its domain are fully set up in the control panel?'|trans : 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>
+                        {{ confirm_provisioning ? 'Confirm setup complete'|trans : 'Approve one retry'|trans }}
+                    </a>
+                    {% elseif order.status == 'pending_setup' or order.status == 'failed_setup' %}
                     <a class="btn btn-primary"
                         {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id, addon_activation_attempt: addon_activation_attempt}), modal: {type: 'confirm', title: addon_activation_attempt ? 'Have you confirmed that the provider did not activate this add-on?'|trans : 'Are you sure?'|trans}, reload: true}) }}>
                         <svg class="icon" width="24" height="24">
@@ -230,7 +242,7 @@
                     </a>
                     {% endif %}
 
-                    {% if order.status == 'canceled' %}
+                    {% if order.status == 'canceled' and not provisioning_retry_token %}
                     <a class="btn btn-primary"
                         {{ fb_api_link({href: 'order/uncancel'|api_url(query: {id: order.id}), modal: {type: 'confirm', title: 'Are you sure?'|trans}, reload: true}) }}>
                         <svg class="icon" width="24" height="24">

@@ -1060,7 +1060,7 @@ test('create server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
@@ -1080,6 +1080,48 @@ test('create server', function (): void {
     expect($persistedServer->isActive())->toBeTrue();
     expect($persistedServer->isSecure())->toBeFalse();
     expect($persistedServer->getMaxAccounts())->toBeNull();
+});
+
+test('new CWP servers default to background provisioning for a verified v2 connection', function (string $key, array $config, bool $enabled, bool $connects): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('testConnection')->times((int) $enabled)->andReturn($connects);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('persist')->times((int) $connects)->andReturnUsing(function (ServiceHostingServer $server) use ($enabled): void {
+        expect($server->getConfig()['async_provisioning'])->toBe($enabled);
+        setEntityId($server, 1);
+    });
+    $em->shouldReceive('flush')->times((int) $connects);
+    $di = require PATH_ROOT . '/di.php';
+    $di['em'] = $em;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $service->setDi($di);
+
+    $create = fn () => $service->createServer('CWP', '192.0.2.1', 'CWP', ['accesshash' => $key, 'config' => $config]);
+    if ($connects) {
+        expect($create())->toBe(1);
+    } else {
+        expect($create)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection test failed');
+    }
+})->with([
+    'REST v2' => ['cwp2_test', [], true, true],
+    'legacy API key' => ['legacy-key', [], false, true],
+    'explicitly disabled' => ['cwp2_test', ['async_provisioning' => false], false, true],
+    'connection check fails' => ['cwp2_test', [], true, false],
+]);
+
+test('a failed connection test leaves background provisioning disabled on an existing server', function (): void {
+    $di = require PATH_ROOT . '/di.php';
+    $adapter = Mockery::mock(Server_Manager_CWP::class);
+    $adapter->shouldReceive('testConnection')->once()->andReturn(false);
+    $di['server_manager'] = $di->protect(fn () => $adapter);
+    $service = new Service();
+    $service->setDi($di);
+    $server = (new ServiceHostingServer())->setManager('CWP')->setAccesshash('cwp2_test');
+
+    expect(fn () => $service->updateServer($server, ['config' => ['async_provisioning' => true]]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection test failed')
+        ->and($server->getConfig())->toBeNull();
 });
 
 test('delete server', function (): void {
@@ -1128,7 +1170,7 @@ test('update server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -1140,6 +1182,50 @@ test('update server', function (): void {
     expect($hostingServerModel->isActive())->toBeTrue();
     expect($hostingServerModel->isSecure())->toBeFalse();
     expect($hostingServerModel->getMaxAccounts())->toBe(12);
+});
+
+test('Hestia server settings require access keys when enabling background provisioning', function (): void {
+    $service = new Service();
+    $service->setDi(require PATH_ROOT . '/di.php');
+    $enabled = ['async_provisioning' => true];
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('admin')->setConfig(['async_provisioning' => false]);
+
+    $previousIgnoreArgs = ini_set('zend.exception_ignore_args', '0');
+
+    try {
+        expect(fn () => $service->createServer('Hestia', '192.0.2.1', 'Hestia', ['accesshash' => 'fixture-secret', 'config' => $enabled]))
+            ->toThrow(function (Server_Exception $error): void {
+                $arguments = json_encode(array_column($error->getTrace(), 'args'), JSON_PARTIAL_OUTPUT_ON_ERROR);
+                expect($error->getMessage())->toContain('requires an access key ID and secret key')
+                    ->and(str_contains((string) $arguments, 'fixture-secret'))->toBeFalse();
+            });
+        expect(ini_get('zend.exception_ignore_args'))->toBe('0');
+    } finally {
+        if ($previousIgnoreArgs !== false) {
+            ini_set('zend.exception_ignore_args', $previousIgnoreArgs);
+        }
+    }
+
+    expect(fn () => $service->updateServer($server, ['config' => $enabled]))
+        ->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
+        ->and($server->getConfig())->toBe(['async_provisioning' => false]);
+});
+
+test('changing the server manager drops inherited background provisioning settings', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['server_manager_class'] = $di->protect(static fn (string $manager): string => match ($manager) {
+        'Hestia' => Server_Manager_Hestia::class,
+        'Plesk' => Server_Manager_Plesk::class,
+    });
+    $service->setDi($di);
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-key')
+        ->setConfig(['async_provisioning' => true, 'tls_verify' => true]);
+
+    expect($service->updateServer($server, ['config' => ['tls_verify' => false]]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['async_provisioning' => true, 'tls_verify' => false]);
+    expect($service->updateServer($server, ['manager' => 'Plesk', 'config' => ['userprefix' => 'hosting']]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['tls_verify' => false, 'userprefix' => 'hosting']);
 });
 
 test('get server manager', function (): void {
@@ -1756,7 +1842,7 @@ test('updateServer keeps the existing secret when the incoming value is blank', 
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -1791,7 +1877,7 @@ test('updateServer replaces the stored secret when a new value is submitted', fu
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
     $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
@@ -2154,16 +2240,19 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     });
 
     $timedOut = $failedStep === 'createacct timeout';
+    $failureAttempts = $timedOut || $failedStep === 'reseller lookup' ? 1 : 2;
     $remoteAccount = null;
     $actions = [];
-    $failuresRemaining = 2;
+    $failuresRemaining = $failureAttempts;
     $client = new Symfony\Component\HttpClient\MockHttpClient(function (string $method, string $url, array $options) use (&$actions, &$failuresRemaining, &$model, &$remoteAccount, $failedStep, $configuredPassword, $timedOut): Symfony\Component\HttpClient\Response\MockResponse {
         $action = basename((string) parse_url($url, PHP_URL_PATH));
         $actions[] = $action;
         // Even a flush inside the adapter must not save a transient password.
         expect($model->getPass())->toBe('********');
         if ($action === 'listaccts') {
-            $response = ['metadata' => ['result' => 1], 'data' => ['acct' => $remoteAccount ? [$remoteAccount] : []]];
+            $response = $failedStep === 'reseller lookup' && $remoteAccount !== null && $failuresRemaining-- > 0
+                ? ['metadata' => ['result' => 0]]
+                : ['metadata' => ['result' => 1], 'data' => ['acct' => $remoteAccount ? [$remoteAccount] : []]];
         } elseif ($action === 'accountsummary') {
             $response = ['acct' => [['user' => 'example', 'domain' => 'example.com', 'suspended' => 0, 'ip' => '203.0.113.10']]];
         } elseif ($action === 'listpkgs') {
@@ -2226,8 +2315,9 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $orderService->shouldReceive('getConfig')->andReturn($configuredPassword ? ['password' => 'configured-secret'] : []);
     $orderService->shouldReceive('saveStatusChange')->andReturnNull();
     if ($uncancel) {
+        $sqlite = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $connection = Mockery::mock(Connection::class);
-        $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+        $connection->shouldReceive('getDatabasePlatform')->andReturn($sqlite->getDatabasePlatform());
         $em->shouldReceive('getConnection')->andReturn($connection);
         $metadata = Mockery::mock(Box\Mod\Order\Repository\OrderMetaRepository::class);
         $metadata->shouldReceive('getPairsForOrder')->with(1)->andReturn([]);
@@ -2235,12 +2325,13 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     }
     $orderService->setDi($di);
     $di['mod_service'] = $di->protect(fn () => $orderService);
+    $di['server_manager_class'] = $di->protect(fn () => Server_Manager_Whm::class);
     $hosting = Mockery::mock(Service::class)->makePartial();
     $hosting->shouldReceive('getServerManager')->andReturn($manager);
     $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
     $serverRepo->shouldReceive('find')->andReturn(new ServiceHostingServer());
     $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
-    $hosting->shouldReceive('_getAM')->times($timedOut ? 3 : 4)->andReturnUsing(function () use (&$model, $manager): array {
+    $hosting->shouldReceive('_getAM')->times($failureAttempts + 2)->andReturnUsing(function () use (&$model, $manager): array {
         $account = (new Server_Account())
             ->setUsername($model->getUsername())->setPassword($model->getPass())
             ->setDomain('example.com')->setReseller(true)
@@ -2265,11 +2356,15 @@ test('hosting provisioning retries failed steps without saving passwords', funct
 
     $provision = fn () => $uncancel ? $orderService->uncancelFromOrder($order) : $orderService->createFromOrder($order);
 
-    for ($attempt = 0; $attempt < ($timedOut ? 1 : 2); ++$attempt) {
+    for ($attempt = 0; $attempt < $failureAttempts; ++$attempt) {
         expect($provision)->toThrow($timedOut ? Symfony\Component\HttpClient\Exception\TransportException::class : ($failedStep === 'createacct' ? Server_Exception::class : Server_PartialProvisioningException::class));
         expect($order->getStatus())->toBe($uncancel ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP)
             ->and($snapshot->getUsername())->toBe('example')
-            ->and($snapshot->getProvisioningStep())->toBe($failedStep === 'createacct' || $timedOut ? 'create' : $failedStep)
+            ->and($snapshot->getProvisioningStep())->toBe(match ($failedStep) {
+                'createacct', 'createacct timeout' => 'create',
+                'reseller lookup' => 'setupreseller',
+                default => $failedStep,
+            })
             ->and($snapshot->getProvisioningTarget())->toHaveLength(64);
         $model = clone $snapshot;
     }
@@ -2300,13 +2395,11 @@ test('hosting provisioning retries failed steps without saving passwords', funct
 })->with([
     'account creation, configured password' => ['createacct', true, false],
     'account creation, generated password' => ['createacct', false, false],
-    'reseller setup, configured password' => ['setupreseller', true, false],
-    'reseller setup, generated password' => ['setupreseller', false, false],
+    'reseller setup denied' => ['setupreseller', false, false],
+    'reseller lookup fails after account creation' => ['reseller lookup', false, false],
     'ACL assignment, configured password' => ['setacls', true, false],
     'ACL assignment, generated password' => ['setacls', false, false],
-    'uncancel reseller setup' => ['setupreseller', false, true],
     'uncancel ACL assignment' => ['setacls', false, true],
-    'lost creation response, configured password' => ['createacct timeout', true, false],
     'lost creation response, generated password' => ['createacct timeout', false, false],
     'lost creation response, server changed' => ['createacct timeout', false, false, true],
     'uncancel lost creation response' => ['createacct timeout', false, true],
@@ -2355,6 +2448,8 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
 
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_step');
     $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_target');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_identity');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_context');
     $di = container();
     $di['em'] = $em;
     $patcher = new FOSSBilling\Core\Update\Patcher();
@@ -2364,13 +2459,18 @@ test('hosting recovery state survives schema upgrades and entity reloads', funct
     expect($model->getUsername())->toBe('existing')
         ->and($model->getPass())->toBe('********')
         ->and($model->getProvisioningStep())->toBeNull()
-        ->and($model->getProvisioningTarget())->toBeNull();
-    $model->setProvisioningStep('setacls')->setProvisioningTarget(str_repeat('a', 64));
+        ->and($model->getProvisioningTarget())->toBeNull()
+        ->and($model->getProvisioningIdentity())->toBeNull()
+        ->and($model->getProvisioningContext())->toBeNull();
+    $context = ['pending' => 'subscription', 'attempt' => '90ddb7a4-44f5-4d41-b2fa-78a653222784'];
+    $model->setProvisioningStep('plesk')->setProvisioningTarget(str_repeat('a', 64))->setProvisioningIdentity(str_repeat('b', 64))->setProvisioningContext($context);
     $em->flush();
     $em->clear();
     $model = $em->find(ServiceHosting::class, $id);
-    expect($model->getProvisioningStep())->toBe('setacls')
-        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64));
+    expect($model->getProvisioningStep())->toBe('plesk')
+        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64))
+        ->and($model->getProvisioningIdentity())->toBe(str_repeat('b', 64))
+        ->and($model->getProvisioningContext())->toBe($context);
     $em->close();
 });
 
