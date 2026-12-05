@@ -10,6 +10,9 @@ declare(strict_types=1);
  */
 interface Server_ProvisioningCheckpointInterface
 {
+    /** Whether resuming a checkpoint can replay a request containing the original password. */
+    public function requiresSavedProvisioningPassword(): bool;
+
     /** @param Closure(string, string, ?array=): void $checkpoint Persist the checkpoint before the next write. */
     public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint, ?array $context = null): void;
 }

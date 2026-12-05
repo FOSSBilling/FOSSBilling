@@ -89,7 +89,6 @@ class Server_Manager_Whm extends Server_Manager
         if ($account) {
             $action = 'create_user_session';
             $params = [
-                'api.version' => 2,
                 'user' => $account->getUsername(),
                 'service' => 'cpaneld',
             ];
@@ -99,7 +98,7 @@ class Server_Manager_Whm extends Server_Manager
                 if (isset($response->data->url)) {
                     return $response->data->url;
                 }
-                $this->getLog()->error('Unexpected API response: ' . print_r($response, true));
+                $this->getLog()->error('WHM did not return a session URL.');
 
                 return 'https://' . $this->_config['host'] . '/cpanel';
             } catch (Server_Exception $e) {
@@ -125,7 +124,6 @@ class Server_Manager_Whm extends Server_Manager
             // API action for creating a user session
             $action = 'create_user_session';
             $params = [
-                'api.version' => 2,
                 'user' => $account->getUsername(),
                 'service' => 'whostmgrd',
             ];
@@ -137,7 +135,7 @@ class Server_Manager_Whm extends Server_Manager
                 if (isset($response->data->url)) {
                     return $response->data->url;
                 }
-                $this->getLog()->error('Unexpected API response: ' . print_r($response, true));
+                $this->getLog()->error('WHM did not return a session URL.');
 
                 return 'https://' . $this->_config['host'] . '/whm';
             } catch (Server_Exception $e) {
@@ -214,13 +212,12 @@ class Server_Manager_Whm extends Server_Manager
         ];
 
         $result = $this->request($action, $varHash);
-        if (!isset($result->acct[0])) {
+        $acc = $result->data->acct[0] ?? $result->acct[0] ?? null;
+        if ($acc === null) {
             $this->getLog()->error('Could not synchronize account with cPanel server. Account does not exist.');
 
             return $account;
         }
-
-        $acc = $result->acct[0];
 
         $new = clone $account;
         $new->setSuspended((bool) $acc->suspended);
@@ -253,7 +250,7 @@ class Server_Manager_Whm extends Server_Manager
         $package = $account->getPackage();
 
         // Check if the package exists on the WHM server, create it if not
-        $this->checkPackageExists($package, true);
+        $this->ensurePackageExists($package);
 
         // Prepare the parameters for the API request
         $action = 'createacct';
@@ -264,18 +261,15 @@ class Server_Manager_Whm extends Server_Manager
             'contactemail' => $client->getEmail(),
             'plan' => $this->getPackageName($package),
             'useregns' => 0,
+            'showpass' => 'n',
         ];
-
-        // If the account is a reseller account, add the 'reseller' parameter
-        if ($account->getReseller()) {
-            $varHash['reseller'] = 1;
-        }
 
         // Send the request to the WHM API
         $json = $this->request($action, $varHash);
-        $result = ($json->result[0]->status == 1);
+        $result = ($json->metadata->result ?? $json->result[0]->status ?? null) == 1;
 
         if ($result && $account->getReseller()) {
+            // WHM can silently ignore the createacct reseller flag for a restricted token.
             $this->resumeAccountProvisioning($account, 'setupreseller');
         }
 
@@ -300,7 +294,6 @@ class Server_Manager_Whm extends Server_Manager
     private function findProvisioningAccount(Server_Account $account): ?object
     {
         $response = $this->request('listaccts', [
-            'api.version' => 1,
             'search' => $account->getUsername(),
             'searchtype' => 'user',
             'searchmethod' => 'exact',
@@ -461,7 +454,7 @@ class Server_Manager_Whm extends Server_Manager
         $this->getLog()->info('Changing account ' . $account->getUsername() . ' package');
 
         // Check if the package exists on the WHM server, create it if not
-        $this->checkPackageExists($package, true);
+        $this->ensurePackageExists($package);
 
         // Define the action and parameters for the API request
         $varHash = [
@@ -677,14 +670,13 @@ class Server_Manager_Whm extends Server_Manager
         $authHeader = (!empty($accessHash)) ? 'WHM ' . $username . ':' . $accessHash
             : 'Basic ' . $username . ':' . $password;
 
-        // Log the request
-        $this->getLog()->debug('Requesting WHM server action "{action}" with params "{params}"', ['action' => $action, 'params' => print_r($params, true)]);
+        $this->getLog()->debug('Requesting WHM server action {action}', ['action' => $action]);
 
         // Send the request and handle any errors
         try {
             $response = $client->request('POST', $url, [
                 'headers' => ['Authorization' => $authHeader],
-                'body' => $params,
+                'body' => ['api.version' => 1] + $params,
             ]);
         } catch (HttpExceptionInterface $error) {
             $e = new Server_Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
@@ -699,8 +691,7 @@ class Server_Manager_Whm extends Server_Manager
 
         // Check the response for errors and throw a Server_Exception if any are found
         if (!is_object($json)) {
-            $msg = sprintf('Function call "%s" response is invalid, body: %s', $action, $body);
-            $this->getLog()->critical($msg);
+            $this->getLog()->critical('WHM returned an invalid response for {action}', ['action' => $action]);
 
             $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
 
@@ -775,63 +766,28 @@ class Server_Manager_Whm extends Server_Manager
         throw new Server_Exception($message, $placeholders);
     }
 
-    /**
-     * Checks if a package exists on the WHM server.
-     *
-     * @param Server_Package $package the package to check
-     * @param bool           $create  whether to create the package if it does not exist
-     *
-     * @throws Server_Exception if an error occurs during the request
-     */
-    private function checkPackageExists(Server_Package $package, bool $create = false): void
+    private function ensurePackageExists(Server_Package $package): void
     {
-        // Get the name of the package
         $name = $this->getPackageName($package);
 
-        // Send a request to the WHM server to list the packages.
-        // `want=all` lists every package on the system instead of only the
-        // ones the API user may use during account creation (see #4560).
-        $json = $this->request('listpkgs', ['want' => 'all']);
-        $packages = $this->extractPackageList($json);
-
-        // Check if the package exists
-        $exists = false;
-        foreach ($packages as $p) {
-            if ((string) $this->getPackageField($p, ['name'], '') === $name) {
-                $exists = true;
-
-                break;
+        // Include packages that are visible but cannot be assigned by this account.
+        $packages = $this->extractPackageList($this->request('listpkgs', ['want' => 'all']));
+        foreach ($packages as $existing) {
+            if ((string) $this->getPackageField($existing, ['name'], '') === $name) {
+                return;
             }
         }
 
-        // If the package does not exist and the $create parameter is true, create the package
-        if (!$exists && $create) {
-            $varHash = $this->buildPackageParams($package, $name);
-
-            try {
-                $this->request('addpkg', $varHash);
-            } catch (Server_PackageExistsException) {
-                // listpkgs only returns packages visible to the API user, while
-                // addpkg fails globally when the name is taken. When the
-                // package already exists (e.g. created manually or by another
-                // user), sync its limits via editpkg instead of aborting the
-                // account creation. See #4560.
-                try {
-                    $this->request('editpkg', $varHash);
-                    $this->getLog()->info('Updated existing WHM package {package}', ['package' => $name]);
-                } catch (Server_Exception $editException) {
-                    // The package exists but cannot be edited (e.g. owned by
-                    // another user). Account creation can still use it, so do
-                    // not block activation - just log and continue.
-                    $this->getLog()->warning('WHM package {package} already exists and could not be updated: {error}', ['package' => $name, 'error' => $editException->getMessage()]);
-                }
-            }
+        try {
+            $this->request('addpkg', $this->buildPackageParams($package, $name));
+        } catch (Server_PackageExistsException) {
+            // A package can exist outside the credentials' listpkgs scope.
+            // Let WHM decide whether it can be assigned to this account.
         }
     }
 
     /**
      * Builds the WHM API parameters for creating or updating a package.
-     * addpkg and editpkg share the same shape, differing only in the verb.
      *
      * @return array<string, mixed>
      */

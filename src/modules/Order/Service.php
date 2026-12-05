@@ -709,8 +709,9 @@ class Service implements InjectionAwareInterface
             $product = $hasProduct ? $productService->getProductRepository()->find($productId) : null;
             $data['product_suspension_grace_days'] = $product instanceof Product ? $product->getSuspensionGraceDays() : null;
             if ($model->getServiceType() === \Box\Mod\Product\Service::HOSTING && $model->getStatus() === Order::STATUS_FAILED_SETUP
-                && ($token = $this->di['mod_service']('Servicehosting')->getProvisioningRetryToken($model)) !== null) {
-                $data['provisioning_retry_token'] = $token;
+                && ($review = $this->di['mod_service']('Servicehosting')->getProvisioningReview($model)) !== null) {
+                $data['provisioning_retry_token'] = $review['token'];
+                $data['provisioning_review_action'] = $review['action'];
                 $data['provisioning_retry_invoice_status'] = $this->getProvisioningRetryInvoiceStatus($model, $product);
             }
         }

@@ -227,7 +227,7 @@ test('Plesk retains the reseller address and plan when a partial subscription ne
             } elseif ($operator === 'reseller' && $accountMarker !== null) {
                 $response = "<status>ok</status><id>2</id><data><gen-info><login>example</login><status>0</status><guid>$accountGuid</guid><external-id>$accountMarker</external-id></gen-info></data>";
             } elseif ($operator === 'service-plan' && $plan !== null) {
-                $name = isset($operation->filter->name) ? '<name>' . $plan->name . '</name>' : '';
+                $name = (isset($operation->filter->name) || isset($operation->filter->guid)) ? '<name>' . $plan->name . '</name>' : '';
                 $response = "<status>ok</status><guid>$planGuid</guid><external-id>{$plan->{'external-id'}}</external-id>"
                     . $name . $plan->limits->asXML() . $plan->permissions->asXML();
             } elseif ($operator === 'webspace' && $partial && isset($operation->filter->name)) {

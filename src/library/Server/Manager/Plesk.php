@@ -26,6 +26,11 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
         return true;
     }
 
+    public function requiresSavedProvisioningPassword(): bool
+    {
+        return true;
+    }
+
     public static function isResumableAccountCreationEnabled(array $config): bool
     {
         return Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
@@ -196,15 +201,17 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
             // Plesk may omit the plan name from the external-ID response.
             return $operator === 'service-plan' ? $named : $marked;
         };
-        $remote = $find();
         if (isset($state[$stage])) {
-            if ($remote === null || $this->pleskGuid($remote) !== $state[$stage]) {
+            $remote = $this->pleskLookup($operator, 'guid', $state[$stage], $scope);
+            if ($remote === null || $this->pleskGuid($remote) !== $state[$stage] || $this->pleskExternalId($remote) !== $marker) {
                 throw new Server_Exception('A previously verified Plesk resource disappeared or changed. Check the hosting order before retrying.');
             }
             $verify?->__invoke($remote);
 
             return $remote;
         }
+
+        $remote = $find();
         if ($remote === null) {
             if (($state['pending'] ?? null) === $stage && empty($state['retry_approved'])) {
                 throw new Server_Exception('Plesk has no verified :resource: after an earlier request. Confirm the outcome before approving a retry.', [':resource:' => $operator]);

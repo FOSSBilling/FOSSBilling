@@ -493,16 +493,17 @@ class Service implements InjectionAwareInterface
 
             if ($adapter instanceof \Server_ProvisioningCheckpointInterface && $model->getProvisioningStep() !== null) {
                 $context = $model->getProvisioningContext();
+                $savePassword = $adapter->requiresSavedProvisioningPassword();
                 $encryptedPassword = $context['encrypted_password'] ?? null;
-                if ($context !== null) {
+                if ($context !== null && $savePassword) {
                     if (!is_string($encryptedPassword) || ($password = $this->di['crypt']->decrypt($encryptedPassword)) === false) {
                         throw new InformationException('The saved provisioning password could not be read. Review the hosting order before retrying.');
                     }
                     $account->setPassword($password);
-                    unset($context['encrypted_password']);
                 }
-                $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity, ?array $nextContext = null) use ($model, $account, &$encryptedPassword): void {
-                    if ($nextContext !== null) {
+                unset($context['encrypted_password']);
+                $adapter->provisionWithCheckpoint($account, $step, $model->getProvisioningIdentity(), function (string $nextStep, string $identity, ?array $nextContext = null) use ($model, $account, $savePassword, &$encryptedPassword): void {
+                    if ($nextContext !== null && $savePassword) {
                         $encryptedPassword ??= $this->di['crypt']->encrypt((string) $account->getPassword());
                         $nextContext['encrypted_password'] = $encryptedPassword;
                     }
@@ -531,7 +532,8 @@ class Service implements InjectionAwareInterface
         $model->setProvisioningContext(null);
     }
 
-    public function getProvisioningRetryToken(Order $order): ?string
+    /** @return array{token: string, action: string}|null */
+    public function getProvisioningReview(Order $order): ?array
     {
         if ($order->getServiceType() !== 'hosting' || $order->getStatus() !== Order::STATUS_FAILED_SETUP) {
             return null;
@@ -539,7 +541,10 @@ class Service implements InjectionAwareInterface
 
         $model = $this->di['mod_service']('order')->getOrderService($order);
 
-        return $model instanceof ServiceHosting ? ($model->getProvisioningContext()['retry_token'] ?? null) : null;
+        $context = $model instanceof ServiceHosting ? $model->getProvisioningContext() : null;
+        $token = $context['retry_token'] ?? null;
+
+        return is_string($token) ? ['token' => $token, 'action' => (($context['retry_action'] ?? null) === 'confirm' ? 'confirm' : 'retry')] : null;
     }
 
     /** Call under the order lifecycle lock in the transaction that requeues activation. */
@@ -554,7 +559,7 @@ class Service implements InjectionAwareInterface
         $context = $model->getProvisioningContext();
         $current = $context['retry_token'] ?? null;
         if ($current === null || !is_string($token) || !hash_equals($current, $token)) {
-            throw new InformationException('The hosting setup attempt changed. Review the order before approving a retry.');
+            throw new InformationException('The hosting setup attempt changed. Review the current attempt before continuing.');
         }
 
         unset($context['retry_token']);

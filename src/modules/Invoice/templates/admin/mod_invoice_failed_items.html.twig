@@ -51,8 +51,9 @@
                                     <a class="btn btn-sm btn-secondary" href="{{ 'invoice/item_review_domain_renewal'|api_url(query: {id: item.id, decision: 'completed'}) }}" {{ fb_api_link({modal: {type: 'confirm', title: 'Confirmed already renewed and the order expiry reconciled?'|trans}, reload: true}) }}>{{ 'Mark completed'|trans }}</a>
                                 {% endif %}
                                 {% if item.provisioning_retry_token|default(null) %}
+                                    {% set confirm_provisioning = item.provisioning_review_action|default('retry') == 'confirm' %}
                                     <a class="btn btn-sm btn-warning" href="{{ 'invoice/item_requeue'|api_url(query: {id: item.id, provisioning_retry_token: item.provisioning_retry_token}) }}"
-                                        {{ fb_api_link({modal: {type: 'confirm', title: 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>{{ 'Approve one retry'|trans }}</a>
+                                        {{ fb_api_link({modal: {type: 'confirm', title: confirm_provisioning ? 'Have you verified that the hosting account and its domain are fully set up in the control panel?'|trans : 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>{{ confirm_provisioning ? 'Confirm setup complete'|trans : 'Approve one retry'|trans }}</a>
                                 {% else %}
                                 <a class="btn btn-icon" href="{{ 'invoice/item_requeue'|api_url(query: { 'id': item.id }) }}"
                                     title="{{ 'Re-queue'|trans }}"
