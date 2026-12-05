@@ -705,14 +705,20 @@ class Server_Manager_Plesk extends Server_Manager implements Server_SsoClientIpI
 
     private function selectResellerIp(?string $configuredIp): ?string
     {
+        // The REST server IP list does not report client assignments or hosted sites.
+        $result = $this->pleskRestRequest('POST', '/cli/ipmanage/call', ['params' => ['--xml-info'], 'fail_on_error' => true]);
+        $output = $result['stdout'] ?? null;
+        $inventory = is_string($output) ? @simplexml_load_string($output, SimpleXMLElement::class, LIBXML_NONET) : false;
+        if (($result['code'] ?? null) !== 0 || $inventory === false || $inventory->getName() !== 'ipinfo') {
+            throw new Server_Exception('Plesk did not return an identifiable IP address inventory.');
+        }
+
         $ips = [];
-        foreach ($this->pleskRestRequest('GET', '/server/ips') as $ip) {
-            if (($ip['type'] ?? null) === 'exclusive') {
-                foreach (['ipv4', 'ipv6'] as $family) {
-                    if (filter_var($ip[$family] ?? null, FILTER_VALIDATE_IP)) {
-                        $ips[] = $ip[$family];
-                    }
-                }
+        foreach ($inventory->ip as $entry) {
+            $ip = (string) $entry->ip_address;
+            if ((string) $entry->type === 'exclusive' && (string) $entry->clients === '0'
+                && (string) $entry->hostings === '0' && filter_var($ip, FILTER_VALIDATE_IP)) {
+                $ips[] = $ip;
             }
         }
 

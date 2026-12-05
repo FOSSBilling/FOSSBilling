@@ -7,6 +7,8 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
+// cspell:ignore ipinfo ipmanage
+
 function pleskManagerWithHttpClient(HttpClientInterface $client, array $config = []): Server_Manager_Plesk
 {
     return new class($client, $config) extends Server_Manager_Plesk {
@@ -135,14 +137,19 @@ test('Plesk never treats an additional site as the subscription to delete', func
     expect($client->getRequestsCount())->toBe(1);
 });
 
-test('Plesk creates an inline reseller subscription with its own plan and dedicated IPv6 address', function (): void {
+test('Plesk creates an inline reseller subscription with its own plan and an available IP', function (string $freeAddressXml, string $expectedIp): void {
     $this->account->setReseller(true);
     $planGuid = '244eeabe-de5a-83db-257d-43587c85f65d';
     $client = new MockHttpClient([
-        static function (string $method, string $url): MockResponse {
-            expect($method)->toBe('GET')->and($url)->toEndWith('/api/v2/server/ips');
+        static function (string $method, string $url, array $options) use ($freeAddressXml): MockResponse {
+            expect($method)->toBe('POST')->and($url)->toEndWith('/api/v2/cli/ipmanage/call')
+                ->and(json_decode($options['body'], true))->toBe(['params' => ['--xml-info'], 'fail_on_error' => true]);
+            $inventory = '<ipinfo>'
+                . '<ip><type>exclusive</type><ip_address>192.0.2.11</ip_address><clients>1</clients><hostings>0</hostings></ip>'
+                . '<ip><type>exclusive</type><ip_address>192.0.2.12</ip_address><clients>0</clients><hostings>1</hostings></ip>'
+                . $freeAddressXml . '</ipinfo>';
 
-            return new MockResponse('[{"ipv4":"192.0.2.10","type":"shared"},{"ipv6":"2001:db8::10","type":"exclusive"}]');
+            return new MockResponse(json_encode(['code' => 0, 'stdout' => $inventory], JSON_THROW_ON_ERROR));
         },
         new MockResponse('<packet><reseller><add><result><status>ok</status></result></add></reseller></packet>'),
         new MockResponse('<packet><reseller><get><result><status>ok</status><id>7</id><data><gen-info><login>example</login></gen-info></data></result></get></reseller></packet>'),
@@ -154,10 +161,10 @@ test('Plesk creates an inline reseller subscription with its own plan and dedica
 
             return new MockResponse("<packet><service-plan><add><result><status>ok</status><guid>$planGuid</guid></result></add></service-plan></packet>");
         },
-        static function (string $method, string $url, array $options) use ($planGuid): MockResponse {
+        static function (string $method, string $url, array $options) use ($planGuid, $expectedIp): MockResponse {
             $packet = new SimpleXMLElement($options['body']);
             $subscription = $packet->webspace->add;
-            expect((string) $subscription->gen_setup->ip_address)->toBe('2001:db8::10')
+            expect((string) $subscription->gen_setup->ip_address)->toBe($expectedIp)
                 ->and((string) $subscription->gen_setup->{'owner-id'})->toBe('7')
                 ->and((string) $subscription->{'plan-guid'})->toBe($planGuid);
 
@@ -166,7 +173,10 @@ test('Plesk creates an inline reseller subscription with its own plan and dedica
     ]);
 
     expect(pleskManagerWithHttpClient($client)->createAccount($this->account))->toBeTrue();
-});
+})->with([
+    'free dedicated IPv6 address' => ['<ip><type>exclusive</type><ip_address>2001:db8::10</ip_address><clients>0</clients><hostings>0</hostings></ip>', '2001:db8::10'],
+    'configured address when exclusive IPs are in use' => ['', '192.0.2.10'],
+]);
 
 test('Plesk retains the reseller address and plan when a partial subscription needs a retry', function (): void {
     $this->account->setReseller(true);
@@ -182,13 +192,13 @@ test('Plesk retains the reseller address and plan when a partial subscription ne
     $writes = [];
     $client = new MockHttpClient(
         static function (string $method, string $url, array $options) use ($accountGuid, $planGuid, $domainGuid, &$accountMarker, &$plan, &$subscriptionMarker, &$partial, &$subscriptionWrite, &$ipLookups, &$writes): MockResponse {
+            if (str_ends_with($url, '/cli/ipmanage/call')) {
+                ++$ipLookups;
+                $inventory = '<ipinfo><ip><type>exclusive</type><ip_address>2001:db8::42</ip_address><clients>0</clients><hostings>0</hostings></ip></ipinfo>';
+
+                return new MockResponse(json_encode(['code' => 0, 'stdout' => $inventory], JSON_THROW_ON_ERROR));
+            }
             if ($method === 'GET') {
-                if (str_ends_with($url, '/server/ips')) {
-                    ++$ipLookups;
-
-                    return new MockResponse('[{"ipv4":"192.0.2.10","type":"shared"},{"ipv6":"2001:db8::42","type":"exclusive"}]');
-                }
-
                 return new MockResponse('[]');
             }
             $request = new SimpleXMLElement($options['body']);
