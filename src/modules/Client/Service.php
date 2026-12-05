@@ -26,7 +26,6 @@ use Box\Mod\Client\Repository\ClientGroupMembershipRepository;
 use Box\Mod\Client\Repository\ClientGroupRepository;
 use Box\Mod\Client\Repository\ClientPasswordResetRepository;
 use Box\Mod\Client\Repository\ClientRepository;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 use Box\Mod\Staff\Entity\Admin;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
@@ -1072,29 +1071,15 @@ class Service implements InjectionAwareInterface
         return $client->getId();
     }
 
-    /*
-     * Prunes the `client_password_reset` table of reset requests older than 15 minutes
-     *
-     * @return void
-     */
-    #[AsEventListener]
-    public function removeExpiredPasswordResetRequests(BeforeAdminCronRunEvent $event): void
+    /** Prune stored reset requests after their 15-minute lifetime. */
+    public function expirePasswordReminders(): void
     {
-        $di = $this->di ?? throw new \LogicException('The Client service dependency injection container has not been set.');
-
-        try {
-            $cutoff = new \DateTimeImmutable('-900 seconds');
-            $this->clientPasswordResetRepository
-                ->createQueryBuilder('r')
-                ->delete()
-                ->where('r.createdAt < :cutoff')
-                ->setParameter('cutoff', $cutoff)
-                ->getQuery()
-                ->execute();
-        } catch (\Exception $e) {
-            if (!\FOSSBilling\Core\System\Environment::isTesting()) {
-                $di['logger']->error($e->getMessage());
-            }
-        }
+        $this->clientPasswordResetRepository
+            ->createQueryBuilder('r')
+            ->delete()
+            ->where('r.createdAt < :cutoff')
+            ->setParameter('cutoff', new \DateTimeImmutable('-15 minutes'))
+            ->getQuery()
+            ->execute();
     }
 }

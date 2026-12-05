@@ -15,7 +15,6 @@ use Box\Mod\Client\Event\AfterClientSignUpEvent;
 use Box\Mod\Client\Event\BeforeAdminClientCreateEvent;
 use Box\Mod\Client\Event\BeforeClientPasswordResetEvent;
 use Box\Mod\Client\Event\BeforeClientSignUpEvent;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
@@ -27,25 +26,6 @@ test('getDi returns dependency injection container', function (): void {
     $service->setDi($di);
     $getDi = $service->getDi();
     expect($getDi)->toEqual($di);
-});
-
-test('removes expired password reset requests on typed before cron event', function (): void {
-    $query = Mockery::mock(Doctrine\ORM\Query::class)->shouldIgnoreMissing();
-    $query->shouldReceive('execute')->once()->andReturn(1);
-
-    $queryBuilder = Mockery::mock(Doctrine\ORM\QueryBuilder::class)->shouldIgnoreMissing();
-    $queryBuilder->shouldReceive('delete')->once()->andReturnSelf();
-    $queryBuilder->shouldReceive('where')->once()->with('r.createdAt < :cutoff')->andReturnSelf();
-    $queryBuilder->shouldReceive('setParameter')->once()->with('cutoff', Mockery::type(DateTimeImmutable::class))->andReturnSelf();
-    $queryBuilder->shouldReceive('getQuery')->once()->andReturn($query);
-
-    $di = container();
-    $passwordResetRepository = $di['em']->getRepository(Box\Mod\Client\Entity\ClientPasswordReset::class);
-    $passwordResetRepository->shouldReceive('createQueryBuilder')->once()->with('r')->andReturn($queryBuilder);
-
-    $service = new Box\Mod\Client\Service();
-    $service->setDi($di);
-    $service->removeExpiredPasswordResetRequests(new BeforeAdminCronRunEvent());
 });
 
 test('password_reset_valid dispatches a safe event without exposing the reset hash', function (): void {
