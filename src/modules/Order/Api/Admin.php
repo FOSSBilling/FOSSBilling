@@ -658,6 +658,6 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $required = ['id' => 'Upgrade id required'];
         $this->getDi()['validator']->checkRequiredParamsForArray($required, $data);
 
-        return \Box\Mod\Order\Upgrades::apply($this->getDi(), (int) $data['id']);
+        return \Box\Mod\Order\Upgrades::retry($this->getDi(), (int) $data['id']);
     }
 }

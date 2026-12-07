@@ -128,19 +128,24 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         $oid = $this->getOrderId($item);
         $orderService = $this->di['mod_service']('Order');
         $order = $this->di['em']->getRepository(Order::class)->find($oid);
-        if ($order instanceof Order) {
+        if ($order instanceof Order && ($item->getTask() !== InvoiceItem::TASK_UPGRADE || $order->getUnpaidInvoiceId() === $item->getInvoice()?->getId())) {
             $orderService->unsetUnpaidInvoice($order);
         }
     }
 
     public function executeTask(InvoiceItem $item)
     {
-        if ($item->getId() !== null && $item->getType() === InvoiceItem::TYPE_ORDER && $item->getTask() === InvoiceItem::TASK_RENEW) {
+        if ($item->getId() !== null && $item->getType() === InvoiceItem::TYPE_ORDER && in_array($item->getTask(), [InvoiceItem::TASK_RENEW, InvoiceItem::TASK_UPGRADE], true)) {
             $connection = $this->di['em']->getConnection();
             if ($connection->isTransactionActive()) {
-                throw new \FOSSBilling\Core\Exception\InformationException('Renewal tasks require a committed transaction before external actions.');
+                $message = $item->getTask() === InvoiceItem::TASK_UPGRADE
+                    ? 'Upgrade tasks require a committed transaction before external actions.'
+                    : 'Renewal tasks require a committed transaction before external actions.';
+
+                throw new \FOSSBilling\Core\Exception\InformationException($message);
             }
-            $name = 'fb:invoice-item-renewal:' . $item->getId();
+            $prefix = $item->getTask() === InvoiceItem::TASK_UPGRADE ? 'fb:invoice-item-upgrade:' : 'fb:invoice-item-renewal:';
+            $name = $prefix . $item->getId();
             if (!NamedLock::acquire($connection, $name, 0)) {
                 return false;
             }
@@ -499,7 +504,13 @@ class ServiceInvoiceItem implements InjectionAwareInterface
 
                     case InvoiceItem::TASK_UPGRADE:
                         try {
-                            \Box\Mod\Order\Upgrades::onPaid($this->di, (int) $item->getRelId());
+                            $invoiceId = $item->getInvoice()?->getId();
+                            $applied = $invoiceId !== null
+                                ? \Box\Mod\Order\Upgrades::onPaidForInvoice($this->di, (int) $invoiceId, $order_id)
+                                : false;
+                            if (!$applied) {
+                                $taskFailed = true;
+                            }
                         } catch (\Exception $e) {
                             $this->di['logger']->error($e->getMessage());
                             $taskFailed = true;

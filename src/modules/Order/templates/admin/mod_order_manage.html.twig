@@ -831,7 +831,7 @@
                                     </td>
                                     <td>{{ up.from_title }} ({{ up.from_period }})</td>
                                     <td><strong>{{ up.to_title }} ({{ up.to_period }})</strong></td>
-                                    <td>{{ up.amount|format_currency(up.currency) }}</td>
+                                    <td>{{ up.amount|format_currency((up.currency ?? null) ?: default_currency) }}</td>
                                     <td>
                                         {% if up.status == 'applied' %}
                                             <span class="badge bg-success-lt">{{ 'Applied'|trans }}</span>
