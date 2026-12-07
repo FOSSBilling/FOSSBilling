@@ -352,6 +352,60 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         return true;
     }
 
+    public function closeExpiredTickets(): void
+    {
+        foreach ($this->getExpired() as $expired) {
+            $ticketId = (int) $expired['id'];
+
+            try {
+                if (!$this->autoClose($this->getTicketById($ticketId))) {
+                    $this->di['logger']->info('Ticket {ticket_id} was not closed', ['ticket_id' => $ticketId]);
+                }
+            } catch (\Throwable $e) {
+                $this->di['logger']->error('Support: auto-closing ticket {ticket_id} failed: {error}', ['ticket_id' => $ticketId, 'error' => $e->getMessage()]);
+            }
+        }
+    }
+
+    public function runTicketMaintenance(bool $includeEscalation = true): void
+    {
+        TicketBulk::sweep($this->di);
+        TicketAssign::sweep($this->di);
+        TicketFeedback::sweep($this->di);
+
+        try {
+            TicketMerge::sweep($this->di);
+        } catch (\Throwable $e) {
+            $this->di['logger']->error('Support: moving replies of merged tickets failed: {error}', ['error' => $e->getMessage()]);
+        }
+
+        if ($includeEscalation) {
+            $this->runTicketEscalation();
+        }
+
+        try {
+            TicketFiles::prune($this->di);
+        } catch (\Throwable $e) {
+            $this->di['logger']->error('Support: removing old ticket files failed: {error}', ['error' => $e->getMessage()]);
+        }
+
+        try {
+            TicketSecrets::prune($this->di);
+        } catch (\Throwable $e) {
+            $this->di['logger']->error('Support: expiring old ticket secrets failed: {error}', ['error' => $e->getMessage()]);
+        }
+    }
+
+    public function runTicketEscalation(): void
+    {
+        try {
+            TicketEscalation::run($this->di);
+        } catch (\Throwable $e) {
+            $this->di['logger']->error('Support: escalation rules failed: {error}', ['error' => $e->getMessage()]);
+        }
+        TicketEscalation::sweep($this->di);
+    }
+
     public function autoClose(SupportTicket $model): bool
     {
         try {
@@ -546,6 +600,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
 
         if ($deep) {
             $messages = $this->getSupportTicketMessageRepository()->findByTicketId($model->getId() ?? 0);
+            $data['messages'] = [];
             foreach ($messages as $msg) {
                 $data['messages'][] = $this->messageToApiArray($msg, true, $identity);
             }

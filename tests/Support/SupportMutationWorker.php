@@ -2,9 +2,7 @@
 
 declare(strict_types=1);
 
-putenv('APP_ENV=test');
-require __DIR__ . '/../../src/load.php';
-require __DIR__ . '/../../src/vendor/autoload.php';
+require __DIR__ . '/WorkerBootstrap.php';
 
 use Box\Mod\Support\Entity\SupportTicket;
 use Box\Mod\Support\Entity\SupportTicketMessage;

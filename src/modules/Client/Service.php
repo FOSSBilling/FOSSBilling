@@ -26,10 +26,10 @@ use Box\Mod\Client\Repository\ClientGroupMembershipRepository;
 use Box\Mod\Client\Repository\ClientGroupRepository;
 use Box\Mod\Client\Repository\ClientPasswordResetRepository;
 use Box\Mod\Client\Repository\ClientRepository;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 use Box\Mod\Staff\Entity\Admin;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\I18n\I18n;
 use FOSSBilling\Core\SortOptions;
@@ -251,117 +251,6 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    public function getSearchQuery($data, $selectStmt = null): array
-    {
-        // `client` also holds `pass`, `salt`, and `api_token` - reuse EXPORTABLE_COLUMNS
-        // instead of `c.*` so listing never exposes them.
-        $sql = $selectStmt ?? 'SELECT c.' . implode(', c.', self::EXPORTABLE_COLUMNS);
-        $sql .= ' FROM client as c';
-
-        $search = (isset($data['search']) && !empty($data['search'])) ? $data['search'] : null;
-        $client_id = (isset($data['client_id']) && !empty($data['client_id'])) ? $data['client_id'] : null;
-        $group_id = (isset($data['group_id']) && !empty($data['group_id'])) ? $data['group_id'] : null;
-        $id = (isset($data['id']) && !empty($data['id'])) ? $data['id'] : null;
-        $status = (isset($data['status']) && !empty($data['status'])) ? $data['status'] : null;
-        $name = (isset($data['name']) && !empty($data['name'])) ? $data['name'] : null;
-        $company = (isset($data['company']) && !empty($data['company'])) ? $data['company'] : null;
-        $email = (isset($data['email']) && !empty($data['email'])) ? $data['email'] : null;
-        $created_at = (isset($data['created_at']) && !empty($data['created_at'])) ? $data['created_at'] : null;
-        $date_from = (isset($data['date_from']) && !empty($data['date_from'])) ? $data['date_from'] : null;
-        $date_to = (isset($data['date_to']) && !empty($data['date_to'])) ? $data['date_to'] : null;
-
-        $where = [];
-        $params = [];
-        if ($id) {
-            $where[] = '(c.id = :client_id OR c.aid = :alt_client_id)';
-            $params['client_id'] = $id;
-            $params['alt_client_id'] = $id;
-        }
-
-        if ($name) {
-            $where[] = '(c.first_name LIKE :first_name or c.last_name LIKE :last_name )';
-            $name = '%' . $name . '%';
-            $params['first_name'] = $name;
-            $params['last_name'] = $name;
-        }
-
-        if ($email) {
-            $where[] = 'c.email LIKE :email';
-            $params['email'] = '%' . $email . '%';
-        }
-
-        if ($company) {
-            $where[] = 'c.company LIKE :company';
-            $params['company'] = '%' . $company . '%';
-        }
-
-        if ($status) {
-            $where[] = 'c.status = :status';
-            $params['status'] = $status;
-        }
-
-        if ($group_id) {
-            $where[] = 'EXISTS (SELECT 1 FROM client_group_members cgm WHERE cgm.client_id = c.id AND cgm.client_group_id = :group_id)';
-            $params['group_id'] = $group_id;
-        }
-
-        if ($created_at) {
-            // A day range rather than DATE_FORMAT(...) = :created_at, which MySQL supports but
-            // PostgreSQL and SQLite don't.
-            $where[] = 'c.created_at >= :created_at_start AND c.created_at < :created_at_end';
-            $dayStart = strtotime(date('Y-m-d', strtotime((string) $created_at)));
-            $params['created_at_start'] = date('Y-m-d H:i:s', $dayStart);
-            $params['created_at_end'] = date('Y-m-d H:i:s', strtotime('+1 day', $dayStart));
-        }
-
-        if ($date_from) {
-            // Compares directly against the datetime column rather than UNIX_TIMESTAMP(c.created_at),
-            // which MySQL supports but PostgreSQL and SQLite don't.
-            $where[] = 'c.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d H:i:s', strtotime((string) $date_from));
-        }
-
-        if ($date_to) {
-            $where[] = 'c.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d H:i:s', strtotime((string) $date_to));
-        }
-
-        // smartSearch
-        if ($search) {
-            if (is_numeric($search)) {
-                $where[] = '(c.id = :cid OR c.aid = :caid)';
-                $params['cid'] = $search;
-                $params['caid'] = $search;
-            } else {
-                $where[] = "(c.company LIKE :s_company OR c.first_name LIKE :s_first_name OR c.last_name LIKE :s_last_name OR c.email LIKE :s_email OR CONCAT(c.first_name,  ' ', c.last_name ) LIKE  :full_name)";
-                $search = '%' . $search . '%';
-                $params['s_company'] = $search;
-                $params['s_first_name'] = $search;
-                $params['s_last_name'] = $search;
-                $params['s_email'] = $search;
-                $params['full_name'] = $search;
-            }
-        }
-
-        if (!empty($where)) {
-            $sql .= ' WHERE ' . implode(' AND ', $where);
-        }
-
-        $sort = SortOptions::fromArray($data, [
-            'id' => 'c.id',
-            'email' => 'c.email',
-            'first_name' => 'c.first_name',
-            'last_name' => 'c.last_name',
-            'company' => 'c.company',
-            'status' => 'c.status',
-            'created_at' => 'c.created_at',
-        ]);
-        $orderBy = $sort->toOrderByClause('c.id') ?? 'c.created_at desc';
-        $sql .= " ORDER BY {$orderBy}";
-
-        return [$sql, $params];
-    }
-
     public function getPairs($data)
     {
         $limit = $data['per_page'] ?? 30;
@@ -492,11 +381,7 @@ class Service implements InjectionAwareInterface
                 LEFT JOIN client as c on ach.client_id = c.id ';
 
         $id = $data['id'] ?? null;
-        $search = $data['search'] ?? null;
         $client_id = $data['client_id'] ?? null;
-        $ip = $data['ip'] ?? null;
-        $date_from = $data['date_from'] ?? null;
-        $date_to = $data['date_to'] ?? null;
 
         $where = [];
         $params = [];
@@ -506,12 +391,13 @@ class Service implements InjectionAwareInterface
             $params['event_id'] = (int) $id;
         }
 
-        if ($search) {
-            $where[] = '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR c.email LIKE :email OR c.id LIKE :id)';
-            $params['first_name'] = '%' . $search . '%';
-            $params['last_name'] = '%' . $search . '%';
-            $params['email'] = '%' . $search . '%';
-            $params['id'] = $search;
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $where[] = '(c.first_name LIKE :first_name ESCAPE \'!\' OR c.last_name LIKE :last_name ESCAPE \'!\' OR c.email LIKE :email ESCAPE \'!\' OR c.id LIKE :id ESCAPE \'!\')';
+            $params['first_name'] = SearchQueryHelper::likeContains($search);
+            $params['last_name'] = SearchQueryHelper::likeContains($search);
+            $params['email'] = SearchQueryHelper::likeContains($search);
+            $params['id'] = SearchQueryHelper::escapeLike($search);
         }
 
         if ($client_id) {
@@ -519,19 +405,22 @@ class Service implements InjectionAwareInterface
             $params['client_id'] = $client_id;
         }
 
-        if ($ip !== null && $ip !== '') {
-            $where[] = 'ach.ip LIKE :ip';
-            $params['ip'] = '%' . $ip . '%';
+        $ip = is_string($data['ip'] ?? null) ? trim($data['ip']) : '';
+        if ($ip !== '') {
+            $where[] = 'ach.ip LIKE :ip ESCAPE \'!\'';
+            $params['ip'] = SearchQueryHelper::likeContains($ip);
         }
 
-        if ($date_from !== null && $date_from !== '') {
+        $date_from = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($date_from !== null) {
             $where[] = 'ach.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d 00:00:00', strtotime((string) $date_from));
+            $params['date_from'] = $date_from->format('Y-m-d H:i:s');
         }
 
-        if ($date_to !== null && $date_to !== '') {
+        $date_to = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($date_to !== null) {
             $where[] = 'ach.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d 23:59:59', strtotime((string) $date_to));
+            $params['date_to'] = $date_to->format('Y-m-d H:i:s');
         }
 
         if (!empty($where)) {
@@ -1182,29 +1071,15 @@ class Service implements InjectionAwareInterface
         return $client->getId();
     }
 
-    /*
-     * Prunes the `client_password_reset` table of reset requests older than 15 minutes
-     *
-     * @return void
-     */
-    #[AsEventListener]
-    public function removeExpiredPasswordResetRequests(BeforeAdminCronRunEvent $event): void
+    /** Prune stored reset requests after their 15-minute lifetime. */
+    public function expirePasswordReminders(): void
     {
-        $di = $this->di ?? throw new \LogicException('The Client service dependency injection container has not been set.');
-
-        try {
-            $cutoff = new \DateTimeImmutable('-900 seconds');
-            $this->clientPasswordResetRepository
-                ->createQueryBuilder('r')
-                ->delete()
-                ->where('r.createdAt < :cutoff')
-                ->setParameter('cutoff', $cutoff)
-                ->getQuery()
-                ->execute();
-        } catch (\Exception $e) {
-            if (!\FOSSBilling\Core\System\Environment::isTesting()) {
-                $di['logger']->error($e->getMessage());
-            }
-        }
+        $this->clientPasswordResetRepository
+            ->createQueryBuilder('r')
+            ->delete()
+            ->where('r.createdAt < :cutoff')
+            ->setParameter('cutoff', new \DateTimeImmutable('-15 minutes'))
+            ->getQuery()
+            ->execute();
     }
 }

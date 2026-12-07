@@ -11,7 +11,11 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Core\Update;
 
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Schema\Index;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\DbCompat;
 use FOSSBilling\Core\Doctrine\Driver;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EncryptedConfigurationMigration;
@@ -317,13 +321,13 @@ class Patcher implements InjectionAwareInterface
         foreach ($warnings as $warning) {
             $this->logUpdate('warning', $warning);
         }
-        if ($connection->createSchemaManager()->tablesExist(['email_template']) && $connection->createSchemaManager()->introspectTableByUnquotedName('email_template')->hasColumn('vars')) {
+        if (DbCompat::tableHasColumn($connection, 'email_template', 'vars')) {
             $connection->executeStatement('UPDATE email_template SET vars = NULL WHERE vars IS NOT NULL');
         }
-        if ($connection->createSchemaManager()->tablesExist(['pay_gateway'])) {
+        if (DbCompat::tableExists($connection, 'pay_gateway')) {
             $this->di['mod_service']('Invoice', 'PayGateway')->migrateConfigSecrets();
         }
-        if ($connection->createSchemaManager()->tablesExist(['tld_registrar'])) {
+        if (DbCompat::tableExists($connection, 'tld_registrar')) {
             $this->di['mod_service']('Servicedomain')->migrateConfigSecrets();
         }
     }
@@ -337,7 +341,7 @@ class Patcher implements InjectionAwareInterface
         try {
             $connection = $this->di['em']->getConnection();
 
-            return !$connection->createSchemaManager()->tablesExist(['json_migration_record'])
+            return !DbCompat::tableExists($connection, 'json_migration_record')
                 || !\FOSSBilling\Core\Doctrine\JsonMigrationJournal::hasRecord($connection, \FOSSBilling\Core\Doctrine\JsonMigrationJournal::COMPLETE);
         } catch (\Doctrine\DBAL\Exception) {
             // Bootstrap probes must tolerate an unavailable database; the next request retries.
@@ -347,7 +351,7 @@ class Patcher implements InjectionAwareInterface
 
     public function checkInvoiceNumberCounter(): void
     {
-        $counter = $this->fetchOne('SELECT value FROM setting WHERE param = :param', ['param' => 'invoice_starting_number']);
+        $counter = $this->fetchSettingValue('invoice_starting_number');
         if (filter_var($counter, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => PHP_INT_MAX - 1]]) !== false) {
             return;
         }
@@ -466,7 +470,7 @@ class Patcher implements InjectionAwareInterface
                 throw $syncError;
             }
 
-            if ($connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
+            if ($connection->getDatabasePlatform() instanceof AbstractMySQLPlatform) {
                 $this->widenLegacyTextColumns('client_order_cancel_request', ['reason']);
             }
             $this->storeSchemaMetadataHash(EntityManagerFactory::entityDefinitionsHash());
@@ -651,10 +655,7 @@ class Patcher implements InjectionAwareInterface
 
         if ($this->di instanceof \Pimple\Container && $this->di->offsetExists('em')) {
             try {
-                $connection = $this->di['em']->getConnection();
-                $schemaManager = $connection->createSchemaManager();
-
-                return $schemaManager->tablesExist([$table]);
+                return DbCompat::tableExists($this->di['em']->getConnection(), $table);
             } catch (\Throwable) {
                 // fall through to driver-specific query
             }
@@ -1132,7 +1133,7 @@ class Patcher implements InjectionAwareInterface
             }
 
             // Safe/no-op if the row doesn't currently hold the old value.
-            $this->executeSql('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
+            $this->executePortableStatement('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
                 'new_value' => $rename['newCode'],
                 'param' => $rename['settingParam'],
                 'old_value' => $oldCode,
@@ -1143,11 +1144,11 @@ class Patcher implements InjectionAwareInterface
             // 'settings' rows in rel_id, the 'preset'/'current' row in meta_key. Without
             // this, a staff member's customized theme settings would silently fall back
             // to the shipped defaults once the theme is renamed.
-            $this->executeSql("UPDATE extension_meta SET rel_id = :new_code WHERE extension = 'mod_theme' AND rel_type = 'settings' AND rel_id = :old_code", [
+            $this->executePortableStatement("UPDATE extension_meta SET rel_id = :new_code WHERE extension = 'mod_theme' AND rel_type = 'settings' AND rel_id = :old_code", [
                 'new_code' => $rename['newCode'],
                 'old_code' => $oldCode,
             ]);
-            $this->executeSql("UPDATE extension_meta SET meta_key = :new_code WHERE extension = 'mod_theme' AND rel_type = 'preset' AND rel_id = 'current' AND meta_key = :old_code", [
+            $this->executePortableStatement("UPDATE extension_meta SET meta_key = :new_code WHERE extension = 'mod_theme' AND rel_type = 'preset' AND rel_id = 'current' AND meta_key = :old_code", [
                 'new_code' => $rename['newCode'],
                 'old_code' => $oldCode,
             ]);
@@ -1314,9 +1315,7 @@ class Patcher implements InjectionAwareInterface
      */
     private function fetchStoredSchemaHash(): mixed
     {
-        return $this->fetchOne('SELECT value FROM setting WHERE param = :param', [
-            'param' => self::SCHEMA_METADATA_HASH_PARAM,
-        ]);
+        return $this->fetchSettingValue(self::SCHEMA_METADATA_HASH_PARAM);
     }
 
     /**
@@ -1349,14 +1348,14 @@ class Patcher implements InjectionAwareInterface
     public function lastSchemaSyncFailure(): ?array
     {
         try {
-            $rows = $this->fetchAll('SELECT value, updated_at FROM setting WHERE param = :param', [
-                'param' => self::SCHEMA_METADATA_HASH_FAILED_PARAM,
-            ]);
+            $sql = 'SELECT value, updated_at FROM setting WHERE param = :param';
+            $params = ['param' => self::SCHEMA_METADATA_HASH_FAILED_PARAM];
+            $connection = $this->getDbalConnection();
+            $failed = $connection?->fetchAssociative($sql, $params) ?? $this->fetchAll($sql, $params)[0] ?? null;
         } catch (\Throwable) {
             return null;
         }
 
-        $failed = $rows[0] ?? null;
         if (!is_array($failed) || !is_string($failed['value'] ?? null) || $failed['value'] === '') {
             return null;
         }
@@ -1378,23 +1377,10 @@ class Patcher implements InjectionAwareInterface
         }
 
         try {
-            $existing = $this->fetchOne('SELECT value FROM setting WHERE param = :param', [
-                'param' => self::SCHEMA_METADATA_HASH_FAILED_PARAM,
-            ]);
-
-            if ($existing === false) {
-                $now = date('Y-m-d H:i:s');
-                $this->executeSql(
-                    'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
-                    [
-                        'param' => self::SCHEMA_METADATA_HASH_FAILED_PARAM,
-                        'value' => $currentHash,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ]
-                );
+            if ($this->fetchSettingValue(self::SCHEMA_METADATA_HASH_FAILED_PARAM) === false) {
+                $this->insertPrivateSetting(self::SCHEMA_METADATA_HASH_FAILED_PARAM, $currentHash);
             } else {
-                $this->executeSql('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
+                $this->executePortableStatement('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
                     'value' => $currentHash,
                     'updated_at' => date('Y-m-d H:i:s'),
                     'param' => self::SCHEMA_METADATA_HASH_FAILED_PARAM,
@@ -1419,24 +1405,11 @@ class Patcher implements InjectionAwareInterface
         ];
 
         foreach ($defaults as $param => $value) {
-            $existing = $this->fetchOne('SELECT value FROM setting WHERE param = :param', [
-                'param' => $param,
-            ]);
-
-            if ($existing !== false) {
+            if ($this->fetchSettingValue($param) !== false) {
                 continue;
             }
 
-            $now = date('Y-m-d H:i:s');
-            $this->executeSql(
-                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
-                [
-                    'param' => $param,
-                    'value' => $value,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]
-            );
+            $this->insertPrivateSetting($param, $value);
         }
     }
 
@@ -1456,7 +1429,7 @@ class Patcher implements InjectionAwareInterface
         try {
             $module = ExtensionType::Module->value;
 
-            $stale = $this->fetchOne(
+            $stale = $this->fetchPortableValue(
                 'SELECT 1 FROM extension WHERE type = :old UNION ALL SELECT 1 FROM extension_meta WHERE rel_type = :old LIMIT 1',
                 ['old' => 'mod']
             );
@@ -1472,18 +1445,18 @@ class Patcher implements InjectionAwareInterface
             // row must not shadow an installed legacy one. When both (or neither)
             // are installed, the canonical 'module' row is retained as the newer
             // record.
-            $this->executeSql(
+            $this->executePortableStatement(
                 "DELETE FROM extension WHERE type = :new AND (status IS NULL OR status <> 'installed') AND name IN (SELECT name FROM (SELECT name FROM extension WHERE type = :old AND status = 'installed') AS legacy)",
                 ['new' => $module, 'old' => 'mod']
             );
 
-            $this->executeSql(
+            $this->executePortableStatement(
                 'DELETE FROM extension WHERE type = :old AND name IN (SELECT name FROM (SELECT name FROM extension WHERE type = :new) AS canonical)',
                 ['old' => 'mod', 'new' => $module]
             );
 
-            $this->executeSql('UPDATE extension SET type = :new WHERE type = :old', ['new' => $module, 'old' => 'mod']);
-            $this->executeSql('UPDATE extension_meta SET rel_type = :new WHERE rel_type = :old', ['new' => $module, 'old' => 'mod']);
+            $this->executePortableStatement('UPDATE extension SET type = :new WHERE type = :old', ['new' => $module, 'old' => 'mod']);
+            $this->executePortableStatement('UPDATE extension_meta SET rel_type = :new WHERE rel_type = :old', ['new' => $module, 'old' => 'mod']);
         } catch (\Throwable $e) {
             // Runs from healSchemaDrift() on every request, which must not throw
             // (an unreachable database simply reports "nothing to do"). The next
@@ -1529,7 +1502,7 @@ class Patcher implements InjectionAwareInterface
                 }
             }
 
-            $stale = $this->fetchOne(
+            $stale = $this->fetchPortableValue(
                 'SELECT 1 FROM extension WHERE type = :type AND (' . implode(' OR ', $conditions) . ') LIMIT 1',
                 $params
             );
@@ -1550,7 +1523,7 @@ class Patcher implements InjectionAwareInterface
                         continue;
                     }
 
-                    $this->executeSql(
+                    $this->executePortableStatement(
                         'UPDATE extension SET version = :new WHERE type = :type AND name = :name AND version = :old',
                         ['new' => $target, 'type' => $type, 'name' => $name, 'old' => $old]
                     );
@@ -1598,7 +1571,7 @@ class Patcher implements InjectionAwareInterface
 
         // Paid invoices keep their issued number, so the retired paid-only
         // series has no reader left. Remove it unconditionally.
-        $this->executeSql('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_series_paid']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_series_paid']);
 
         // The auto-approval toggle was renamed to match the issue terminology.
         $this->migrateInvoiceAutoIssueSetting();
@@ -1634,30 +1607,16 @@ class Patcher implements InjectionAwareInterface
      */
     private function migrateInvoiceImmutabilitySetting(): void
     {
-        $fetch = fn (string $param): mixed => $this->fetchOne('SELECT value FROM setting WHERE param = :param', [
-            'param' => $param,
-        ]);
-
-        $migrated = $fetch('invoice_immutability');
-        if ($migrated === false) {
-            $edit = $fetch('invoice_allow_edit_unpaid');
-            $delete = $fetch('invoice_allow_delete_approved');
+        if ($this->fetchSettingValue('invoice_immutability') === false) {
+            $edit = $this->fetchSettingValue('invoice_allow_edit_unpaid');
+            $delete = $this->fetchSettingValue('invoice_allow_delete_approved');
             if ($edit !== false || $delete !== false) {
-                $now = date('Y-m-d H:i:s');
-                $this->executeSql(
-                    'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
-                    [
-                        'param' => 'invoice_immutability',
-                        'value' => ($edit === '1' || $delete === '1') ? 'relaxed' : 'strict',
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ]
-                );
+                $this->insertPrivateSetting('invoice_immutability', ($edit === '1' || $delete === '1') ? 'relaxed' : 'strict');
             }
         }
 
-        $this->executeSql('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_edit_unpaid']);
-        $this->executeSql('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_delete_approved']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_edit_unpaid']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_allow_delete_approved']);
     }
 
     /**
@@ -1668,30 +1627,16 @@ class Patcher implements InjectionAwareInterface
      */
     private function migrateInvoiceAutoIssueSetting(): void
     {
-        $autoApproval = $this->fetchOne('SELECT value FROM setting WHERE param = :param', [
-            'param' => 'invoice_auto_approval',
-        ]);
+        $autoApproval = $this->fetchSettingValue('invoice_auto_approval');
         if ($autoApproval === false) {
             return;
         }
 
-        $autoIssue = $this->fetchOne('SELECT value FROM setting WHERE param = :param', [
-            'param' => 'invoice_auto_issue',
-        ]);
-        if ($autoIssue === false) {
-            $now = date('Y-m-d H:i:s');
-            $this->executeSql(
-                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
-                [
-                    'param' => 'invoice_auto_issue',
-                    'value' => $autoApproval,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]
-            );
+        if ($this->fetchSettingValue('invoice_auto_issue') === false) {
+            $this->insertPrivateSetting('invoice_auto_issue', $autoApproval);
         }
 
-        $this->executeSql('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_auto_approval']);
+        $this->executePortableStatement('DELETE FROM setting WHERE param = :param', ['param' => 'invoice_auto_approval']);
     }
 
     /**
@@ -1703,94 +1648,62 @@ class Patcher implements InjectionAwareInterface
      */
     private function renameInvoiceApprovedColumn(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
+        $connection = $this->getDbalConnection();
+        if ($connection === null) {
             return;
         }
 
-        $table = $this->di['em']->getConnection()->createSchemaManager()->introspectTableByUnquotedName('invoice');
+        $table = $connection->createSchemaManager()->introspectTableByUnquotedName('invoice');
         if (!$table->hasColumn('approved') || $table->hasColumn('issued')) {
             return;
         }
 
-        if ($this->isLegacyPatchDriver()) {
-            $this->executeSql('ALTER TABLE `invoice` CHANGE `approved` `issued` TINYINT(1) NOT NULL DEFAULT 0');
-        } else {
-            $this->executeSql('ALTER TABLE invoice RENAME COLUMN approved TO issued');
-        }
+        $connection->executeStatement($connection->getDatabasePlatform() instanceof AbstractMySQLPlatform
+            ? 'ALTER TABLE invoice CHANGE approved issued TINYINT(1) NOT NULL DEFAULT 0'
+            : 'ALTER TABLE invoice RENAME COLUMN approved TO issued');
     }
 
-    /**
-     * Swaps the legacy invoice_status_approved_due_at_idx composite index for
-     * its issued-column successor. Portable across drivers via the DBAL schema
-     * manager for the existence checks; runs unconditionally from
-     * applyCorePatches() on every platform like the rest of this block.
-     */
     private function renameInvoiceStatusIndex(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
+        $connection = $this->getDbalConnection();
+        if ($connection === null) {
             return;
         }
 
         $old = 'invoice_status_approved_due_at_idx';
         $new = 'invoice_status_issued_due_at_idx';
-
-        $schemaManager = $this->di['em']->getConnection()->createSchemaManager();
-        $dropOld = $schemaManager->introspectTableByUnquotedName('invoice')->hasIndex($old);
-        $missingNew = !$schemaManager->introspectTableByUnquotedName('invoice')->hasIndex($new);
-        if ($dropOld) {
-            $this->executeSql($this->isLegacyPatchDriver()
-                ? "DROP INDEX `$old` ON `invoice`"
-                : "DROP INDEX $old");
+        $schemaManager = $connection->createSchemaManager();
+        $table = $schemaManager->introspectTableByUnquotedName('invoice');
+        if ($table->hasIndex($old)) {
+            $schemaManager->dropIndex($old, 'invoice');
         }
-
-        if ($missingNew) {
-            $this->executeSql('CREATE INDEX ' . $new . ' ON invoice (status, issued, due_at)');
+        if (!$table->hasIndex($new)) {
+            $schemaManager->createIndex(new Index($new, ['status', 'issued', 'due_at']), 'invoice');
         }
     }
 
-    /**
-     * Drops the dead invoice.buyer_phone_cc column, which the entity no
-     * longer maps. Portable across drivers via the DBAL schema manager for
-     * the existence check; every supported driver accepts DROP COLUMN.
-     * Idempotent: fresh installs never have it, migrated ones no longer do.
-     */
     private function dropInvoiceBuyerPhoneCcColumn(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
-            return;
-        }
-
-        if (!$this->di['em']->getConnection()->createSchemaManager()->introspectTableByUnquotedName('invoice')->hasColumn('buyer_phone_cc')) {
-            return;
-        }
-
-        $this->executeSql($this->isLegacyPatchDriver()
-            ? 'ALTER TABLE `invoice` DROP COLUMN `buyer_phone_cc`'
-            : 'ALTER TABLE invoice DROP COLUMN buyer_phone_cc');
+        $this->dropPortableColumn('invoice', 'buyer_phone_cc');
     }
 
-    /**
-     * Drops the dead transaction.validate_ipn column, which nothing ever
-     * read and the entity no longer maps. Portable across drivers via the
-     * DBAL schema manager for the existence check; every supported driver
-     * accepts DROP COLUMN. Idempotent: fresh installs never have it,
-     * migrated ones no longer do.
-     */
     private function dropTransactionValidateIpnColumn(): void
     {
-        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('em')) {
+        $this->dropPortableColumn('transaction', 'validate_ipn');
+    }
+
+    private function dropPortableColumn(string $table, string $column): void
+    {
+        $connection = $this->getDbalConnection();
+        if ($connection === null || !$connection->createSchemaManager()->introspectTableByUnquotedName($table)->hasColumn($column)) {
             return;
         }
 
-        if (!$this->di['em']->getConnection()->createSchemaManager()->introspectTableByUnquotedName('transaction')->hasColumn('validate_ipn')) {
-            return;
-        }
-
-        // `transaction` is reserved on every driver: quote it, or the ALTER
-        // is a syntax error outside MySQL's backticks.
-        $this->executeSql($this->isLegacyPatchDriver()
-            ? 'ALTER TABLE `transaction` DROP COLUMN `validate_ipn`'
-            : 'ALTER TABLE "transaction" DROP COLUMN "validate_ipn"');
+        $connection->executeStatement(sprintf(
+            'ALTER TABLE %s DROP COLUMN %s',
+            $connection->quoteSingleIdentifier($table),
+            $connection->quoteSingleIdentifier($column),
+        ));
     }
 
     /**
@@ -1809,11 +1722,11 @@ class Patcher implements InjectionAwareInterface
         }
 
         $dbal = $this->di['em']->getConnection();
-        if (!$dbal->createSchemaManager()->tablesExist(['invoice_event'])) {
+        if (!DbCompat::tableExists($dbal, 'invoice_event')) {
             return;
         }
 
-        $padding = $dbal->fetchOne("SELECT value FROM setting WHERE param = 'invoice_number_padding'");
+        $padding = $this->fetchSettingValue('invoice_number_padding', $dbal);
         $padding = is_numeric($padding) && (int) $padding > 0 ? (int) $padding : 5;
 
         // Keyset pages, not one unbounded read: on the first upgrade no invoice has a
@@ -2053,7 +1966,7 @@ class Patcher implements InjectionAwareInterface
     private function backfillPosition(\Doctrine\DBAL\Connection $dbal, string $marker): ?int
     {
         try {
-            $stored = $dbal->fetchOne('SELECT value FROM setting WHERE param = :param', ['param' => $marker]);
+            $stored = $this->fetchSettingValue($marker, $dbal);
         } catch (\Throwable $e) {
             $this->logUpdate('warning', sprintf('Refund basis backfill position unreadable: %s', $e->getMessage()));
 
@@ -2066,16 +1979,9 @@ class Patcher implements InjectionAwareInterface
     private function storeBackfillPosition(\Doctrine\DBAL\Connection $dbal, string $marker, int $lastId): void
     {
         try {
-            $exists = $dbal->fetchOne('SELECT value FROM setting WHERE param = :param', ['param' => $marker]);
+            $exists = $this->fetchSettingValue($marker, $dbal);
             if ($exists === false) {
-                $now = date('Y-m-d H:i:s');
-                $dbal->insert('setting', [
-                    'param' => $marker,
-                    'value' => (string) $lastId,
-                    'public' => 0,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]);
+                $this->insertPrivateSetting($marker, (string) $lastId, $dbal);
             } else {
                 $dbal->executeStatement(
                     'UPDATE setting SET value = :value, updated_at = :updated WHERE param = :param',
@@ -2251,6 +2157,48 @@ class Patcher implements InjectionAwareInterface
         return null;
     }
 
+    private function getDbalConnection(): ?\Doctrine\DBAL\Connection
+    {
+        // Early upgrades can run before the updated Doctrine services are available.
+        return $this->di instanceof \Pimple\Container && $this->di->offsetExists('em')
+            ? $this->di['em']->getConnection()
+            : null;
+    }
+
+    private function fetchSettingValue(string $param, ?\Doctrine\DBAL\Connection $connection = null): mixed
+    {
+        return $this->fetchPortableValue('SELECT value FROM setting WHERE param = :param', ['param' => $param], $connection);
+    }
+
+    private function fetchPortableValue(string $sql, array $params, ?\Doctrine\DBAL\Connection $connection = null): mixed
+    {
+        $connection ??= $this->getDbalConnection();
+
+        return $connection === null ? $this->fetchOne($sql, $params) : $connection->fetchOne($sql, $params);
+    }
+
+    private function executePortableStatement(string $sql, array $params = [], ?\Doctrine\DBAL\Connection $connection = null): void
+    {
+        $connection ??= $this->getDbalConnection();
+        if ($connection === null) {
+            $this->executeSql($sql, $params);
+
+            return;
+        }
+
+        $connection->executeStatement($sql, $params);
+    }
+
+    private function insertPrivateSetting(string $param, ?string $value, ?\Doctrine\DBAL\Connection $connection = null): void
+    {
+        $now = date('Y-m-d H:i:s');
+        $this->executePortableStatement(
+            'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, FALSE, :created_at, :updated_at)',
+            ['param' => $param, 'value' => $value, 'created_at' => $now, 'updated_at' => $now],
+            $connection,
+        );
+    }
+
     /**
      * Records the metadata identity the schema was last synced against, in the same plain
      * setting row ensureSchemaInSync() compares. Portable check-then-write, no
@@ -2258,23 +2206,12 @@ class Patcher implements InjectionAwareInterface
      */
     private function storeSchemaMetadataHash(string $hash): void
     {
-        $existing = $this->fetchOne('SELECT value FROM setting WHERE param = :param', [
-            'param' => self::SCHEMA_METADATA_HASH_PARAM,
-        ]);
+        $existing = $this->fetchSettingValue(self::SCHEMA_METADATA_HASH_PARAM);
 
         if ($existing === false) {
-            $now = date('Y-m-d H:i:s');
-            $this->executeSql(
-                'INSERT INTO setting (param, value, public, created_at, updated_at) VALUES (:param, :value, 0, :created_at, :updated_at)',
-                [
-                    'param' => self::SCHEMA_METADATA_HASH_PARAM,
-                    'value' => $hash,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]
-            );
+            $this->insertPrivateSetting(self::SCHEMA_METADATA_HASH_PARAM, $hash);
         } elseif ($existing !== $hash) {
-            $this->executeSql('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
+            $this->executePortableStatement('UPDATE setting SET value = :value, updated_at = :updated_at WHERE param = :param', [
                 'value' => $hash,
                 'updated_at' => date('Y-m-d H:i:s'),
                 'param' => self::SCHEMA_METADATA_HASH_PARAM,
@@ -2289,17 +2226,15 @@ class Patcher implements InjectionAwareInterface
     private function migrateClientGroupMemberships(\Doctrine\DBAL\Connection $connection): void
     {
         $marker = 'client_group_memberships_migrated';
-        if ($connection->fetchOne('SELECT value FROM setting WHERE param = :param', ['param' => $marker]) !== false) {
+        if ($this->fetchSettingValue($marker, $connection) !== false) {
             return;
         }
 
-        $schemaManager = $connection->createSchemaManager();
-        if (!$schemaManager->tablesExist(['client'])
-            || !$schemaManager->introspectTableByUnquotedName('client')->hasColumn('client_group_id')) {
+        if (!DbCompat::tableHasColumn($connection, 'client', 'client_group_id')) {
             return;
         }
 
-        $connection->transactional(static function (\Doctrine\DBAL\Connection $connection) use ($marker): void {
+        $connection->transactional(function (\Doctrine\DBAL\Connection $connection) use ($marker): void {
             $connection->executeStatement(
                 'INSERT INTO client_group_members (client_id, client_group_id) '
                 . 'SELECT c.id, c.client_group_id FROM client c '
@@ -2307,14 +2242,7 @@ class Patcher implements InjectionAwareInterface
                 . 'WHERE NOT EXISTS (SELECT 1 FROM client_group_members m '
                 . 'WHERE m.client_id = c.id AND m.client_group_id = c.client_group_id)'
             );
-            $now = date('Y-m-d H:i:s');
-            $connection->insert('setting', [
-                'param' => $marker,
-                'value' => '1',
-                'public' => 0,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            $this->insertPrivateSetting($marker, '1', $connection);
         });
     }
 
@@ -2357,8 +2285,8 @@ class Patcher implements InjectionAwareInterface
 
     private function removeRetiredHookData(): void
     {
-        $this->executeSql("DELETE FROM extension_meta WHERE extension = 'mod_hook' AND meta_key = 'listener'");
-        $this->executeSql("DELETE FROM extension WHERE type = 'hook'");
+        $this->executePortableStatement("DELETE FROM extension_meta WHERE extension = 'mod_hook' AND meta_key = 'listener'");
+        $this->executePortableStatement("DELETE FROM extension WHERE type = 'hook'");
     }
 
     public function migrateDefaultBrandingAssetsToPublicDirectory(): void
@@ -2388,7 +2316,7 @@ class Patcher implements InjectionAwareInterface
             $oldValues = array_slice($values, 1);
 
             foreach ($oldValues as $oldValue) {
-                $this->executeSql('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
+                $this->executePortableStatement('UPDATE setting SET value = :new_value WHERE param = :param AND value = :old_value', [
                     'new_value' => $newValue,
                     'param' => $param,
                     'old_value' => $oldValue,
@@ -2398,7 +2326,7 @@ class Patcher implements InjectionAwareInterface
 
         foreach (['public/branding/logo.svg', 'public/branding/favicon.ico'] as $path) {
             // A custom setting may still use an old asset, such as the light logo in dark mode.
-            if ($this->fetchOne('SELECT value FROM setting WHERE value = :value LIMIT 1', ['value' => $path]) !== false) {
+            if ($this->fetchPortableValue('SELECT value FROM setting WHERE value = :value LIMIT 1', ['value' => $path]) !== false) {
                 continue;
             }
 
@@ -2866,6 +2794,7 @@ class Patcher implements InjectionAwareInterface
             'invoice_gateway_charge_attempt' => [],
             'invoice_gateway_refund_attempt' => [],
             'invoice_item' => ['title', 'unit'],
+            'job_message' => [],
             'json_migration_record' => [],
             'json_quarantine' => [],
             'mod_massmailer' => ['from_email', 'from_name', 'subject', 'content'],
@@ -2958,9 +2887,7 @@ class Patcher implements InjectionAwareInterface
 
     public function backfillProductCategoryPriorities(\Doctrine\DBAL\Connection $connection): void
     {
-        $schemaManager = $connection->createSchemaManager();
-        if (!$schemaManager->tablesExist(['product_category'])
-            || !$schemaManager->introspectTableByUnquotedName('product_category')->hasColumn('priority')) {
+        if (!DbCompat::tableHasColumn($connection, 'product_category', 'priority')) {
             return;
         }
 
@@ -3006,15 +2933,13 @@ class Patcher implements InjectionAwareInterface
             // older rule may have skipped rows even if it never reached the end.
             $marker = 'invoice_item_order_backfill_last_id_v' . self::INVOICE_ITEM_ORDER_BACKFILL_RULE_VERSION;
             if ($maxPages !== 0) {
-                $completedRule = $dbal->fetchOne('SELECT value FROM setting WHERE param = :param', ['param' => self::INVOICE_ITEM_ORDER_BACKFILL_DONE]);
+                $completedRule = $this->fetchSettingValue(self::INVOICE_ITEM_ORDER_BACKFILL_DONE, $dbal);
                 if ($completedRule === self::INVOICE_ITEM_ORDER_BACKFILL_RULE_VERSION) {
                     return;
                 }
             }
 
-            $schemaManager = $dbal->createSchemaManager();
-            if (!$schemaManager->tablesExist(['invoice_item'])
-                || !$schemaManager->introspectTableByUnquotedName('invoice_item')->hasColumn('order_id')) {
+            if (!DbCompat::tableHasColumn($dbal, 'invoice_item', 'order_id')) {
                 return;
             }
 
@@ -3094,19 +3019,12 @@ class Patcher implements InjectionAwareInterface
     private function recordInvoiceItemOrderBackfillComplete(\Doctrine\DBAL\Connection $dbal): void
     {
         try {
-            $now = date('Y-m-d H:i:s');
-            if ($dbal->fetchOne('SELECT value FROM setting WHERE param = :param', ['param' => self::INVOICE_ITEM_ORDER_BACKFILL_DONE]) === false) {
-                $dbal->insert('setting', [
-                    'param' => self::INVOICE_ITEM_ORDER_BACKFILL_DONE,
-                    'value' => self::INVOICE_ITEM_ORDER_BACKFILL_RULE_VERSION,
-                    'public' => 0,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]);
+            if ($this->fetchSettingValue(self::INVOICE_ITEM_ORDER_BACKFILL_DONE, $dbal) === false) {
+                $this->insertPrivateSetting(self::INVOICE_ITEM_ORDER_BACKFILL_DONE, self::INVOICE_ITEM_ORDER_BACKFILL_RULE_VERSION, $dbal);
             } else {
                 $dbal->executeStatement(
                     'UPDATE setting SET value = :value, updated_at = :updated WHERE param = :param',
-                    ['value' => self::INVOICE_ITEM_ORDER_BACKFILL_RULE_VERSION, 'updated' => $now, 'param' => self::INVOICE_ITEM_ORDER_BACKFILL_DONE]
+                    ['value' => self::INVOICE_ITEM_ORDER_BACKFILL_RULE_VERSION, 'updated' => date('Y-m-d H:i:s'), 'param' => self::INVOICE_ITEM_ORDER_BACKFILL_DONE]
                 );
             }
         } catch (\Throwable $e) {
@@ -3123,31 +3041,21 @@ class Patcher implements InjectionAwareInterface
      */
     public function ensureProductCategoryPriorityColumn(?\Doctrine\DBAL\Connection $connection = null): void
     {
+        $connection ??= $this->getDbalConnection();
+        $sql = 'ALTER TABLE product_category ADD COLUMN priority BIGINT DEFAULT NULL';
         if ($connection !== null) {
             $schemaManager = $connection->createSchemaManager();
-            if (!$schemaManager->tablesExist(['product_category'])
-                || $schemaManager->introspectTableByUnquotedName('product_category')->hasColumn('priority')) {
-                return;
+            if ($schemaManager->tablesExist(['product_category'])
+                && !$schemaManager->introspectTableByUnquotedName('product_category')->hasColumn('priority')) {
+                $connection->executeStatement($sql);
             }
 
-            $connection->executeStatement(
-                $this->isLegacyPatchDriver()
-                    ? 'ALTER TABLE `product_category` ADD COLUMN `priority` BIGINT DEFAULT NULL'
-                    : 'ALTER TABLE product_category ADD COLUMN priority BIGINT DEFAULT NULL'
-            );
-
             return;
         }
 
-        if (!$this->tableExists('product_category') || $this->tableHasColumn('product_category', 'priority')) {
-            return;
+        if ($this->tableExists('product_category') && !$this->tableHasColumn('product_category', 'priority')) {
+            $this->executeSql($sql);
         }
-
-        $this->executeSql(
-            $this->isLegacyPatchDriver()
-                ? 'ALTER TABLE `product_category` ADD COLUMN `priority` BIGINT DEFAULT NULL'
-                : 'ALTER TABLE product_category ADD COLUMN priority BIGINT DEFAULT NULL'
-        );
     }
 
     /**
@@ -3182,11 +3090,20 @@ class Patcher implements InjectionAwareInterface
         $crypt = $this->di['crypt'];
         $salt = Config::getProperty('info.salt');
 
-        $rows = $this->fetchAll(sprintf(
-            'SELECT id, %s AS adapter, config FROM %s',
-            $this->quoteIdentifier($adapterColumn),
-            $this->quoteIdentifier($table)
-        ));
+        $connection = $this->getDbalConnection();
+        $platform = $connection?->getDatabasePlatform();
+        $driver = $platform === null ? $this->getPdo()->getAttribute(\PDO::ATTR_DRIVER_NAME) : null;
+        $mysql = $platform instanceof AbstractMySQLPlatform || $driver === 'mysql';
+        $postgres = $platform instanceof PostgreSQLPlatform || $driver === 'pgsql';
+        $tableName = $this->quoteIdentifier($table);
+        $quotedTable = $connection?->quoteSingleIdentifier($tableName) ?? ($mysql ? "`$tableName`" : '"' . $tableName . '"');
+        $select = sprintf('SELECT id, %s AS adapter, config FROM %s', $this->quoteIdentifier($adapterColumn), $quotedTable);
+        $rows = $connection?->fetchAllAssociative($select) ?? $this->fetchAll($select);
+        $comparison = match (true) {
+            $mysql => 'CAST(config AS BINARY) = CAST(:previous AS BINARY)',
+            $postgres => 'CAST(config AS TEXT) = :previous',
+            default => 'config = :previous',
+        };
 
         foreach ($rows as $row) {
             $config = json_decode((string) ($row['config'] ?? ''), true);
@@ -3207,16 +3124,9 @@ class Patcher implements InjectionAwareInterface
             // Only write when the row still holds what was read: an admin save
             // racing the migration keeps its newer values instead of being
             // overwritten, and the row is picked up by a later run.
-            $driver = $this->getPdo()->getAttribute(\PDO::ATTR_DRIVER_NAME);
-            if (in_array($driver, ['pgsql', 'mysql'], true)) {
-                $quote = $driver === 'mysql' ? '`' : '"';
-                $comparison = $driver === 'mysql' ? 'CAST(config AS BINARY) = CAST(:previous AS BINARY)' : 'CAST(config AS TEXT) = :previous';
-                $this->executeSql(sprintf('UPDATE %s%s%s SET config = :config WHERE id = :id AND %s', $quote, $this->quoteIdentifier($table), $quote, $comparison), [
-                    'config' => json_encode($encrypted, JSON_THROW_ON_ERROR), 'id' => $row['id'], 'previous' => $row['config'],
-                ]);
-            } else {
-                $this->updateTable($table, ['config' => json_encode($encrypted)], ['id' => $row['id'], 'config' => $row['config']]);
-            }
+            $this->executePortableStatement("UPDATE $quotedTable SET config = :config WHERE id = :id AND $comparison", [
+                'config' => json_encode($encrypted, JSON_THROW_ON_ERROR), 'id' => $row['id'], 'previous' => $row['config'],
+            ], $connection);
         }
     }
 

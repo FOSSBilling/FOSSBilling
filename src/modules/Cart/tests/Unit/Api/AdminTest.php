@@ -14,51 +14,25 @@ use Box\Mod\Cart\Entity\Cart;
 
 use function Tests\Helpers\container;
 
-test('getList returns array', function (): void {
-    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
-
-    $simpleResultArr = [
-        'list' => [
-            ['id' => 1],
-        ],
-    ];
-
-    $paginatorMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
-    $paginatorMock
-    ->shouldReceive('getPaginatedResultSet')
-    ->atLeast()->once()
-    ->andReturn($simpleResultArr);
-
-    $serviceMock = Mockery::mock(Box\Mod\Cart\Service::class)->makePartial();
-    $serviceMock->shouldReceive('getSearchQuery')->atLeast()->once()
-        ->andReturn(['query', []]);
-    $serviceMock
-    ->shouldReceive('toApiArray')
-    ->atLeast()->once()
-    ->andReturn([]);
-
+test('getList maps carts from shared Doctrine pagination', function (): void {
+    $api = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+    $data = ['sort' => 'id', 'direction' => 'desc'];
     $cart = new Cart();
-    $cartReflection = new ReflectionProperty($cart, 'id');
-    $cartReflection->setValue($cart, 1);
-
-    $cartRepo = Mockery::mock(Box\Mod\Cart\Repository\CartRepository::class);
-    $cartRepo->shouldReceive('find')->atLeast()->once()->with(1)->andReturn($cart);
-
-    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
-    $emMock->shouldReceive('getRepository')->with(Cart::class)->andReturn($cartRepo);
-
+    $query = Mockery::mock(Doctrine\ORM\QueryBuilder::class);
+    $repository = Mockery::mock(Box\Mod\Cart\Repository\CartRepository::class);
+    $repository->expects('getSearchQueryBuilder')->with($data)->andReturn($query);
+    $service = Mockery::mock(Box\Mod\Cart\Service::class);
+    $service->expects('toApiArray')->with($cart)->andReturn(['id' => 42]);
+    $pager = Mockery::mock(FOSSBilling\Core\Pagination\Service::class);
+    $pager->expects('paginateMappedQuery')->with($query, Mockery::type(FOSSBilling\Core\Pagination\Options::class), Mockery::type(Closure::class))
+        ->andReturnUsing(static fn ($query, $options, $map): array => ['list' => [$map($cart)]]);
     $di = container();
-    $di['pager'] = $paginatorMock;
-    $di['em'] = $emMock;
+    $di['em']->shouldReceive('getRepository')->with(Cart::class)->andReturn($repository);
+    $di['pager'] = $pager;
+    $api->setDi($di);
+    $api->setService($service);
 
-    $adminApi->setDi($di);
-
-    $adminApi->setService($serviceMock);
-
-    $data = [];
-    $result = $adminApi->get_list($data);
-
-    expect($result)->toBeArray();
+    expect($api->get_list($data))->toBe(['list' => [['id' => 42]]]);
 });
 
 test('get returns array', function (): void {
@@ -236,29 +210,6 @@ test('staff_basket_checkout requires invoice permission for mark as paid', funct
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
-test('batchExpire skips staff baskets', function (): void {
-    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
-
-    $logStub = $this->createStub(FOSSBilling\Core\Logging\Logger::class);
-
-    $conn = Mockery::mock(Doctrine\DBAL\Connection::class);
-    $conn->shouldReceive('fetchAllKeyValue')
-        ->once()
-        ->with(Mockery::on(fn (string $sql): bool => str_contains($sql, "session_id NOT LIKE 'staff:%'")), Mockery::any())
-        ->andReturn([]);
-    $conn->shouldNotReceive('executeStatement');
-
-    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
-    $emMock->shouldReceive('getConnection')->atLeast()->once()->andReturn($conn);
-
-    $di = container();
-    $di['em'] = $emMock;
-    $di['logger'] = $logStub;
-    $adminApi->setDi($di);
-
-    expect($adminApi->batch_expire([]))->toBeTrue();
-});
-
 test('staff_basket_add_item converts the override to the base currency', function (): void {
     $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
 
@@ -376,27 +327,11 @@ function cartApiClientRepoEm(int $clientId): Mockery\MockInterface
     return $emMock;
 }
 
-test('batchExpire returns true', function (): void {
-    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+test('the manual cart expiry action runs the cleanup', function (): void {
+    $api = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+    $service = Mockery::mock(Box\Mod\Cart\Service::class);
+    $service->shouldReceive('expireAbandonedCarts')->once();
+    $api->setService($service);
 
-    $logStub = $this->createStub(FOSSBilling\Core\Logging\Logger::class);
-
-    $conn = Mockery::mock(Doctrine\DBAL\Connection::class);
-    $conn->shouldReceive('fetchAllKeyValue')->atLeast()->once()->andReturn([1 => date('Y-m-d H:i:s')]);
-    $conn->shouldReceive('executeStatement')->atLeast()->once()->andReturn(1);
-
-    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
-    $emMock->shouldReceive('getConnection')->atLeast()->once()->andReturn($conn);
-
-    $di = container();
-    $di['em'] = $emMock;
-    $di['logger'] = $logStub;
-    $adminApi->setDi($di);
-
-    $data = [
-        'id' => 1,
-    ];
-    $result = $adminApi->batch_expire($data);
-
-    expect($result)->toBeTrue();
+    expect($api->batch_expire([]))->toBeTrue();
 });

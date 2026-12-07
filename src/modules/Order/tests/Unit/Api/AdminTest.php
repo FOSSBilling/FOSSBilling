@@ -37,29 +37,19 @@ test('gets an order', function (): void {
     expect($result)->toBeArray();
 });
 
-test('gets list of orders', function (): void {
+test('gets the shared order list with the configured addon filter', function (): void {
     $api = apiEndpoint(new Admin());
-
-    $serviceMock = Mockery::mock(Service::class);
-    $serviceMock->shouldReceive('getSearchQuery')->atLeast()->once()->andReturn(['query', []]);
-    $serviceMock->shouldReceive('getBatchForApi')->atLeast()->once()->andReturn([]);
-
-    $paginatorMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class);
-    $paginatorMock->shouldReceive('getPaginatedResultSet')->atLeast()->once()->andReturn(['list' => []]);
-
-    $modMock = Mockery::mock(FOSSBilling\Core\Module::class);
-    $modMock->shouldReceive('getConfig')->atLeast()->once()->andReturn(['show_addons' => 0]);
+    $service = Mockery::mock(Service::class);
+    $service->expects('getPaginatedList')->with(['hide_addons' => 1], $api->getIdentity())->andReturn(['list' => []]);
+    $module = Mockery::mock(FOSSBilling\Core\Module::class);
+    $module->expects('getConfig')->andReturn(['show_addons' => 0]);
 
     $di = container();
-    $di['pager'] = $paginatorMock;
-    $di['mod'] = $di->protect(fn (): Mockery\MockInterface => $modMock);
-
+    $di['mod'] = $di->protect(fn (): Mockery\MockInterface => $module);
     $api->setDi($di);
-    $api->setService($serviceMock);
+    $api->setService($service);
 
-    $result = $api->get_list([]);
-
-    expect($result)->toBeArray();
+    expect($api->get_list([]))->toBe(['list' => []]);
 });
 
 test('creates an order', function (): void {

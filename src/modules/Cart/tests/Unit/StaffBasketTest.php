@@ -458,7 +458,6 @@ test('createOrdersFromCart allows disabled products for staff and strips the ove
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
     // Activation is opted out in this test, so the per-order view is never built.
-    $orderService->shouldReceive('toApiArray')->zeroOrMoreTimes();
 
     $createdOrders = [];
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);

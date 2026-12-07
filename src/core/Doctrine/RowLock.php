@@ -12,17 +12,16 @@ declare(strict_types=1);
 namespace FOSSBilling\Core\Doctrine;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 
 /**
  * Portable row-locking for SELECT statements that must serialize concurrent writers against a
  * single row (e.g. "claim this row before acting on it").
  *
- * MySQL, MariaDB, and PostgreSQL all support `SELECT ... FOR UPDATE` identically. SQLite doesn't
- * support the clause at all - but it also doesn't need it: SQLite takes a database-wide write
- * lock for the whole duration of a write transaction, so any SELECT made inside one is already
- * serialized against every other writer. Every call site using this must already run inside an
- * active transaction for that guarantee to hold.
+ * MySQL, MariaDB, and PostgreSQL support row locks inside transactions. On
+ * SQLite, callers that need to serialize the read must first acquire a write
+ * lock, since a deferred transaction begins without one.
  */
 final class RowLock
 {
@@ -33,5 +32,15 @@ final class RowLock
     public static function suffix(Connection $connection): string
     {
         return $connection->getDatabasePlatform() instanceof SQLitePlatform ? '' : ' FOR UPDATE';
+    }
+
+    /**
+     * Use after locking the parent row. MySQL/MariaDB need the clause for a
+     * current read under REPEATABLE READ. PostgreSQL forbids it on aggregates,
+     * and each statement gets a fresh snapshot under READ COMMITTED.
+     */
+    public static function aggregateSuffix(Connection $connection): string
+    {
+        return $connection->getDatabasePlatform() instanceof AbstractMySQLPlatform ? ' FOR UPDATE' : '';
     }
 }

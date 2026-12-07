@@ -31,7 +31,6 @@ use Box\Mod\Product\Service as ProductService;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
-use FOSSBilling\Core\SortOptions;
 
 class Service implements InjectionAwareInterface
 {
@@ -63,6 +62,27 @@ class Service implements InjectionAwareInterface
     public function getDi(): ?\Pimple\Container
     {
         return $this->di;
+    }
+
+    public function expireAbandonedCarts(): void
+    {
+        $this->di['logger']->info('Executed action to clear expired shopping carts from database');
+
+        $conn = $this->di['em']->getConnection();
+        // created_at < :cutoff is a portable stand-in for MySQL's DATEDIFF(CURDATE(), created_at) > 7 -
+        // DATEDIFF compares calendar dates only (ignoring time-of-day), so "more than 7 days ago"
+        // means created_at's date is strictly before 7 days before today.
+        $cutoff = (new \DateTimeImmutable('today'))->modify('-7 days')->format('Y-m-d H:i:s');
+        // Staff baskets carry a synthetic 'staff:' session key and are managed
+        // explicitly (discard/checkout), never swept by the expiry cron.
+        $expiredCarts = $conn->fetchAllKeyValue("SELECT id, created_at FROM cart WHERE created_at < :cutoff AND session_id NOT LIKE 'staff:%'", ['cutoff' => $cutoff]);
+        if ($expiredCarts) {
+            foreach (array_keys($expiredCarts) as $id) {
+                $conn->executeStatement('DELETE FROM cart_product WHERE cart_id = :id', ['id' => $id]);
+                $conn->executeStatement('DELETE FROM cart WHERE id = :id', ['id' => $id]);
+            }
+            $this->di['logger']->info('Removed {expired_count} expired shopping carts', ['expired_count' => count($expiredCarts)]);
+        }
     }
 
     protected function resetEntityManager(): void
@@ -108,22 +128,6 @@ class Service implements InjectionAwareInterface
         return [
             'hide_permissions' => true,
         ];
-    }
-
-    public function getSearchQuery($data): array
-    {
-        $sql = '
-            SELECT cart.id FROM cart
-            LEFT JOIN currency ON cart.currency_id = currency.id
-            LEFT JOIN promo ON cart.promo_id = promo.id';
-
-        $sort = SortOptions::fromArray(is_array($data) ? $data : [], [
-            'id' => 'cart.id',
-        ]);
-        $orderBy = $sort->toOrderByClause('cart.id') ?? 'cart.id ASC';
-        $sql .= " ORDER BY {$orderBy}";
-
-        return [$sql, []];
     }
 
     public function transferFromOtherSession(string $sessionID): bool
@@ -341,6 +345,9 @@ class Service implements InjectionAwareInterface
             // prepareCartProductConfig() so the client-input filter can
             // neither strip it nor be bypassed with a forged value.
             $productFromListConfig[self::CART_FAMILY_KEY] = $familyToken;
+            if (!$isMainRow && $productFromList->isAddon()) {
+                $productFromListConfig['parent_id'] = $product->getId();
+            }
             // Staff price overrides apply to the main product row only;
             // bundled domains and addons stay on catalog pricing. Strip a
             // forged value from every row first: addon configs pass through
@@ -479,13 +486,15 @@ class Service implements InjectionAwareInterface
 
         if ($removeAddons) {
             $config_main = $cartProduct->getConfig();
+            $family = $config_main[self::CART_FAMILY_KEY] ?? null;
             $domain_name = $config_main['domain_name'] ?? '';
             $allCartProducts = $this->findCartProducts($cart);
             foreach ($allCartProducts as $cProduct) {
                 $config = $cProduct->getConfig();
                 if (isset($config['parent_id']) && $config['parent_id'] == $cartProduct->getProductId()) {
+                    $addonFamily = $config[self::CART_FAMILY_KEY] ?? null;
                     $domain_name_addon = $config['domain_name'] ?? '';
-                    if ($domain_name && $domain_name != $domain_name_addon) {
+                    if ($family !== $addonFamily || ($family === null && $domain_name && $domain_name != $domain_name_addon)) {
                         continue;
                     }
                     $this->di['em']->remove($cProduct);
@@ -1087,7 +1096,7 @@ class Service implements InjectionAwareInterface
         $taxed = $clientService->isClientTaxable($client);
         $promoId = $cart->getPromoId();
         $promoProductService = $promoId ? $this->getProductService() : null;
-        $promo = $promoId ? $promoProductService?->findPromoById($promoId) : null;
+        $promo = $promoId ? $promoProductService->findPromoById($promoId) : null;
 
         $reservedPromoUsage = [];
         $discountsByOrderAndPromo = [];
@@ -1308,33 +1317,67 @@ class Service implements InjectionAwareInterface
                     $promoProductService->createCheckoutPromoRedemptionsForPromos($effectivePromos, $client, $orders, $checkoutInvoice, $redemptionStatus, $discountsByOrderAndPromo);
                 }
 
-                // Activate orders after the checkout state is durably persisted.
-                // Staff checkouts can opt out, leaving orders pending setup.
+                // Staff checkouts can leave orders pending setup.
                 $orderService = $this->di['mod_service']('Order');
                 $ids = [];
+                $activations = [];
+                $hostingAddons = [];
                 foreach ($orders as $order) {
                     $ids[] = $order->getId();
-                    if (!$activate) {
+                    if (!$activate && !$order->isGroupAddon()) {
                         continue;
                     }
-                    $oa = $orderService->toApiArray($order, false, $client);
-                    $product = $this->getProductService()->findProductById((int) $oa['product_id']);
+                    $product = $this->getProductService()->findProductById((int) $order->getProductId());
 
+                    $shouldActivate = match ($product->getSetup()) {
+                        ProductService::SETUP_AFTER_ORDER => true,
+                        ProductService::SETUP_AFTER_PAYMENT => $ca['total'] <= 0
+                            ? $orderService->getTotal($order) - ($order->getDiscount() ?? 0) <= 0
+                            : $invoiceModel?->getStatus() === Invoice::STATUS_PAID,
+                        default => false,
+                    };
+                    if (!$shouldActivate) {
+                        continue;
+                    }
+
+                    if ($order->isGroupAddon()) {
+                        $parent = $orderService->getAddonParent($order);
+                        if (!$parent instanceof Order) {
+                            if ($activate) {
+                                $orderService->flagAddonForReview($order, 'Identify the parent order before activating this add-on.');
+                            }
+
+                            continue;
+                        }
+                        if ($orderService->supportsQueuedHostingActivation($parent)) {
+                            $parentId = $parent->getId();
+                            $hostingAddons[$parentId]['parent'] = $parent;
+                            $hostingAddons[$parentId]['orderIds'][] = (int) $order->getId();
+
+                            continue;
+                        }
+                    }
+
+                    if ($activate) {
+                        $activations[] = $order;
+                    }
+                }
+
+                // Finish writing jobs before any synchronous activation can call a provider.
+                foreach ($hostingAddons as $group) {
+                    $orderService->deferHostingAddons($group['parent'], $group['orderIds']);
+                }
+                $inlineActivations = [];
+                foreach ($activations as $order) {
+                    if ($order->getServiceType() === ProductService::HOSTING
+                        && $orderService->queueHostingActivation($order, $hostingAddons[$order->getId()]['orderIds'] ?? [])) {
+                        continue;
+                    }
+                    $inlineActivations[] = $order;
+                }
+                foreach ($inlineActivations as $order) {
                     try {
-                        if ($product->getSetup() == ProductService::SETUP_AFTER_ORDER) {
-                            $orderService->activateOrder($order);
-                        }
-
-                        if ($ca['total'] <= 0 && $product->getSetup() == ProductService::SETUP_AFTER_PAYMENT && $oa['total'] - $oa['discount'] <= 0) {
-                            $orderService->activateOrder($order);
-                        }
-
-                        $isPaid = $invoiceModel instanceof Invoice
-                            && $invoiceModel->getStatus() === Invoice::STATUS_PAID;
-
-                        if ($ca['total'] > 0 && $product->getSetup() == ProductService::SETUP_AFTER_PAYMENT && $isPaid) {
-                            $orderService->activateOrder($order);
-                        }
+                        $orderService->activateOrder($order);
                     } catch (\Throwable $e) {
                         // An escaped failure here would roll back the whole
                         // wrapInTransaction() below, including every order

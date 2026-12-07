@@ -23,8 +23,12 @@ test('toApiArray conditional fields remain intentional', function (): void {
 
     expect($auditor->audit())->toBe([
         'modules/Order/Service.php' => [
+            'addon_activation_attempt' => ['if'],
             'plugin' => ['if'],
             'product_suspension_grace_days' => ['if'],
+            'provisioning_retry_token' => ['if'],
+            'provisioning_review_action' => ['if'],
+            'provisioning_retry_invoice_status' => ['if'],
         ],
         'modules/Servicedomain/Service.php' => [
             'transfer_code' => ['if'],
@@ -38,7 +42,7 @@ test('toApiArray conditional fields remain intentional', function (): void {
             'hash' => ['if'],
         ],
         'modules/Support/Service.php' => [
-            'messages' => ['loop'],
+            'messages' => ['if', 'loop'],
             'ratings_on' => ['if'],
             'message_ratings' => ['if'],
             'rel' => ['if (with elseifs)'],

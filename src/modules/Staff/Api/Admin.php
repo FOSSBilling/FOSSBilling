@@ -36,18 +36,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     {
         $this->checkPermissions('staff', 'view');
 
-        [$sql, $params] = $this->getService()->getSearchQuery($data);
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, Options::fromArray($data));
-
-        foreach ($pager['list'] as $key => $item) {
-            $staff = $this->getDi()['em']->getRepository(AdminEntity::class)->find($item['id'] ?? 0);
-            if (!$staff instanceof AdminEntity) {
-                throw new \FOSSBilling\Core\Exception\BaseException('Admin is not found');
-            }
-            $pager['list'][$key] = $this->getService()->toApiArray($staff);
-        }
-
-        return $pager;
+        return $this->getService()->getList($data);
     }
 
     /**

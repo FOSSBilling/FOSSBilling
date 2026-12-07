@@ -14,8 +14,13 @@ use FOSSBilling\Core\Cache\CacheFactory;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Http\RequestFactory;
+use FOSSBilling\Core\Jobs\JobHandlers;
+use FOSSBilling\Core\Jobs\JobQueue;
+use FOSSBilling\Core\Logging\Factory as LogFactory;
+use FOSSBilling\Core\Logging\Logger;
 use FOSSBilling\Core\Security\AuthenticationRequiredException;
 use FOSSBilling\Core\Security\EmailValidationRequiredException;
+use FOSSBilling\Core\Security\SqliteSessionHandler;
 use FOSSBilling\Core\System\Config;
 use FOSSBilling\Core\System\Environment;
 use FOSSBilling\Core\System\Version;
@@ -45,7 +50,7 @@ if (!$request instanceof Request) {
  * @return FOSSBilling\Core\Logging\Logger A new logger instance
  */
 $di['logger'] = function () use ($di) {
-    $log = new FOSSBilling\Core\Logging\Logger();
+    $log = new Logger();
     $log->setDi($di);
 
     $activity_service = $di['mod_service']('activity');
@@ -53,16 +58,17 @@ $di['logger'] = function () use ($di) {
     $log->addWriter($dbWriter);
 
     $context = [];
-    if ($di['auth']->isAdminLoggedIn()) {
-        $admin = $di['loggedin_admin'];
-        $context['admin_id'] = $admin->getId();
-    } elseif ($di['auth']->isClientLoggedIn()) {
-        $client = $di['loggedin_client'];
-        $context['client_id'] = $client->getId();
+    if (!Environment::isCLI()) {
+        if ($di['auth']->isAdminLoggedIn()) {
+            $admin = $di['loggedin_admin'];
+            $context['admin_id'] = $admin->getId();
+        } elseif ($di['auth']->isClientLoggedIn()) {
+            $client = $di['loggedin_client'];
+            $context['client_id'] = $client->getId();
+        }
     }
 
-    $monolog = new FOSSBilling\Core\Logging\Factory();
-    $log->addWriter($monolog);
+    $log->addWriter(new LogFactory());
 
     if ($context !== []) {
         $log = $log->withContext($context);
@@ -96,6 +102,17 @@ $di['crypt'] = function () use ($di) {
  * @return EntityManager The Doctrine ORM EntityManager instance.
  */
 $di['em'] = (fn (): EntityManager => EntityManagerFactory::create());
+
+$di['job_handlers'] = $di->factory(static fn (Pimple\Container $container): array => JobHandlers::discover(
+    $container['mod_service']('extension')->getCoreAndActiveModules(),
+    $container['mod'],
+    $container['mod_service'],
+));
+$di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(
+    static fn (): Doctrine\ORM\EntityManagerInterface => $container['em'],
+    $container['job_handlers'],
+    (new Logger())->addWriter(new LogFactory())->withChannel('cron'),
+));
 
 /*
  * Creates a new PDO object for database connections
@@ -198,16 +215,17 @@ $di['session'] = function () use ($di) {
     }
 
     $sessionLifetime = max(1, (int) Config::getProperty('security.session_lifespan', 7200));
-    $handler = new PdoSessionHandler($pdo, [
+    $handlerOptions = [
         'db_table' => 'session',
         'db_id_col' => 'id',
         'db_data_col' => 'content',
         'db_lifetime_col' => 'lifetime',
         'db_time_col' => 'modified_at',
-        // The application uses the same connection for its business queries;
-        // advisory locking avoids holding a transaction open for the request.
-        'lock_mode' => PdoSessionHandler::LOCK_ADVISORY,
-    ]);
+    ];
+    // Session locks must allow business queries to manage their own transactions on this connection.
+    $handler = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite'
+        ? new SqliteSessionHandler($pdo, $handlerOptions, Path::join(PATH_DATA, 'session-locks'))
+        : new PdoSessionHandler($pdo, $handlerOptions + ['lock_mode' => PdoSessionHandler::LOCK_ADVISORY]);
     $currentCookieParams = session_get_cookie_params();
     $cookieParams = [
         'path' => $currentCookieParams['path'],
@@ -604,16 +622,12 @@ $di['update_readiness'] = new FOSSBilling\Core\Update\ReadinessCheck(
     \PATH_CONFIG,
 );
 
-/*
- * Creates a new server manager object and returns it.
- *
- * @param string $manager The name of the server manager to create.
- * @param array $config The configuration options for the server manager.
- *
- * @return \Server_Manager The new server manager object that was just created.
- */
-$di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
-    $managerName = ucfirst((string) $manager);
+// Resolve adapter capabilities without initializing the server manager.
+$di['server_manager_class'] = $di->protect(static function (string $manager) use ($di): ?string {
+    $managerName = ucfirst($manager);
+    if (preg_match('/\A[A-Za-z0-9_\x80-\xff]+\z/', $managerName) !== 1) {
+        return null;
+    }
     $class = sprintf('Server_Manager_%s', $managerName);
 
     if (!class_exists($class)) {
@@ -623,10 +637,16 @@ $di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
         }
     }
 
-    $s = new $class($config);
-    $s->setLog($di['logger']);
+    return is_subclass_of($class, Server_Manager::class) ? $class : null;
+});
 
-    return $s;
+$di['server_manager'] = $di->protect(static function ($manager, $config) use ($di): Server_Manager {
+    $class = $di['server_manager_class']((string) $manager);
+    if ($class === null) {
+        throw new FOSSBilling\Core\Exception\BaseException('Server manager :adapter is invalid.', [':adapter' => $manager]);
+    }
+
+    return (new $class($config))->setLog($di['logger']);
 });
 
 /*

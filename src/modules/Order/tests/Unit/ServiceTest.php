@@ -1693,7 +1693,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'title' => [
         ['title' => 'titleField'],
-        'co.title LIKE :title',
+        'LOWER(co.title) LIKE LOWER(:title) ESCAPE \'!\'',
         ['title' => '%titleField%'],
     ],
     'period' => [
@@ -1703,7 +1703,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'hide_addons' => [
         ['hide_addons' => true],
-        'co.group_master = 1',
+        'co.group_master = TRUE',
         [],
     ],
     'created_at' => [
@@ -1719,7 +1719,7 @@ dataset('searchQueryData', fn (): array => [
     'date_to' => [
         ['date_to' => '2012-12-11'],
         'co.created_at <= :date_to',
-        ['date_to' => date('Y-m-d H:i:s', strtotime('2012-12-11'))],
+        ['date_to' => '2012-12-11 23:59:59'],
     ],
     'search numeric' => [
         ['search' => 120],
@@ -1728,17 +1728,13 @@ dataset('searchQueryData', fn (): array => [
     ],
     'search string' => [
         ['search' => 'John'],
-        '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR co.title LIKE :title)',
-        [
-            'first_name' => '%John%',
-            'last_name' => '%John%',
-            'title' => '%John%',
-        ],
+        '(LOWER(c.first_name) LIKE LOWER(:search) ESCAPE \'!\' OR LOWER(c.last_name) LIKE LOWER(:search) ESCAPE \'!\' OR LOWER(co.title) LIKE LOWER(:search) ESCAPE \'!\')',
+        ['search' => '%John%'],
     ],
     'ids' => [
         ['ids' => [1, 2, 3]],
-        'co.id IN (:ids)',
-        ['ids' => '1, 2, 3'],
+        'co.id IN (:order_id_0, :order_id_1, :order_id_2)',
+        ['order_id_0' => 1, 'order_id_1' => 2, 'order_id_2' => 3],
     ],
     'promo_id' => [
         ['promo_id' => 9],
@@ -1747,7 +1743,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'meta' => [
         ['meta' => ['param' => 'value']],
-        '(meta.name = :meta_name1 AND meta.value LIKE :meta_value1)',
+        'WHERE meta.client_order_id = co.id AND meta.name = :meta_name1 AND meta.value LIKE :meta_value1 ESCAPE \'!\'',
         [
             'meta_name1' => 'param',
             'meta_value1' => 'value%',
@@ -1768,6 +1764,37 @@ test('getSearchQuery returns expected query and bindings', function (array $data
     expect($result[0])->toContain($expectedStr);
     expect($result[1])->toEqual($expectedParams);
 })->with('searchQueryData');
+
+test('getSearchQuery ignores malformed dates', function (): void {
+    $di = container();
+
+    $svc = new Service();
+    $svc->setDi($di);
+
+    [$query, $bindings] = $svc->getSearchQuery([
+        'created_at' => '2026-02-30',
+        'date_from' => 'garbage',
+        'date_to' => ['2026-01-15'],
+    ]);
+
+    expect($query)->not->toContain('WHERE')
+        ->and($query)->not->toContain('co.created_at >=')
+        ->and($query)->not->toContain('co.created_at <=')
+        ->and($bindings)->toBe([]);
+});
+
+test('getSearchQuery treats blank search input as no filter', function (): void {
+    $di = container();
+
+    $svc = new Service();
+    $svc->setDi($di);
+
+    [$query, $bindings] = $svc->getSearchQuery(['search' => '   ']);
+
+    expect($query)->not->toContain('WHERE')
+        ->and($query)->not->toContain('LOWER(c.first_name)')
+        ->and($bindings)->toBe([]);
+});
 
 test('getSearchQuery keeps client scope when action required filter is used', function (): void {
     $di = container();
@@ -2647,6 +2674,9 @@ test('activateOrder activates pending order', function (): void {
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldAllowMockingProtectedMethods();
+    $metadata = Mockery::mock(OrderMetaRepository::class);
+    $metadata->shouldReceive('getPairsForOrder')->with(1)->andReturn([]);
+    $serviceMock->shouldReceive('getOrderMetaRepository')->andReturn($metadata);
     $serviceMock->shouldReceive('createFromOrder')->atLeast()->once()->andReturn([]);
     $serviceMock->shouldReceive('activateOrderAddons')->atLeast()->once();
 
@@ -2748,19 +2778,17 @@ test('activateOrder force re-activates an already active order', function (): vo
 });
 
 test('activateOrderAddons activates addons', function (): void {
-    $order = createEntity(Order::class);
+    $parent = createEntity(Order::class, ['id' => 1, 'group_id' => 'group', 'group_master' => true]);
+    $addon = createEntity(Order::class, ['id' => 2, 'group_id' => 'group', 'status' => Order::STATUS_PENDING_SETUP]);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldAllowMockingProtectedMethods();
-    $serviceMock->shouldReceive('createFromOrder')->atLeast()->once()->andReturn([]);
-
-    $clientOrderModel = createEntity(Order::class);
-    $clientOrderModel->status = Order::STATUS_PENDING_SETUP;
-    $clientOrderModel->group_master = 1;
-
-    $serviceMock->shouldReceive('getOrderAddonsList')
-        ->atLeast()->once()
-        ->andReturn([$clientOrderModel]);
+    $serviceMock->shouldReceive('createFromOrder')->once()->with($addon)->andReturn([]);
+    $serviceMock->shouldReceive('getOrderAddonsList')->with($parent)->andReturn([$addon]);
+    $serviceMock->shouldReceive('getAddonParent')->with($addon)->andReturn($parent);
+    $metadata = Mockery::mock(OrderMetaRepository::class);
+    $metadata->shouldReceive('getPairsForOrder')->with(2)->andReturn([]);
+    $serviceMock->shouldReceive('getOrderMetaRepository')->andReturn($metadata);
 
     $eventDispatcher = new OrderServiceTestEventRecorder();
 
@@ -2769,7 +2797,7 @@ test('activateOrderAddons activates addons', function (): void {
 
     $serviceMock->setDi($di);
 
-    $result = $serviceMock->activateOrderAddons($clientOrderModel);
+    $result = $serviceMock->activateOrderAddons($parent);
 
     expect($result)->toBeTrue()
         ->and($eventDispatcher->events)->toHaveCount(2)

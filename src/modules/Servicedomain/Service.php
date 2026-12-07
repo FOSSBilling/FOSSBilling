@@ -59,6 +59,35 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         return $this->di;
     }
 
+    /**
+     * Top-level cart-config keys a client is authorized to set when ordering
+     * a domain product. Admin-controlled free-domain offer fields
+     * (free_domain, free_transfer, free_tlds, free_domain_periods) are
+     * stripped from client input before the merge.
+     *
+     * @return list<string>
+     */
+    public function clientSettableConfigKeys(): array
+    {
+        return [
+            'action',
+            'register_sld',
+            'register_tld',
+            'register_years',
+            'transfer_sld',
+            'transfer_tld',
+            'transfer_code',
+            'owndomain_sld',
+            'owndomain_tld',
+            'ns1',
+            'ns2',
+            'ns3',
+            'ns4',
+            'period',
+            'quantity',
+        ];
+    }
+
     public function getModulePermissions(): array
     {
         return [

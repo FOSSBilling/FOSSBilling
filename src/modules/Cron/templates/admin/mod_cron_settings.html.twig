@@ -69,6 +69,51 @@
                 </div>
             </div>
         </div>
+        <section class="card-body border-top" aria-labelledby="background-jobs-title">
+            <h4 class="card-title mb-3" id="background-jobs-title">{{ 'Background Jobs'|trans }}</h4>
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <div class="text-secondary small mb-1">{{ 'Last Worker Run'|trans }}</div>
+                    {% if cron.worker.last_run %}
+                        {% set run = cron.worker.last_run %}
+                        <div class="fw-semibold">{{ run.at|format_datetime }}</div>
+                        {% if run.outcome == 'paused' %}
+                            <div class="text-warning">{{ 'Paused pending update finalization'|trans }}</div>
+                        {% elseif run.outcome == 'failed' %}
+                            <div class="text-danger">{{ 'Reported errors'|trans }}</div>
+                        {% else %}
+                            <div class="text-secondary">{{ 'Completed'|trans }}</div>
+                        {% endif %}
+                    {% else %}
+                        <div class="fw-semibold">{{ 'No worker run recorded'|trans }}</div>
+                    {% endif %}
+                </div>
+                <div class="col-md-6">
+                    <div class="text-secondary small mb-1">{{ 'Job Queue'|trans }}</div>
+                    {% set queue = cron.worker.queue %}
+                    {% if queue is null %}
+                        <div class="fw-semibold">{{ 'Queue status unavailable'|trans }}</div>
+                    {% elseif queue.ready == 0 and queue.delayed == 0 and queue.claimed == 0 %}
+                        <div class="fw-semibold">{{ 'Idle'|trans }}</div>
+                    {% else %}
+                        {% if queue.ready %}
+                            <div class="fw-semibold">{{ 'Jobs waiting for a worker'|trans }} <span class="badge bg-yellow-lt">{{ queue.ready }}</span></div>
+                            {% set wait = queue.oldest_ready_at|timeago %}
+                            <div class="text-secondary">
+                                {{ 'Oldest waiting job'|trans }} · {% if wait %}{{ wait }} {{ 'ago'|trans }}{% else %}{{ 'Just now'|trans }}{% endif %}
+                            </div>
+                        {% endif %}
+                        {% if queue.delayed %}
+                            <div class="fw-semibold">{{ 'Retries scheduled'|trans }} <span class="badge bg-secondary-lt">{{ queue.delayed }}</span></div>
+                            <div class="text-secondary">{{ 'Next retry'|trans }} · {{ queue.next_retry_at|format_datetime }}</div>
+                        {% endif %}
+                        {% if queue.claimed %}
+                            <div class="fw-semibold">{{ 'Jobs claimed by a worker'|trans }} <span class="badge bg-secondary-lt">{{ queue.claimed }}</span></div>
+                        {% endif %}
+                    {% endif %}
+                </div>
+            </div>
+        </section>
         <div class="card-body border-top">
             <form id="guest-cron-form" method="post" action="{{ 'cron/save_settings'|api_url }}" {{ fb_api_form({message: 'Configuration Updated'|trans, reload: true}) }}>
                 <input type="hidden" name="ext" value="mod_cron">

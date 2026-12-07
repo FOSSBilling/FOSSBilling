@@ -40,42 +40,14 @@ test('get di', function (): void {
     expect($getDi)->toEqual($di);
 });
 
-test('get list', function (): void {
+test('get list delegates to the staff list service', function (): void {
     $api = apiEndpoint(new Box\Mod\Staff\Api\Admin());
-    $data = [];
+    $data = ['sort' => 'name'];
+    $service = Mockery::mock(Box\Mod\Staff\Service::class);
+    $service->expects('getList')->with($data)->andReturn(['list' => [['id' => 7]]]);
+    $api->setService($service);
 
-    $serviceMock = Mockery::mock(Box\Mod\Staff\Service::class);
-    $serviceMock
-    ->shouldReceive('getSearchQuery')
-    ->atLeast()->once()
-    ->andReturn(['sqlString', []]);
-    $serviceMock
-    ->shouldReceive('toApiArray')
-    ->atLeast()->once()
-    ->andReturn([]);
-
-    $resultSet = [
-        'list' => ['id' => 1],
-    ];
-    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
-    $pagerMock
-    ->shouldReceive('getPaginatedResultSet')
-    ->atLeast()->once()
-    ->andReturn($resultSet);
-
-    $adminModel = \Tests\Helpers\admin();
-    $adminRepository = Mockery::mock(AdminRepository::class);
-    $adminRepository->shouldReceive('find')->atLeast()->once()->andReturn($adminModel);
-
-    $di = container();
-    $di['pager'] = $pagerMock;
-    $di['em']->shouldReceive('getRepository')->with(Admin::class)->andReturn($adminRepository);
-
-    $api->setDi($di);
-    $api->setService($serviceMock);
-
-    $result = $api->get_list($data);
-    expect($result)->toBeArray();
+    expect($api->get_list($data))->toBe(['list' => [['id' => 7]]]);
 });
 
 test('get', function (): void {

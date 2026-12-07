@@ -16,9 +16,7 @@ declare(strict_types=1);
 namespace Box\Mod\Client\Api;
 
 use Box\Mod\Client\Entity\Client as ClientEntity;
-use Box\Mod\Client\Entity\ClientBalance;
 use FOSSBilling\Core\Exception\InformationException;
-use FOSSBilling\Core\Pagination\Options;
 
 class Client extends \FOSSBilling\Core\Api\AbstractApi
 {
@@ -33,14 +31,8 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
     public function balance_get_list($data)
     {
         $service = $this->getDi()['mod_service']('Client', 'Balance');
-        $client = $this->getClientEntity($this->getIdentity());
-        $data['client_id'] = $client->getId();
 
-        return $this->getDi()['pager']->paginateMappedQuery(
-            $service->getSearchQueryBuilder($data),
-            Options::fromArray($data),
-            fn (ClientBalance $balance): array => $service->toApiArray($balance, $client),
-        );
+        return $service->getList($data, $this->getClientEntity($this->getIdentity()));
     }
 
     /**

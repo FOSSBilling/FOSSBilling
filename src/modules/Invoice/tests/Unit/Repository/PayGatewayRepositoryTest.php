@@ -67,7 +67,7 @@ test('getSearchQueryBuilder applies the search filter on name and gateway', func
 
     $dql = $repository->getSearchQueryBuilder(['search' => 'stripe'])->getDQL();
 
-    expect($dql)->toContain('(pg.name LIKE :search OR pg.gateway LIKE :search)')
+    expect($dql)->toContain('(pg.name LIKE :search ESCAPE \'!\' OR pg.gateway LIKE :search ESCAPE \'!\')')
         ->and($dql)->toContain('ORDER BY pg.gateway ASC');
 });
 

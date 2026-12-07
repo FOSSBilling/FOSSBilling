@@ -1079,6 +1079,7 @@ test('marks invoice as paid', function (): void {
     $itemInvoiceServiceMock = Mockery::mock(ServiceInvoiceItem::class);
     $itemInvoiceServiceMock->shouldReceive('markAsPaid')
         ->atLeast()->once();
+    $itemInvoiceServiceMock->shouldReceive('queuePaidHostingActivation')->once()->with($invoiceItemModel)->andReturnFalse();
     $itemInvoiceServiceMock->shouldReceive('executeTask')
         ->atLeast()->once();
 
@@ -5105,7 +5106,7 @@ test('fires due events via the pending reminder fallback when the primary batch 
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 2, 'days_left' => 7]], []);
@@ -5154,7 +5155,7 @@ test('guards the primary reminder batch throttle while the fallback still dispat
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->times(4)
         ->andReturn([['id' => 1, 'days_left' => 7]], [], [], []);
@@ -5205,7 +5206,7 @@ test('invokes due event in batch', function (): void {
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 1, 'days_left' => 7]], [['id' => 2, 'days_passed' => 5]]);

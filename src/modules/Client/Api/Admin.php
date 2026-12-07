@@ -526,20 +526,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $this->checkPermissions('client', 'manage_balance');
 
         $service = $this->getDi()['mod_service']('Client', 'Balance');
-        [$q, $params] = $service->getSearchQuery($data);
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($q, $params, Options::fromArray($data));
 
-        foreach ($pager['list'] as $key => $item) {
-            $pager['list'][$key] = [
-                'id' => $item['id'],
-                'description' => $item['description'],
-                'amount' => $item['amount'],
-                'currency' => $item['currency'],
-                'created_at' => DateTimeFormat::format($item['created_at']),
-            ];
-        }
-
-        return $pager;
+        return $service->getList($data);
     }
 
     /**
