@@ -2062,8 +2062,7 @@ class Service implements InjectionAwareInterface
             // per-promo redemption amounts were recorded.
             $discountAmount ??= max(0.0, (float) ($order->getDiscount() ?? 0) - $stackedDiscount);
         } else {
-            $configValue = $order->getConfig();
-            $config = $configValue ?? [];
+            $config = $this->getDomainRenewalConfig($order);
             $discountAmount = $this->getRenewalProductDiscount($product, $promo, $config);
 
             $currencyService = $this->di['mod_service']('Currency');
@@ -2103,7 +2102,7 @@ class Service implements InjectionAwareInterface
         $currency = $order->getCurrency() ?? '';
 
         if ($product->getType() === self::DOMAIN) {
-            $config = $order->getConfig() ?? [];
+            $config = $this->getDomainRenewalConfig($order);
             $discountAmount = $this->getRenewalProductDiscount($product, $promo, $config);
 
             $currencyService = $this->di['mod_service']('Currency');
@@ -2904,6 +2903,49 @@ class Service implements InjectionAwareInterface
     private function getPromoRedemptionCountById(int $promoId): int
     {
         return $this->getPromoRedemptionRepository()->countByPromoId($promoId);
+    }
+
+    /**
+     * Years a domain order renews for: the order's own period.
+     *
+     * The order's expiry moves by this period on renewal, so the renewal
+     * invoice and the registrar must use it too, not the period saved in the
+     * order config at checkout or on the domain service, which an admin
+     * editing the order's period leaves unchanged. Null when the order has
+     * no period or it is not a whole number of years.
+     */
+    public function getDomainRenewalYears(Order $order): ?int
+    {
+        $code = $order->getPeriod();
+        if ($code === null || $code === '') {
+            return null;
+        }
+
+        try {
+            $period = $this->di['period']($code);
+        } catch (\FOSSBilling\Core\Exception\BaseException) {
+            return null;
+        }
+
+        return match ($period->getUnit()) {
+            Period::UNIT_YEAR => $period->getQty(),
+            Period::UNIT_MONTH => $period->getQty() % 12 === 0 ? intdiv($period->getQty(), 12) : null,
+            default => null,
+        };
+    }
+
+    /**
+     * The order config used to price a domain renewal, set to the order's years.
+     */
+    private function getDomainRenewalConfig(Order $order): array
+    {
+        $config = $order->getConfig() ?? [];
+        $years = $this->getDomainRenewalYears($order);
+        if ($years !== null) {
+            $config['period'] = $years . 'Y';
+        }
+
+        return $config;
     }
 
     private function getDomainRegistrationYears(array $config): int

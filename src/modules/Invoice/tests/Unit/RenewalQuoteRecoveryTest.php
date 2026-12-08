@@ -24,6 +24,7 @@ test('domain quotes retain provenance and reuse an already-funded pending renewa
     $products->shouldReceive('hasFreeDomainRenewal')->atLeast()->once()->andReturnFalse();
     $products->shouldReceive('findProductById')->with(5)->andReturn((new Product())->setType('domain'));
     $products->shouldReceive('getProductRenewalLineConfig')->andReturn(['price' => $quote, 'quantity' => 1]);
+    $products->shouldReceive('getDomainRenewalYears')->andReturnNull();
     $products->shouldReceive('hasFreeDomainRenewal')->with($order->getId())->andReturn(false);
     $products->shouldReceive('isFreeDomainRenewalOffered')->with($order->getId())->andReturn(false);
     $products->shouldReceive('getProductModuleService')->andReturn(new stdClass());
