@@ -47,9 +47,12 @@ final class RunJobs extends Command implements InjectionAwareInterface
             return Command::INVALID;
         }
 
+        $outcome = 'failed';
+
         try {
             $finalization = $this->di['update_finalization'];
             if ($finalization->isRequired()) {
+                $outcome = 'paused';
                 $output->writeln('<error>Background jobs are paused until update finalization is completed.</error>');
 
                 return Command::FAILURE;
@@ -57,12 +60,20 @@ final class RunJobs extends Command implements InjectionAwareInterface
             $finalization->healSchemaDrift();
 
             if ($this->di['job_queue']->run($limit, $timeLimit)) {
+                $outcome = 'completed';
+
                 return Command::SUCCESS;
             }
 
             $output->writeln('<error>One or more background jobs failed. Check the cron log for details.</error>');
         } catch (\Throwable $e) {
             $output->writeln('<error>Background job worker failed. ' . OutputFormatter::escape($e->getMessage()) . '</error>');
+        } finally {
+            try {
+                $this->di['mod_service']('Cron')->recordWorkerRun($outcome);
+            } catch (\Throwable) {
+                $output->writeln('<comment>Could not record the worker status.</comment>');
+            }
         }
 
         return Command::FAILURE;

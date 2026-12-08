@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension\Manager\Plesk;
 
-use PleskX\Api\Client;
+use FOSSBilling\Core\Utils\Normalizer;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Uid\Uuid;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
 
 /**
  * Copyright 2022-2025 FOSSBilling
@@ -14,10 +17,394 @@ use Symfony\Component\HttpFoundation\Request;
  * @copyright FOSSBilling (https://www.fossbilling.org)
  * @license   http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
-class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implements \FOSSBilling\Core\Extension\Contract\Server\SsoClientIpInterface
+class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implements \FOSSBilling\Core\Extension\Contract\Server\SsoClientIpInterface, \FOSSBilling\Core\Extension\Contract\Server\ProvisioningCheckpointInterface
 {
-    private ?Client $_client = null;
+    private const array SUBSCRIPTION_DATASET = ['gen_info' => '', 'hosting-basic' => '', 'subscriptions' => ''];
+
     private ?string $_clientIp = null;
+    private ?float $provisioningDeadline = null;
+
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return true;
+    }
+
+    public static function canResumeAccountCreation(#[\SensitiveParameter] array $options): bool
+    {
+        return !empty($options['secure']) && trim((string) ($options['username'] ?? '')) !== ''
+            && (string) ($options['password'] ?? '') !== '' && trim((string) ($options['host'] ?? '')) !== '';
+    }
+
+    public function requiresSavedProvisioningPassword(): bool
+    {
+        return true;
+    }
+
+    public static function isResumableAccountCreationEnabled(array $config): bool
+    {
+        return Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
+    }
+
+    public static function newServerConfig(#[\SensitiveParameter] ?string $accesshash = null): array
+    {
+        return ['async_provisioning' => true];
+    }
+
+    public static function requiresProvisioningConnectionTest(): bool
+    {
+        return true;
+    }
+
+    public function prepareAccountCreation(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
+    {
+        return self::isResumableAccountCreationEnabled($this->_config['config'] ?? []) && $this->prepareQueuedAccountCreation($account);
+    }
+
+    public function prepareQueuedAccountCreation(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
+    {
+        $this->assertProvisioningConnectionSettings();
+
+        return true;
+    }
+
+    private function assertProvisioningConnectionSettings(): void
+    {
+        if (trim((string) $this->_config['host']) === '') {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Enter a Plesk hostname before enabling background provisioning.');
+        }
+        if (!self::canResumeAccountCreation($this->_config)) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk background provisioning requires HTTPS and administrator credentials.');
+        }
+    }
+
+    public function provisionWithCheckpoint(\FOSSBilling\Core\Extension\Contract\Server\Account $account, ?string $step, ?string $identity, \Closure $checkpoint, ?array $context = null): void
+    {
+        \FOSSBilling\Core\Extension\Contract\Server\Exception::withoutTraceArguments(function () use ($account, $step, $identity, $checkpoint, $context): void {
+            $this->provisioningDeadline = hrtime(true) / 1e9 + 120;
+
+            try {
+                $this->provisionPleskAccount($account, $step, $identity, $checkpoint, $context);
+            } finally {
+                $this->provisioningDeadline = null;
+            }
+        });
+    }
+
+    private function provisionPleskAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account, ?string $step, ?string $identity, \Closure $checkpoint, ?array $context): void
+    {
+        $this->prepareQueuedAccountCreation($account);
+        $login = (string) $account->getUsername();
+        $domain = idn_to_ascii(rtrim((string) $account->getDomain(), '.'));
+        $role = $account->getReseller() ? 'reseller' : 'customer';
+        if ($login === '' || !$domain || !filter_var($account->getIp(), FILTER_VALIDATE_IP)) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk background provisioning requires a username, domain, and configured hosting IP address.');
+        }
+        $domain = strtolower($domain);
+        $subscription = $this->createSubscriptionProps($account);
+        $subscription['gen_setup']['name'] = $domain;
+        $intent = $subscription;
+        $intent['hosting']['vrt_hst']['property'] = array_filter(
+            $intent['hosting']['vrt_hst']['property'],
+            static fn (array $property): bool => $property['name'] !== 'ftp_password',
+        );
+        $expected = hash('sha256', json_encode([$role, $intent], JSON_THROW_ON_ERROR));
+
+        if ($context === null) {
+            if ($step !== null && $step !== 'create') {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The Plesk provisioning checkpoint is incomplete. Review the hosting order.');
+            }
+            $plan = $role === 'customer' ? $this->pleskLookup('service-plan', 'name', (string) $subscription['plan-name'], []) : null;
+            if ($role === 'customer' && $plan === null) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The configured Plesk hosting plan does not exist.');
+            }
+            $context = ['attempt' => Uuid::v4()->toRfc4122(), 'customer_plan' => $plan === null ? null : $this->pleskGuid($plan)];
+            if ($role === 'reseller') {
+                $context['ip'] = $this->selectResellerIp($account->getIp());
+            }
+            $checkpoint('plesk', $expected, $context);
+        } elseif ($step !== 'plesk' || $identity === null || !hash_equals($identity, $expected)
+            || !is_string($context['attempt'] ?? null) || !Uuid::isValid($context['attempt'])) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The Plesk provisioning details have changed. Restore the original hosting configuration before retrying.');
+        }
+
+        $hostingIp = $context['ip'] ?? $account->getIp();
+        if (!is_string($hostingIp) || ($ip = inet_pton($hostingIp)) === false) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The Plesk provisioning checkpoint has an invalid hosting IP address. Review the hosting order.');
+        }
+        $subscription['gen_setup']['ip_address'] = $hostingIp;
+        $subscription['hosting']['vrt_hst']['ip_address'] = $hostingIp;
+
+        $save = static function (array $state) use ($checkpoint, $expected): void {
+            $checkpoint('plesk', $expected, $state);
+        };
+        $attempt = Uuid::fromString($context['attempt']);
+        $accountMarker = Uuid::v5($attempt, 'account')->toRfc4122();
+        $section = $role === 'reseller' ? 'gen-info' : 'gen_info';
+        if (!isset($context['account'])) {
+            $otherRole = $role === 'reseller' ? 'customer' : 'reseller';
+            if ($this->pleskLookup($otherRole, 'login', $login, ['dataset' => [$otherRole === 'reseller' ? 'gen-info' : 'gen_info' => '']]) !== null) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Another Plesk account already uses this username. Review it before retrying.');
+            }
+            if ($this->findDomains($domain) !== []) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('A Plesk site already uses this domain. Review it before retrying.');
+            }
+        }
+        $props = array_filter($this->clientCreationProperties($account), static fn ($value): bool => $value !== null && $value !== '');
+        // Keep the customer and reseller XML elements in their documented order.
+        $props['external-id'] = $accountMarker;
+        unset($props['description']);
+        $remote = $this->provisionPleskResource($context, $save, 'account', $role, 'login', $login, $accountMarker,
+            ['dataset' => [$section => '']], [$section => $props]);
+        $accountId = (string) $remote->id;
+        if (!ctype_digit($accountId) || (string) $remote->data->{$section}->login !== $login || (string) $remote->data->{$section}->status !== '0') {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not confirm an active account for this hosting order.');
+        }
+
+        $planGuid = $context['customer_plan'] ?? null;
+        if ($role === 'reseller') {
+            $planMarker = Uuid::v5($attempt, 'plan')->toRfc4122();
+            $properties = $this->resellerPlanProperties($accountId, $subscription, $planMarker);
+            $plan = $this->provisionPleskResource($context, $save, 'plan', 'service-plan', 'name', $properties['name'], $planMarker,
+                ['owner-id' => $accountId], $properties,
+                function (\SimpleXMLElement $result) use ($properties): void {
+                    $this->verifyPleskPlan($result, $properties);
+                });
+            $planGuid = $this->pleskGuid($plan);
+        } else {
+            $plan = $this->pleskLookup('service-plan', 'guid', (string) $planGuid, []);
+            if ($plan === null || $this->pleskGuid($plan) !== $planGuid) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The original Plesk hosting plan is no longer available.');
+            }
+        }
+
+        $subscriptionMarker = Uuid::v5($attempt, 'subscription')->toRfc4122();
+        $subscription = $this->assignSubscriptionPlan($subscription, $accountId, $planGuid);
+        $subscription['gen_setup']['external-id'] = $subscriptionMarker;
+        $this->provisionPleskResource($context, $save, 'subscription', 'webspace', 'name', $domain, $subscriptionMarker,
+            ['dataset' => self::SUBSCRIPTION_DATASET], $subscription,
+            static function (\SimpleXMLElement $result) use ($accountId, $domain, $planGuid, $ip): void {
+                $general = $result->data->gen_info;
+                $planGuids = array_map(static fn (\SimpleXMLElement $node): string => (string) $node, $result->xpath('./data/subscriptions/subscription/plan/plan-guid') ?: []);
+                $hostingIps = array_map(static fn (\SimpleXMLElement $node): string|false => inet_pton((string) $node), $result->xpath('./data/hosting/vrt_hst/ip_address') ?: []);
+                if ((string) $general->{'owner-id'} !== $accountId || strtolower((string) $general->{'ascii-name'} ?: (string) $general->name) !== $domain
+                    || (string) $general->htype !== 'vrt_hst' || (string) $general->status !== '0' || !in_array($ip, $hostingIps, true)
+                    || $planGuids !== [$planGuid]) {
+                    throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The Plesk subscription is incomplete or its owner, address, or plan differs. Check the subscription before retrying.');
+                }
+            });
+        $account->setIp($hostingIp);
+    }
+
+    private function provisionPleskResource(array &$state, \Closure $save, string $stage, string $operator, string $key, string $name, string $marker, array $scope, array $properties, ?\Closure $verify = null): \SimpleXMLElement
+    {
+        $find = function () use ($operator, $key, $name, $marker, $scope): ?\SimpleXMLElement {
+            $marked = $this->pleskLookup($operator, 'external-id', $marker, $scope);
+            $named = $this->pleskLookup($operator, $key, $name, $scope);
+            if ($marked === null && $named === null) {
+                return null;
+            }
+            if ($marked === null || $named === null || $this->pleskGuid($marked) !== $this->pleskGuid($named) || $this->pleskExternalId($marked) !== $marker) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk lists a partial or conflicting :resource:. Check it on the server before retrying.', [':resource:' => $operator]);
+            }
+
+            // Plesk may omit the plan name from the external-ID response.
+            return $operator === 'service-plan' ? $named : $marked;
+        };
+        if (isset($state[$stage])) {
+            $remote = $operator === 'service-plan' ? $find() : $this->pleskLookup($operator, 'guid', $state[$stage], $scope);
+            if ($remote === null || $this->pleskGuid($remote) !== $state[$stage]
+                || ($operator !== 'service-plan' && $this->pleskExternalId($remote) !== $marker)) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('A previously verified Plesk resource disappeared or changed. Check the hosting order before retrying.');
+            }
+            $verify?->__invoke($remote);
+
+            return $remote;
+        }
+
+        $remote = $find();
+        if ($remote === null) {
+            if (($state['pending'] ?? null) === $stage && empty($state['retry_approved'])) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk has no verified :resource: after an earlier request. Confirm the outcome before approving a retry.', [':resource:' => $operator]);
+            }
+            if (isset($state['pending']) && $state['pending'] !== $stage) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The pending Plesk operation no longer matches the hosting order.');
+            }
+            $state['pending'] = $stage;
+            $state['retry_token'] = Uuid::v4()->toRfc4122();
+            unset($state['retry_approved']);
+            $save($state);
+            $result = $this->pleskXmlRequest($operator, 'add', $properties);
+            if ((string) $result->status !== 'ok') {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not confirm the :resource: create request (code :code:). The next attempt will check the result.', [':resource:' => $operator, ':code:' => (int) $result->errcode]);
+            }
+            $remote = $find();
+            if ($remote === null) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return the newly created :resource:. Check the hosting order before retrying.', [':resource:' => $operator]);
+            }
+        }
+        $verify?->__invoke($remote);
+        $state[$stage] = $this->pleskGuid($remote);
+        unset($state['pending'], $state['retry_token'], $state['retry_approved']);
+        $save($state);
+
+        return $remote;
+    }
+
+    private function resellerPlanProperties(string $accountId, #[\SensitiveParameter] array $subscription, string $marker): array
+    {
+        return [
+            'name' => 'FOSSBilling ' . $marker,
+            'owner-id' => $accountId,
+            'limits' => $subscription['limits'],
+            'hosting-type' => 'vrt_hst',
+            'permissions' => $subscription['permissions'],
+            'external-id' => $marker,
+        ];
+    }
+
+    private function assignSubscriptionPlan(#[\SensitiveParameter] array $subscription, string $accountId, string $planGuid): array
+    {
+        unset($subscription['gen_setup']['owner-login'], $subscription['plan-name']);
+        $subscription['gen_setup']['owner-id'] = $accountId;
+        $subscription['plan-guid'] = $planGuid;
+
+        return $subscription;
+    }
+
+    private function verifyPleskPlan(\SimpleXMLElement $result, array $properties): void
+    {
+        if ((string) $result->name !== $properties['name']) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The reseller hosting plan name differs from the requested plan. Review it before retrying.');
+        }
+        foreach (['limits' => 'limit', 'permissions' => 'permission'] as $group => $entry) {
+            $reported = [];
+            foreach ($result->xpath('./' . $group . '/' . $entry) ?: [] as $value) {
+                $reported[(string) $value->name] = (string) $value->value;
+            }
+            foreach ($properties[$group][$entry] as $setting) {
+                if (($reported[$setting['name']] ?? null) !== (string) $setting['value']) {
+                    throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The reseller hosting plan settings on Plesk differ from the requested package. Review the plan before retrying.');
+                }
+            }
+        }
+    }
+
+    private function pleskLookup(string $operator, string $key, string $value, array $scope): ?\SimpleXMLElement
+    {
+        $result = $this->pleskXmlRequest($operator, 'get', ['filter' => [$key => $value], ...$scope]);
+        if ((string) $result->status === 'error' && (string) $result->errcode === '1013') {
+            return null;
+        }
+        if ((string) $result->status !== 'ok') {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk lookup for :resource: failed (code :code:). Check the server and its API permissions.', [':resource:' => $operator, ':code:' => (int) $result->errcode]);
+        }
+
+        return $result;
+    }
+
+    private function pleskGuid(\SimpleXMLElement $result): string
+    {
+        $guid = (string) ($result->guid ?? $result->data->gen_info->guid ?? $result->data->{'gen-info'}->guid ?? '');
+        // Plesk plan GUIDs may use a non-RFC variant nibble.
+        if (!preg_match('/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i', $guid)) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return a valid resource GUID. Check the hosting order before retrying.');
+        }
+
+        return strtolower($guid);
+    }
+
+    private function pleskExternalId(\SimpleXMLElement $result): string
+    {
+        return (string) ($result->{'external-id'} ?? $result->data->gen_info->{'external-id'} ?? $result->data->{'gen-info'}->{'external-id'} ?? '');
+    }
+
+    private function pleskXmlRequest(string $operator, string $operation, #[\SensitiveParameter] array $properties): \SimpleXMLElement
+    {
+        $packet = new \SimpleXMLElement('<?xml version="1.0" encoding="UTF-8"?><packet version="1.6.9.1"/>');
+        $this->appendPleskXml($packet->addChild($operator)->addChild($operation), $properties);
+        $body = $this->pleskRequest('POST', '/enterprise/control/agent.php', [
+            'headers' => ['Content-Type' => 'text/xml', 'HTTP_AUTH_LOGIN' => $this->_config['username'], 'HTTP_AUTH_PASSWD' => $this->_config['password']],
+            'body' => $packet->asXML(),
+        ]);
+        $xml = @simplexml_load_string($body, \SimpleXMLElement::class, LIBXML_NONET);
+        $results = $xml === false ? [] : ($xml->xpath('./' . $operator . '/' . $operation . '/result | ./system') ?: []);
+        if (count($results) !== 1) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return exactly one identifiable API result.');
+        }
+
+        return $results[0];
+    }
+
+    private function pleskRestRequest(string $method, string $path, #[\SensitiveParameter] ?array $payload = null): array
+    {
+        $options = [
+            'auth_basic' => [$this->_config['username'], $this->_config['password']],
+            'headers' => ['Accept' => 'application/json'],
+        ];
+        if ($payload !== null) {
+            $options['json'] = $payload;
+        }
+
+        $data = json_decode($this->pleskRequest($method, '/api/v2' . $path, $options), true);
+        if (!is_array($data)) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk returned an invalid REST API response.');
+        }
+
+        return $data;
+    }
+
+    private function pleskRequest(string $method, string $path, #[\SensitiveParameter] array $options): string
+    {
+        $remaining = $this->provisioningDeadline === null ? 60 : $this->provisioningDeadline - hrtime(true) / 1e9;
+        if ($remaining < 1) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The Plesk provisioning attempt reached its time limit. Retry to check the current state.');
+        }
+        $verify = Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
+
+        try {
+            return $this->getHttpClient()->request($method, $this->pleskUrl('https') . $path, $options + [
+                'timeout' => min(20, $remaining),
+                'max_duration' => min(60, $remaining),
+                'max_redirects' => 0,
+                'verify_peer' => $verify,
+                'verify_host' => $verify,
+            ])->getContent();
+        } catch (ExceptionInterface $exception) {
+            if ($exception instanceof HttpExceptionInterface) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk refused the API request (HTTP :code:). Check the server credentials and API permissions.', [':code:' => $exception->getResponse()->getStatusCode()]);
+            }
+
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return an API response. Check the HTTPS connection and TLS certificate settings.');
+        }
+    }
+
+    private function pleskUrl(string $protocol): string
+    {
+        $host = (string) $this->_config['host'];
+        $host = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[' . $host . ']' : $host;
+
+        return $protocol . '://' . $host . ':' . $this->_config['port'];
+    }
+
+    private function requirePleskXmlSuccess(\SimpleXMLElement $result): void
+    {
+        if ((string) $result->status !== 'ok') {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk refused the API request (code :code:).', [':code:' => (int) $result->errcode]);
+        }
+    }
+
+    private function appendPleskXml(\SimpleXMLElement $parent, array $fields): void
+    {
+        foreach ($fields as $name => $value) {
+            if (is_array($value)) {
+                foreach (array_is_list($value) ? $value : [$value] as $children) {
+                    $this->appendPleskXml($parent->addChild($name), $children);
+                }
+            } else {
+                $parent->addChild($name, htmlspecialchars((string) $value, ENT_XML1 | ENT_QUOTES, 'UTF-8'));
+            }
+        }
+    }
 
     /**
      * Returns an array with a single key-value pair, where the key is 'label' and the value is 'Plesk'.
@@ -37,15 +424,9 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
         return ['username', 'password'];
     }
 
-    /**
-     * Initializes the Plesk client with the host, port, username, and password from the configuration.
-     * If the port is not set in the configuration, it defaults to 8443.
-     */
     public function init(): void
     {
-        $this->_config['port'] = \FOSSBilling\Core\Utils\Normalizer::normalizePort($this->_config['port'] ?? null, 8443);
-        $this->_client = new Client($this->_config['host'], $this->_config['port']);
-        $this->_client->setCredentials($this->_config['username'], $this->_config['password']);
+        $this->_config['port'] = Normalizer::normalizePort($this->_config['port'] ?? null, 8443);
     }
 
     /**
@@ -58,7 +439,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      */
     public function getResellerLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
-        return $this->getLoginUrl();
+        return $this->getLoginUrl($account);
     }
 
     /**
@@ -84,34 +465,60 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      */
     public function getLoginUrl(?\FOSSBilling\Core\Extension\Contract\Server\Account $account = null): string
     {
-        $protocol = $this->_config['secure'] ? 'https' : 'http';
-        $url = $protocol . '://' . $this->_config['host'] . ':' . $this->_config['port'];
-        if ($account) {
-            $clientIp = $this->_clientIp ?? Request::createFromGlobals()->getClientIp() ?? '';
-            $sessionId = $this->_client->session()->create($account->getUsername(), $clientIp);
-            $url .= '/enterprise/rsession_init.php?PHPSESSID=' . $sessionId;
+        if ($account === null) {
+            return $this->pleskUrl($this->_config['secure'] ? 'https' : 'http');
         }
 
-        return $url;
+        $clientIp = $this->_clientIp ?? Request::createFromGlobals()->getClientIp();
+        $session = $this->pleskRestRequest('POST', '/server/session', array_filter([
+            'login' => $account->getUsername(),
+            'user_ip' => $clientIp,
+        ], static fn ($value): bool => $value !== null));
+        if (!is_string($session['id'] ?? null) || $session['id'] === '') {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return a login session.');
+        }
+
+        return $this->pleskUrl('https') . '/enterprise/rsession_init.php?PLESKSESSID=' . rawurlencode($session['id']);
     }
 
-    /**
-     * Tests the connection to the Plesk server by retrieving the server's statistics.
-     * If the server's uptime is less than 0, an exception is thrown.
-     *
-     * @return true if the connection to the Plesk server is successful
-     *
-     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the connection to the Plesk server fails
-     */
     public function testConnection(): bool
     {
-        $stats = $this->_client->server()->getStatistics();
+        $background = self::isResumableAccountCreationEnabled($this->_config['config'] ?? []);
+        if ($background) {
+            $this->assertProvisioningConnectionSettings();
+        }
+        $this->provisioningDeadline = hrtime(true) / 1e9 + 20;
 
-        if ($stats->other->uptime < 0) {
-            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to connect to the :type: server. Please verify your credentials and configuration', [':type:' => 'Plesk']);
+        try {
+            $server = $this->pleskRestRequest('GET', '/server');
+            if (empty($server['panel_version'])) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return server information.');
+            }
+            if ($background) {
+                $this->testProvisioningPermissions();
+            }
+        } finally {
+            $this->provisioningDeadline = null;
         }
 
         return true;
+    }
+
+    private function testProvisioningPermissions(): void
+    {
+        // Server information requires administrator rights. A reseller can get
+        // the same not-found response as an administrator on recovery lookups.
+        $server = $this->pleskXmlRequest('server', 'get', ['gen_info' => '']);
+        if ((string) $server->status !== 'ok' || !isset($server->gen_info)) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk background provisioning requires administrator XML API access (code :code:).', [':code:' => (int) $server->errcode]);
+        }
+
+        // An unused external ID exercises the same read permissions as recovery.
+        $marker = Uuid::v4()->toRfc4122();
+        $this->pleskLookup('customer', 'external-id', $marker, ['dataset' => ['gen_info' => '']]);
+        $this->pleskLookup('reseller', 'external-id', $marker, ['dataset' => ['gen-info' => '']]);
+        $this->pleskLookup('service-plan', 'external-id', $marker, []);
+        $this->pleskLookup('webspace', 'external-id', $marker, ['dataset' => self::SUBSCRIPTION_DATASET]);
     }
 
     /**
@@ -142,32 +549,10 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
         $this->getLog()->info('Creating account ' . $account->getUsername());
 
         if ($account->getReseller()) {
-            $ips = $this->getIps();
-            foreach ($ips['exclusive'] as $key => $ip) {
-                if (!$ip['empty']) {
-                    unset($ips['exclusive'][$key]);
-                }
-            }
-
-            /*
-            if (count($ips['exclusive']) == 0) {
-                // Disabled. Resellers can also use shared IP addresses.
-                // throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Out of free IP addresses');
-            }
-            */
-            if (\FOSSBilling\Core\Utils\Arr::safeCount($ips['exclusive']) > 0) {
-                $ips['exclusive'] = array_values($ips['exclusive']);
-                $rand = array_rand($ips['exclusive']);
-                $account->setIp($ips['exclusive'][$rand]['ip']);
-            }
+            $account->setIp($this->selectResellerIp($account->getIp()));
         }
 
-        if (!$this->createClient($account)) {
-            $placeholders = [':action:' => __trans('create account'), ':type:' => 'Plesk'];
-
-            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
-        }
-
+        $this->createClient($account);
         $this->setSubscription($account);
 
         return true;
@@ -181,11 +566,18 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
     public function setSubscription(\FOSSBilling\Core\Extension\Contract\Server\Account $account): void
     {
         $this->getLog()->info('Setting subscription for account ' . $account->getUsername());
+        $subscription = $this->createSubscriptionProps($account);
+        if ($account->getReseller()) {
+            $accountId = $this->clientId($account);
+            $marker = Uuid::v4()->toRfc4122();
+            $properties = $this->resellerPlanProperties($accountId, $subscription, $marker);
+            $plan = $this->pleskXmlRequest('service-plan', 'add', $properties);
+            $this->requirePleskXmlSuccess($plan);
+            $subscription = $this->assignSubscriptionPlan($subscription, $accountId, $this->pleskGuid($plan));
+        }
 
-        $this->_client->webspace()->request($this->createSubscriptionProps($account, 'add'));
+        $this->requirePleskXmlSuccess($this->pleskXmlRequest('webspace', 'add', $subscription));
     }
-
-    // ??
 
     /**
      * Suspends a given account.
@@ -198,7 +590,9 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      */
     public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account, bool $suspend = true): bool
     {
-        return $this->_client->customer()->setProperties('login', $account->getUsername(), ['status' => 16]);
+        $this->pleskRestRequest('PUT', $this->clientPath($account) . ($suspend ? '/suspend' : '/activate'));
+
+        return true;
     }
 
     /**
@@ -211,47 +605,38 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      */
     public function unsuspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
-        return $this->_client->customer()->setProperties('login', $account->getUsername(), ['status' => 0]);
+        return $this->suspendAccount($account, false);
     }
 
-    /**
-     * Cancels a given account.
-     * Delete the customer or reseller associated with the account.
-     *
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account to be cancelled
-     *
-     * @return bool the result of the API request to cancel the account
-     */
     public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
-        if ($account->getReseller()) {
-            $result = $this->_client->reseller()->delete('login', $account->getUsername());
-        } else {
-            $result = $this->_client->customer()->delete('login', $account->getUsername());
-        }
+        $this->pleskRestRequest('DELETE', $this->clientPath($account));
 
-        return $result;
+        return true;
     }
 
-    /**
-     * Changes the package of a given account.
-     * The client's properties are modified and the subscription is updated.
-     * If the account is a reseller account, a nameserver (NS) record is added for the account.
-     *
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the package should be changed
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Package $package the new package
-     *
-     * @return true if the package is successfully changed
-     *
-     * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the client modification fails
-     */
-    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
+    private function clientPath(\FOSSBilling\Core\Extension\Contract\Server\Account $account): string
     {
-        $result = $this->modifyClient($account);
-        if (!$result) {
-            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Can\'t modify client');
+        return '/clients/' . $this->clientId($account);
+    }
+
+    private function clientId(\FOSSBilling\Core\Extension\Contract\Server\Account $account): string
+    {
+        // The REST client collection has no login filter.
+        $operator = $account->getReseller() ? 'reseller' : 'customer';
+        $section = $account->getReseller() ? 'gen-info' : 'gen_info';
+        $login = (string) $account->getUsername();
+        $client = $this->pleskLookup($operator, 'login', $login, ['dataset' => [$section => '']]);
+        $id = (string) ($client->id ?? '');
+        if (!ctype_digit($id) || (int) $id <= 0 || (string) $client->data->{$section}->login !== $login) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return the matching account.');
         }
 
+        return $id;
+    }
+
+    public function changeAccountPackage(\FOSSBilling\Core\Extension\Contract\Server\Account $account, \FOSSBilling\Core\Extension\Contract\Server\Package $package): bool
+    {
         $account->setPackage($package);
         $this->updateSubscription($account);
 
@@ -268,7 +653,7 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
     {
         $this->getLog()->info('Updating subscription for account ' . $account->getUsername());
 
-        $this->_client->webspace()->request($this->createSubscriptionProps($account, 'set'));
+        $this->pleskRestRequest('PUT', $this->subscriptionPath($account), $this->getPackageSettings($account));
     }
 
     /**
@@ -279,11 +664,13 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
      *
      * @return bool the result of the API request to change the password
      */
-    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, #[\SensitiveParameter] string $newPassword): bool
     {
         $this->getLog()->info('Changing password for account ' . $account->getUsername());
 
-        return $this->_client->customer()->setProperties('login', $account->getUsername(), ['passwd' => $newPassword]);
+        $this->pleskRestRequest('PUT', $this->clientPath($account), ['password' => $newPassword]);
+
+        return true;
     }
 
     /**
@@ -312,27 +699,8 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
     {
         $this->getLog()->info('Updating domain for account ' . $account->getUsername());
 
-        // Filtering by 'owner-login' would match every webspace owned by this customer, renaming
-        // all of them; 'name' (like deleteSubscription() already uses) scopes this to the one
-        // subscription being changed. Capture it before setDomain() overwrites it below.
-        $currentDomain = $account->getDomain();
-
+        $this->pleskRestRequest('PUT', $this->subscriptionPath($account), ['name' => $newDomain]);
         $account->setDomain($newDomain);
-
-        $params = [
-            'set' => [
-                'filter' => [
-                    'name' => $currentDomain,
-                ],
-                'values' => [
-                    'gen_setup' => [
-                        'name' => $newDomain,
-                    ],
-                ],
-            ],
-        ];
-
-        $this->_client->webspace()->request($params);
 
         return true;
     }
@@ -350,55 +718,68 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
         throw new \FOSSBilling\Core\Extension\Contract\Server\Exception(':type: does not support :action:', [':type:' => 'Plesk', ':action:' => __trans('changing the account IP')]);
     }
 
-    /**
-     * Deletes a subscription for a given account.
-     * Sends a request to the Plesk API to delete the webspace associated with the account's domain.
-     *
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the subscription should be deleted
-     *
-     * @return mixed the result of the API request to delete the webspace
-     */
-    public function deleteSubscription(\FOSSBilling\Core\Extension\Contract\Server\Account $account): mixed
+    public function deleteSubscription(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
-        return $this->_client->webspace()->delete('name', $account->getDomain());
+        $this->pleskRestRequest('DELETE', $this->subscriptionPath($account));
+
+        return true;
     }
 
-    /**
-     * Retrieves the IP addresses from the Plesk server.
-     * Sends a request to the Plesk API to get the IP addresses and categorizes them into 'shared' and 'exclusive'.
-     *
-     * @return array an array containing 'shared' and 'exclusive' IP addresses
-     */
-    private function getIps(): array
+    private function subscriptionPath(\FOSSBilling\Core\Extension\Contract\Server\Account $account): string
     {
-        $response = $this->_client->ip()->get();
-
-        $ips = ['shared' => [], 'exclusive' => []];
-
-        foreach ($response as $ip) {
-            $ips[$ip->type][] = [
-                'ip' => $ip->ipAddress,
-                'empty' => empty($ip->default),
-            ];
+        $domain = idn_to_ascii(rtrim((string) $account->getDomain(), '.'));
+        if ($domain !== false) {
+            $domains = $this->findDomains($domain);
+            // Additional sites are returned by this endpoint too, with a nonzero base domain ID.
+            if (count($domains) === 1 && is_int($domains[0]['id'] ?? null) && $domains[0]['id'] > 0
+                && ($domains[0]['base_domain_id'] ?? null) === 0 && strcasecmp($domains[0]['ascii_name'] ?? '', $domain) === 0) {
+                return '/domains/' . $domains[0]['id'];
+            }
         }
 
-        return $ips;
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return the matching subscription.');
     }
 
-    /**
-     * Creates a client on the Plesk server.
-     * Sends a request to the Plesk API to create a customer or reseller based on the account type.
-     * The client's properties include the company name, full name, username, password, telephone number, fax number, email address, address, city, and state.
-     *
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the client should be created
-     *
-     * @return bool returns true after the client has been created
-     */
-    private function createClient(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
+    private function findDomains(string $domain): array
+    {
+        return $this->pleskRestRequest('GET', '/domains?name=' . rawurlencode($domain));
+    }
+
+    private function selectResellerIp(?string $configuredIp): ?string
+    {
+        // The REST server IP list does not report client assignments or hosted sites.
+        $result = $this->pleskRestRequest('POST', '/cli/ipmanage/call', ['params' => ['--xml-info'], 'fail_on_error' => true]);
+        $output = $result['stdout'] ?? null;
+        $inventory = is_string($output) ? @simplexml_load_string($output, \SimpleXMLElement::class, LIBXML_NONET) : false;
+        if (($result['code'] ?? null) !== 0 || $inventory === false || $inventory->getName() !== 'ipinfo') {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Plesk did not return an identifiable IP address inventory.');
+        }
+
+        $ips = [];
+        foreach ($inventory->ip as $entry) {
+            $ip = (string) $entry->ip_address;
+            if ((string) $entry->type === 'exclusive' && (string) $entry->clients === '0'
+                && (string) $entry->hostings === '0' && filter_var($ip, FILTER_VALIDATE_IP)) {
+                $ips[] = $ip;
+            }
+        }
+
+        return $ips === [] ? $configuredIp : $ips[array_rand($ips)];
+    }
+
+    private function createClient(\FOSSBilling\Core\Extension\Contract\Server\Account $account): void
+    {
+        $operator = $account->getReseller() ? 'reseller' : 'customer';
+        $section = $account->getReseller() ? 'gen-info' : 'gen_info';
+        $props = $this->clientCreationProperties($account);
+        $this->requirePleskXmlSuccess($this->pleskXmlRequest($operator, 'add', [$section => $props]));
+    }
+
+    private function clientCreationProperties(\FOSSBilling\Core\Extension\Contract\Server\Account $account): array
     {
         $client = $account->getClient();
 
-        $props = [
+        return [
             'cname' => $client->getCompany(),
             'pname' => $client->getFullname(),
             'login' => $account->getUsername(),
@@ -411,252 +792,82 @@ class Plesk extends \FOSSBilling\Core\Extension\Contract\Server\Manager implemen
             'state' => $client->getState(),
             'description' => 'Created using FOSSBilling.',
         ];
-
-        if ($account->getReseller()) {
-            $this->_client->reseller()->create($props);
-        } else {
-            $this->_client->customer()->create($props);
-        }
-
-        return true;
     }
 
-    /**
-     * Creates an array of properties for a subscription.
-     * The properties include the domain name, owner login, hosting type, IP address, the hosting plan name, FTP login, FTP password, PHP, SSL, CGI, limits, and permissions.
-     *
-     * For the 'add' action, the properties are sent as the direct children of the <add> node, per the
-     * webspace add operation's schema. For the 'set' action, Plesk requires the <set> node to contain only
-     * a <filter> (identifying which subscription to update) and a <values> node wrapping the actual
-     * settings; its gen_setup element also does not accept 'htype', which only applies at creation time,
-     * and its schema has no plan-related node at all, so 'plan-name' is only ever sent on 'add'.
-     *
-     * @see https://docs.plesk.com/en-US/obsidian/api-rpc/reference/managing-subscriptions-webspaces/creating-a-subscription-webspace.33892/
-     * @see https://docs.plesk.com/en-US/obsidian/api-rpc/reference/managing-subscriptions-webspaces/setting-subscription-parameters.33907/
-     *
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the properties should be created
-     * @param string                                              $action  the action to be performed on the subscription ('add' or 'set')
-     *
-     * @return array the array of subscription properties
-     */
-    private function createSubscriptionProps(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $action): array
+    private function getPackageSettings(\FOSSBilling\Core\Extension\Contract\Server\Account $account): array
     {
         $package = $account->getPackage();
-        $maxMailLists = $package->getCustomValue('nemailml');
-        $manageMailLists = is_numeric($maxMailLists) && (int) $maxMailLists > 0;
+        $mailingLists = $package->getCustomValue('nemailml');
+        $mailingLists = is_numeric($mailingLists) ? (int) $mailingLists : 0;
+        $bandwidth = $package->getBandwidth();
+        $quota = $package->getQuota();
+        $ssh = Normalizer::normalizeBoolean($package->getCustomValue('ssh'));
 
-        // check if bandwidth quota is set as an integer. If so, convert it to bytes
-        $bandwidth = 0;
-        if (is_numeric($package->getBandwidth())) {
-            $bandwidth = intval($package->getBandwidth()) * 1024 * 1024;
-        }
-
-        // check if disk quota is set as an integer. If so, convert it to bytes
-        $quota = 0;
-        if (is_numeric($package->getQuota())) {
-            $quota = intval($package->getQuota()) * 1024 * 1024;
-        }
-
-        $genSetup = [
-            'name' => $account->getDomain(),
-            'owner-login' => $account->getUsername(),
+        return [
+            'limits' => [
+                'max_db' => (int) $package->getMaxSql(),
+                'max_maillists' => $mailingLists,
+                'max_box' => (int) $package->getMaxPop(),
+                'max_traffic' => (is_numeric($bandwidth) ? (int) $bandwidth : 0) * 1024 * 1024,
+                'disk_space' => (is_numeric($quota) ? (int) $quota : 0) * 1024 * 1024,
+                'max_subdom' => (int) $package->getMaxSubdomains(),
+                'max_subftp_users' => (int) $package->getMaxFtp(),
+                'max_site' => (int) $package->getMaxDomains(),
+            ],
+            'permissions' => [
+                'manage_subdomains' => (bool) $package->getMaxSubdomains(),
+                'manage_dns' => true,
+                'manage_crontab' => Normalizer::normalizeBoolean($package->getCustomValue('cron')),
+                'manage_anonftp' => Normalizer::normalizeBoolean($package->getCustomValue('aftp')),
+                'manage_sh_access' => $ssh,
+                'manage_maillists' => $mailingLists > 0,
+                'create_domains' => true,
+                'manage_phosting' => true,
+                'manage_quota' => (bool) $account->getReseller(),
+                'manage_not_chroot_shell' => $ssh,
+                'manage_domain_aliases' => true,
+                'manage_subftp' => (bool) $package->getMaxFtp(),
+                'manage_spamfilter' => Normalizer::normalizeBoolean($package->getCustomValue('spam')),
+            ],
         ];
+    }
 
-        if ($action === 'add') {
-            // 'htype' is only valid on subscription creation; the update schema (SetGenSetupType) doesn't have it.
-            $genSetup['htype'] = 'vrt_hst';
-        }
+    private function createSubscriptionProps(#[\SensitiveParameter] \FOSSBilling\Core\Extension\Contract\Server\Account $account): array
+    {
+        $settings = $this->getPackageSettings($account);
 
-        $genSetup['ip_address'] = $account->getIp();
-
-        $values = [
-            'gen_setup' => $genSetup,
+        return [
+            'gen_setup' => [
+                'name' => $account->getDomain(),
+                'owner-login' => $account->getUsername(),
+                'htype' => 'vrt_hst',
+                'ip_address' => $account->getIp(),
+            ],
             'hosting' => [
                 'vrt_hst' => [
-                    'property' => [
-                        [
-                            'name' => 'ftp_login',
-                            'value' => $account->getUsername(),
-                        ],
-                        [
-                            'name' => 'ftp_password',
-                            'value' => $account->getPassword(),
-                        ],
-                        [
-                            'name' => 'php',
-                            'value' => 'true',
-                        ],
-                        [
-                            'name' => 'ssl',
-                            'value' => 'true',
-                        ],
-                        [
-                            'name' => 'cgi',
-                            'value' => 'true',
-                        ],
-                    ],
+                    'property' => $this->xmlProperties([
+                        'ftp_login' => $account->getUsername(),
+                        'ftp_password' => $account->getPassword(),
+                        'php' => true,
+                        'ssl' => true,
+                        'cgi' => true,
+                    ]),
                     'ip_address' => $account->getIp(),
                 ],
             ],
-            'limits' => [
-                'limit' => [
-                    [
-                        'name' => 'max_db',
-                        'value' => $package->getMaxSql() ?: 0,
-                    ],
-                    [
-                        'name' => 'max_maillists',
-                        'value' => $maxMailLists ?: 0,
-                    ],
-                    [
-                        'name' => 'max_box',
-                        'value' => $package->getMaxPop() ?: 0,
-                    ],
-                    [
-                        'name' => 'max_traffic',
-                        'value' => $bandwidth,
-                    ],
-                    [
-                        'name' => 'disk_space',
-                        'value' => $quota,
-                    ],
-                    [
-                        'name' => 'max_subdom',
-                        'value' => $package->getMaxSubdomains() ?: 0,
-                    ],
-                    [
-                        'name' => 'max_subftp_users',
-                        'value' => $package->getMaxFtp() ?: 0,
-                    ],
-                    [
-                        'name' => 'max_site',
-                        'value' => $package->getMaxDomains() ?: 0,
-                    ],
-                ],
-            ],
-            'permissions' => [
-                'permission' => [
-                    [
-                        'name' => 'manage_subdomains',
-                        'value' => $package->getMaxSubdomains() ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'manage_dns',
-                        'value' => 'true',
-                    ],
-                    [
-                        'name' => 'manage_crontab',
-                        'value' => \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($package->getCustomValue('cron')) ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'manage_anonftp',
-                        'value' => \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($package->getCustomValue('aftp')) ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'manage_sh_access',
-                        'value' => \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($package->getCustomValue('ssh')) ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'manage_maillists',
-                        'value' => $manageMailLists ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'create_domains',
-                        'value' => 'true',
-                    ],
-                    [
-                        'name' => 'manage_phosting',
-                        'value' => 'true',
-                    ],
-                    [
-                        'name' => 'manage_quota',
-                        'value' => $account->getReseller() ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'manage_not_chroot_shell',
-                        'value' => \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($package->getCustomValue('ssh')) ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'manage_domain_aliases',
-                        'value' => 'true',
-                    ],
-                    [
-                        'name' => 'manage_subftp',
-                        'value' => $package->getMaxFtp() ? 'true' : 'false',
-                    ],
-                    [
-                        'name' => 'manage_spamfilter',
-                        'value' => \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($package->getCustomValue('spam')) ? 'true' : 'false',
-                    ],
-                ],
-            ],
+            'limits' => ['limit' => $this->xmlProperties($settings['limits'])],
+            'permissions' => ['permission' => $this->xmlProperties($settings['permissions'])],
+            'plan-name' => $account->getPackage()->getName(),
         ];
+    }
 
-        if ($action === 'set') {
-            $values['hosting']['vrt_hst']['property'] = array_values(array_filter(
-                $values['hosting']['vrt_hst']['property'],
-                fn (array $property): bool => $property['name'] !== 'ftp_password',
-            ));
-
-            // Filtering by 'owner-login' would match every webspace this customer owns, applying
-            // $values to all of them; 'name' (like deleteSubscription() already uses) scopes the
-            // update to this one subscription.
-            return [
-                'set' => [
-                    'filter' => [
-                        'name' => $account->getDomain(),
-                    ],
-                    'values' => $values,
-                ],
-            ];
+    private function xmlProperties(#[\SensitiveParameter] array $values): array
+    {
+        $properties = [];
+        foreach ($values as $name => $value) {
+            $properties[] = ['name' => $name, 'value' => is_bool($value) ? ($value ? 'true' : 'false') : $value];
         }
 
-        // 'plan-name' must come after 'permissions', per the add schema's element order -- Plesk's
-        // XML-RPC API validates requests against an XSD sequence, and plesk/api-php-lib serializes
-        // this array's key order verbatim into the XML it sends. It's add-only: 'set' has no
-        // plan-related node, so changing an existing subscription's plan isn't supported here.
-        $values['plan-name'] = $package->getName();
-
-        return [
-            $action => $values,
-        ];
-    }
-
-    /**
-     * Modifies the properties of a client account on the Plesk server.
-     *
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the properties should be modified
-     *
-     * @return mixed the result of the API request to modify the client's properties
-     */
-    private function modifyClient(\FOSSBilling\Core\Extension\Contract\Server\Account $account): mixed
-    {
-        return $this->_client->customer()->setProperties('login', $account->getUsername(), $this->createClientProps($account));
-    }
-
-    /**
-     * Creates an array of properties for a client account.
-     * The properties include the client's company name, full name, username, password, telephone number, fax number, email address, address, city, and state.
-     *
-     * @param \FOSSBilling\Core\Extension\Contract\Server\Account $account the account for which the properties should be created
-     *
-     * @return array the array of client properties
-     */
-    private function createClientProps(\FOSSBilling\Core\Extension\Contract\Server\Account $account): array
-    {
-        $client = $account->getClient();
-
-        return [
-            'cname' => $client->getCompany(),
-            'pname' => $client->getFullname(),
-            'login' => $account->getUsername(),
-            'passwd' => $account->getPassword(),
-            'phone' => $client->getTelephone(),
-            'fax' => $client->getFax(),
-            'email' => $client->getEmail(),
-            'address' => $client->getAddress1(),
-            'city' => $client->getCity(),
-            'state' => $client->getState(),
-        ];
+        return $properties;
     }
 }

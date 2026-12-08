@@ -25,6 +25,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Types\Types;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Enums\ExtensionType;
 use FOSSBilling\Core\SortOptions;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
@@ -211,15 +212,12 @@ class Service implements InjectionAwareInterface
                 left join client as c on c.id = m.client_id";
 
         $params = [];
-        $search = $data['search'] ?? null;
         $ip = $data['ip'] ?? null;
         $priority = $data['priority'] ?? null;
         $min_priority = $data['min_priority'] ?? null;
         $user_filter = $data['user_filter'] ?? null;
         $admin_id = $data['admin_id'] ?? null;
         $client_id = $data['client_id'] ?? null;
-        $date_from = $data['date_from'] ?? null;
-        $date_to = $data['date_to'] ?? null;
         $where = [];
 
         if ($priority !== null && $priority !== '') {
@@ -246,14 +244,16 @@ class Service implements InjectionAwareInterface
             $params['client_id'] = $client_id;
         }
 
-        if ($date_from) {
+        $date_from = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($date_from !== null) {
             $where[] = 'm.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d 00:00:00', strtotime((string) $date_from));
+            $params['date_from'] = $date_from->format('Y-m-d H:i:s');
         }
 
-        if ($date_to) {
+        $date_to = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($date_to !== null) {
             $where[] = 'm.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d 23:59:59', strtotime((string) $date_to));
+            $params['date_to'] = $date_to->format('Y-m-d H:i:s');
         }
 
         if ($ip) {
@@ -261,9 +261,10 @@ class Service implements InjectionAwareInterface
             $params['ip'] = $ip;
         }
 
-        if ($search) {
-            $where[] = 'm.message LIKE :search';
-            $params['search'] = '%' . $search . '%';
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $where[] = 'm.message LIKE :search ESCAPE \'!\'';
+            $params['search'] = SearchQueryHelper::likeContains($search);
         }
 
         if ($where !== []) {

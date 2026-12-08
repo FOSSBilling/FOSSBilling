@@ -43,6 +43,7 @@ use Box\Mod\Support\Event\TicketActorRole;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\I18n\I18n;
 use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\SortOptions;
@@ -162,9 +163,10 @@ class Service implements InjectionAwareInterface
         $sql = 'SELECT id, name FROM admin WHERE 1';
         $params = [];
 
-        if (!empty($data['search'])) {
-            $sql .= ' AND (name LIKE :search OR email LIKE :search)';
-            $params['search'] = '%' . $data['search'] . '%';
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $sql .= ' AND (name LIKE :search ESCAPE \'!\' OR email LIKE :search ESCAPE \'!\')';
+            $params['search'] = SearchQueryHelper::likeContains($search);
         }
 
         $sql .= sprintf(' ORDER BY name ASC LIMIT %u', $limit);
@@ -898,11 +900,7 @@ class Service implements InjectionAwareInterface
                 ';
 
         $id = $data['id'] ?? null;
-        $search = $data['search'] ?? null;
         $admin_id = $data['admin_id'] ?? null;
-        $ip = $data['ip'] ?? null;
-        $date_from = $data['date_from'] ?? null;
-        $date_to = $data['date_to'] ?? null;
 
         $where = [];
         $params = [];
@@ -912,11 +910,12 @@ class Service implements InjectionAwareInterface
             $params['event_id'] = (int) $id;
         }
 
-        if ($search) {
-            $where[] = '(a.name LIKE :name OR a.id LIKE :id OR a.email LIKE :email)';
-            $params['name'] = "%$search%";
-            $params['id'] = "%$search%";
-            $params['email'] = "%$search%";
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $where[] = '(a.name LIKE :name ESCAPE \'!\' OR a.id LIKE :id ESCAPE \'!\' OR a.email LIKE :email ESCAPE \'!\')';
+            $params['name'] = SearchQueryHelper::likeContains($search);
+            $params['id'] = SearchQueryHelper::likeContains($search);
+            $params['email'] = SearchQueryHelper::likeContains($search);
         }
 
         if ($admin_id) {
@@ -924,19 +923,22 @@ class Service implements InjectionAwareInterface
             $params['admin_id'] = $admin_id;
         }
 
-        if ($ip !== null && $ip !== '') {
-            $where[] = 'm.ip LIKE :ip';
-            $params['ip'] = '%' . $ip . '%';
+        $ip = is_string($data['ip'] ?? null) ? trim($data['ip']) : '';
+        if ($ip !== '') {
+            $where[] = 'm.ip LIKE :ip ESCAPE \'!\'';
+            $params['ip'] = SearchQueryHelper::likeContains($ip);
         }
 
-        if ($date_from !== null && $date_from !== '') {
+        $date_from = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($date_from !== null) {
             $where[] = 'm.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d 00:00:00', strtotime((string) $date_from));
+            $params['date_from'] = $date_from->format('Y-m-d H:i:s');
         }
 
-        if ($date_to !== null && $date_to !== '') {
+        $date_to = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($date_to !== null) {
             $where[] = 'm.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d 23:59:59', strtotime((string) $date_to));
+            $params['date_to'] = $date_to->format('Y-m-d H:i:s');
         }
 
         if (!empty($where)) {

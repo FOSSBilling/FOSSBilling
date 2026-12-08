@@ -331,21 +331,23 @@ test('testServerGetList', function (): void {
     expect($result['list'])->toBe([['id' => 1]]);
 });
 
-test('testServerCreate', function (): void {
+test('server creation only overrides the provisioning default for an explicit choice', function (string $choice, array $config): void {
     $api = apiEndpoint(new Admin());
     $data = [
         'name' => 'test',
         'ip' => '1.1.1.1',
-        'manager' => 'ServerManagerCode',
+        'manager' => 'CWP',
+        'async_provisioning' => $choice,
     ];
 
     $newServerId = 1;
 
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock
-    ->shouldReceive('createServer')
-    ->atLeast()->once()
-    ->andReturn($newServerId);
+        ->shouldReceive('createServer')
+        ->once()
+        ->with('test', '1.1.1.1', 'CWP', $data + ['config' => $config + ['userprefix' => null, 'tls_verify' => true]])
+        ->andReturn($newServerId);
 
     $di = container();
     $api->setDi($di);
@@ -355,7 +357,10 @@ test('testServerCreate', function (): void {
     $result = $api->server_create($data);
     expect($result)->toBeInt();
     expect($result)->toBe($newServerId);
-});
+})->with([
+    'automatic' => ['auto', []],
+    'disabled' => ['0', ['async_provisioning' => false]],
+]);
 
 test('testServerGet', function (): void {
     $api = apiEndpoint(new Admin());
@@ -538,11 +543,13 @@ test('testServerDeleteActiveStillBlockedWithForce', function (): void {
 
 test('testServerUpdate', function (): void {
     $api = apiEndpoint(new Admin());
-    $data['id'] = 1;
+    $data = ['id' => 1, 'manager' => 'Plesk', 'tls_verify' => '0'];
+    $serverModel = (new ServiceHostingServer())->setManager('Hestia')->setConfig(['async_provisioning' => true, 'userprefix' => 'hosting']);
 
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock
     ->shouldReceive('updateServer')
+    ->with($serverModel, $data + ['config' => ['tls_verify' => false]])
     ->atLeast()->once()
     ->andReturn(true);
     $serviceMock
@@ -550,7 +557,6 @@ test('testServerUpdate', function (): void {
     ->atLeast()->once()
     ->andReturn(new FOSSBilling\Extension\Manager\Custom\Custom([]));
 
-    $serverModel = new ServiceHostingServer();
     $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
     $serverRepo->shouldReceive('find')->atLeast()->once()->andReturn($serverModel);
 

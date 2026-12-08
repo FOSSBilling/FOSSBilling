@@ -1693,7 +1693,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'title' => [
         ['title' => 'titleField'],
-        'LOWER(co.title) LIKE LOWER(:title)',
+        'LOWER(co.title) LIKE LOWER(:title) ESCAPE \'!\'',
         ['title' => '%titleField%'],
     ],
     'period' => [
@@ -1719,7 +1719,7 @@ dataset('searchQueryData', fn (): array => [
     'date_to' => [
         ['date_to' => '2012-12-11'],
         'co.created_at <= :date_to',
-        ['date_to' => date('Y-m-d H:i:s', strtotime('2012-12-11'))],
+        ['date_to' => '2012-12-11 23:59:59'],
     ],
     'search numeric' => [
         ['search' => 120],
@@ -1728,7 +1728,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'search string' => [
         ['search' => 'John'],
-        '(LOWER(c.first_name) LIKE LOWER(:search) OR LOWER(c.last_name) LIKE LOWER(:search) OR LOWER(co.title) LIKE LOWER(:search))',
+        '(LOWER(c.first_name) LIKE LOWER(:search) ESCAPE \'!\' OR LOWER(c.last_name) LIKE LOWER(:search) ESCAPE \'!\' OR LOWER(co.title) LIKE LOWER(:search) ESCAPE \'!\')',
         ['search' => '%John%'],
     ],
     'ids' => [
@@ -1743,7 +1743,7 @@ dataset('searchQueryData', fn (): array => [
     ],
     'meta' => [
         ['meta' => ['param' => 'value']],
-        'WHERE meta.client_order_id = co.id AND meta.name = :meta_name1 AND meta.value LIKE :meta_value1',
+        'WHERE meta.client_order_id = co.id AND meta.name = :meta_name1 AND meta.value LIKE :meta_value1 ESCAPE \'!\'',
         [
             'meta_name1' => 'param',
             'meta_value1' => 'value%',
@@ -1764,6 +1764,37 @@ test('getSearchQuery returns expected query and bindings', function (array $data
     expect($result[0])->toContain($expectedStr);
     expect($result[1])->toEqual($expectedParams);
 })->with('searchQueryData');
+
+test('getSearchQuery ignores malformed dates', function (): void {
+    $di = container();
+
+    $svc = new Service();
+    $svc->setDi($di);
+
+    [$query, $bindings] = $svc->getSearchQuery([
+        'created_at' => '2026-02-30',
+        'date_from' => 'garbage',
+        'date_to' => ['2026-01-15'],
+    ]);
+
+    expect($query)->not->toContain('WHERE')
+        ->and($query)->not->toContain('co.created_at >=')
+        ->and($query)->not->toContain('co.created_at <=')
+        ->and($bindings)->toBe([]);
+});
+
+test('getSearchQuery treats blank search input as no filter', function (): void {
+    $di = container();
+
+    $svc = new Service();
+    $svc->setDi($di);
+
+    [$query, $bindings] = $svc->getSearchQuery(['search' => '   ']);
+
+    expect($query)->not->toContain('WHERE')
+        ->and($query)->not->toContain('LOWER(c.first_name)')
+        ->and($bindings)->toBe([]);
+});
 
 test('getSearchQuery keeps client scope when action required filter is used', function (): void {
     $di = container();

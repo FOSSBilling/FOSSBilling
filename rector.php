@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Rector\Caching\ValueObject\Storage\FileCacheStorage;
 use Rector\CodingStyle\Rector\ArrowFunction\ArrowFunctionDelegatingCallToFirstClassCallableRector;
 use Rector\Config\RectorConfig;
+use Rector\Renaming\Rector\Name\RenameClassRector;
 use Rector\TypeDeclaration\Rector\ArrowFunction\AddArrowFunctionReturnTypeRector;
 
 return RectorConfig::configure()
@@ -31,6 +32,17 @@ return RectorConfig::configure()
         // lazy evaluation, which throws for a closure derived from a first-class
         // callable reference to a plain function (no scope to rebind).
         ArrowFunctionDelegatingCallToFirstClassCallableRector::class => [
+            __DIR__ . '/tests',
+            __DIR__ . '/src/modules/*/tests/*',
+        ],
+        // DBAL 4.0 renamed SqlitePlatform to SQLitePlatform — a case-only
+        // change. RenameClassRector matches it case-insensitively, so it also
+        // rewrites the already-correct SQLitePlatform (as FQ), which
+        // PHP-CS-Fixer then shortens back to the import. No spelling passes
+        // both tools, blocking any PR that touches such a file (e.g. Invoice,
+        // Order and Activity ServiceTests). Zero old-spelling usages remain,
+        // so skipping renames in tests loses nothing.
+        RenameClassRector::class => [
             __DIR__ . '/tests',
             __DIR__ . '/src/modules/*/tests/*',
         ],

@@ -14,6 +14,7 @@ namespace Box\Mod\Invoice\Repository;
 use Box\Mod\Invoice\Entity\Subscription;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class SubscriptionRepository extends EntityRepository
@@ -79,15 +80,25 @@ class SubscriptionRepository extends EntityRepository
         }
 
         $dateFrom = $data['date_from'] ?? null;
-        if ($dateFrom) {
-            $timestamp = ctype_digit((string) $dateFrom) ? (int) $dateFrom : strtotime($dateFrom . ' 00:00:00');
-            $qb->andWhere('s.createdAt >= :date_from')->setParameter('date_from', date('Y-m-d H:i:s', $timestamp));
+        $from = null;
+        if (is_int($dateFrom) || (is_string($dateFrom) && ctype_digit(trim($dateFrom)))) {
+            $from = (new \DateTimeImmutable())->setTimestamp((int) $dateFrom);
+        } elseif (is_string($dateFrom)) {
+            $from = SearchQueryHelper::parseDate(trim($dateFrom), '00:00:00');
+        }
+        if ($from !== null) {
+            $qb->andWhere('s.createdAt >= :date_from')->setParameter('date_from', $from->format('Y-m-d H:i:s'));
         }
 
         $dateTo = $data['date_to'] ?? null;
-        if ($dateTo) {
-            $timestamp = ctype_digit((string) $dateTo) ? (int) $dateTo : strtotime($dateTo . ' 23:59:59');
-            $qb->andWhere('s.createdAt <= :date_to')->setParameter('date_to', date('Y-m-d H:i:s', $timestamp));
+        $to = null;
+        if (is_int($dateTo) || (is_string($dateTo) && ctype_digit(trim($dateTo)))) {
+            $to = (new \DateTimeImmutable())->setTimestamp((int) $dateTo);
+        } elseif (is_string($dateTo)) {
+            $to = SearchQueryHelper::parseDate(trim($dateTo), '23:59:59');
+        }
+        if ($to !== null) {
+            $qb->andWhere('s.createdAt <= :date_to')->setParameter('date_to', $to->format('Y-m-d H:i:s'));
         }
 
         $search = $data['search'] ?? null;

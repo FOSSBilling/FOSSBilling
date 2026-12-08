@@ -6,6 +6,8 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
+// cspell:words usertype
+
 function invokeDirectadminParseResponse(FOSSBilling\Extension\Manager\Directadmin\Directadmin $manager, string $data): array
 {
     $reflection = new ReflectionClass($manager);
@@ -14,9 +16,9 @@ function invokeDirectadminParseResponse(FOSSBilling\Extension\Manager\Directadmi
     return $method->invokeArgs($manager, [$data]);
 }
 
-function createDirectadminManager(HttpClientInterface $httpClient): FOSSBilling\Extension\Manager\Directadmin\Directadmin
+function createDirectadminManager(HttpClientInterface $httpClient, array $options = []): FOSSBilling\Extension\Manager\Directadmin\Directadmin
 {
-    return new class(['host' => 'directadmin.example.com', 'username' => 'admin', 'password' => 'secret'], $httpClient) extends FOSSBilling\Extension\Manager\Directadmin\Directadmin {
+    return new class($options + ['host' => 'directadmin.example.com', 'username' => 'admin', 'password' => 'secret'], $httpClient) extends FOSSBilling\Extension\Manager\Directadmin\Directadmin {
         public function __construct(array $options, private readonly HttpClientInterface $httpClient)
         {
             parent::__construct($options);
@@ -292,3 +294,133 @@ test('user packages are fetched with a GET request', function (): void {
         ->and(parse_url($requests[0]['url'], PHP_URL_PATH))->toBe('/CMD_API_PACKAGES_USER')
         ->and($requests[0]['url'])->not->toContain('?');
 });
+
+function directadminProvisioningAccount(bool $reseller = false): FOSSBilling\Core\Extension\Contract\Server\Account
+{
+    return (new FOSSBilling\Core\Extension\Contract\Server\Account())
+        ->setUsername('example')
+        ->setDomain('example.com')
+        ->setPassword('test-password')
+        ->setReseller($reseller)
+        ->setClient((new FOSSBilling\Core\Extension\Contract\Server\Client())->setEmail('client@example.com'))
+        ->setPackage((new FOSSBilling\Core\Extension\Contract\Server\Package())->setName('standard'));
+}
+
+test('DirectAdmin preflight rejects an existing account', function (): void {
+    $manager = createDirectadminManager(new MockHttpClient(new MockResponse(
+        'username=example&domain=example.com&creator=admin&usertype=user&package=standard',
+    )));
+
+    expect(fn () => $manager->prepareAccountCreation(directadminProvisioningAccount()))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'already exists');
+});
+
+test('DirectAdmin recovers a matching account without repeating creation', function (bool $reseller, string $package): void {
+    $lookups = [];
+    $httpClient = new MockHttpClient(function (string $method, string $url) use (&$lookups, $reseller, $package): MockResponse {
+        expect($method)->toBe('GET');
+        $command = basename((string) parse_url($url, PHP_URL_PATH));
+        $lookups[] = $command;
+
+        return new MockResponse(match ($command) {
+            'CMD_API_SHOW_USER_CONFIG' => http_build_query([
+                'username' => 'example', 'domain' => 'example.com', 'creator' => 'admin',
+                'usertype' => $reseller ? 'reseller' : 'user', 'package' => $package,
+                'quota' => '100', 'bandwidth' => 'unlimited',
+            ]),
+            'CMD_API_DOMAIN_OWNERS' => 'example.com=example',
+            'CMD_API_PACKAGES_USER', 'CMD_API_PACKAGES_RESELLER' => 'error=0',
+        });
+    });
+    $manager = createDirectadminManager($httpClient);
+    $account = directadminProvisioningAccount($reseller);
+    $account->getPackage()->setQuota('0100.00')->setBandwidth('unlimited');
+
+    $manager->resumeAccountProvisioning($account, 'create');
+
+    expect($lookups)->toContain('CMD_API_SHOW_USER_CONFIG', 'CMD_API_DOMAIN_OWNERS');
+    if ($package === 'custom') {
+        expect($lookups)->toContain($reseller ? 'CMD_API_PACKAGES_RESELLER' : 'CMD_API_PACKAGES_USER');
+    }
+})->with([[false, 'standard'], [true, 'standard'], [false, 'custom'], [true, 'custom']]);
+
+test('DirectAdmin does not write when a lookup is unverifiable or describes a different account', function (string $config, string $domainOwner, bool $namedPackageExists = true): void {
+    $httpClient = new MockHttpClient(static fn (string $method, string $url): MockResponse => new MockResponse(match (basename((string) parse_url($url, PHP_URL_PATH))) {
+        'CMD_API_SHOW_USER_CONFIG' => $config,
+        'CMD_API_USER_EXISTS' => 'error=0&exists=1',
+        'CMD_API_DOMAIN_OWNERS' => $domainOwner,
+        'CMD_API_PACKAGES_USER' => $namedPackageExists ? 'list%5B%5D=standard' : '',
+    }));
+    $manager = createDirectadminManager($httpClient);
+    $account = directadminProvisioningAccount();
+    $account->getPackage()->setQuota('100');
+
+    expect(fn () => $manager->resumeAccountProvisioning($account, 'create'))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class);
+})->with([
+    'partial record' => ['username=example&domain=example.com', 'example.com=example'],
+    'wrong creator' => ['username=example&domain=example.com&creator=someone&usertype=user&package=standard', 'example.com=example'],
+    'wrong account type' => ['username=example&domain=example.com&creator=admin&usertype=reseller&package=standard', 'example.com=example'],
+    'wrong package' => ['username=example&domain=example.com&creator=admin&usertype=user&package=other', 'example.com=example'],
+    'wrong custom limit' => ['username=example&domain=example.com&creator=admin&usertype=user&package=custom&quota=25', 'example.com=example', false],
+    'missing custom limit' => ['username=example&domain=example.com&creator=admin&usertype=user&package=custom', 'example.com=example', false],
+    'domain conflict' => ['username=example&domain=example.com&creator=admin&usertype=user&package=standard', 'example.com=someone'],
+    'provider error' => ['error=1&text=Internal+error', 'error=1&text=Cannot+find+that+domain'],
+    'admin cannot read existing account' => ['error=1&text=Unable+to+show+user&details=Error+reading+their+user+files', 'error=1&text=Cannot+find+that+domain'],
+]);
+
+test('DirectAdmin retries only the saved identity and requires an explicit create success', function (bool $reseller, string $reply, bool $success): void {
+    $creates = [];
+    $httpClient = new MockHttpClient(function (string $method, string $url, array $options) use (&$creates, $reseller, $reply): MockResponse {
+        $command = basename((string) parse_url($url, PHP_URL_PATH));
+        if ($method === 'POST') {
+            parse_str($options['body'], $fields);
+            $creates[] = [$command, $fields];
+
+            return new MockResponse($reply);
+        }
+
+        return new MockResponse(match ($command) {
+            'CMD_API_SHOW_USER_CONFIG' => $reseller
+                ? 'error=1&text=Unable+to+show+user&details=Error+reading+their+user+files'
+                : 'error=1&text=Cannot+show+user&details=You+don%27t+have+control+over+that+user',
+            'CMD_API_USER_EXISTS' => 'error=0&exists=0',
+            'CMD_API_DOMAIN_OWNERS' => 'error=1&text=Cannot+find+that+domain&details=',
+            'CMD_API_PACKAGES_USER', 'CMD_API_PACKAGES_RESELLER' => 'list%5B%5D=standard',
+            'CMD_API_SHOW_RESELLER_IPS' => 'list%5B%5D=2001%3Adb8%3A%3A10',
+        });
+    });
+    $manager = createDirectadminManager($httpClient);
+    $account = directadminProvisioningAccount($reseller);
+
+    expect($manager->prepareAccountCreation($account))->toBeTrue();
+    if ($success) {
+        $manager->resumeAccountProvisioning($account, 'create');
+    } else {
+        expect(fn () => $manager->resumeAccountProvisioning($account, 'create'))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class);
+    }
+
+    expect($creates)->toHaveCount(1)
+        ->and($creates[0][0])->toBe($reseller ? 'CMD_API_ACCOUNT_RESELLER' : 'CMD_API_ACCOUNT_USER')
+        ->and($creates[0][1])->toMatchArray([
+            'username' => 'example', 'domain' => 'example.com', 'package' => 'standard',
+            'ip' => $reseller ? 'shared' : '2001:db8::10', 'notify' => 'no',
+        ]);
+})->with([
+    'user success' => [false, 'error=0', true],
+    'reseller success' => [true, 'error=0', true],
+    'existing domain' => [false, 'error=1&text=Cannot+Create+Account&details=That+domain+already+exists', false],
+    'existing username' => [false, 'error=1&text=Cannot+Create+Account&details=That+username+already+exists+on+the+system', false],
+    'uncertain response' => [false, '', false],
+]);
+
+test('DirectAdmin brackets IPv6 literals in panel and API URLs', function (string $host): void {
+    $manager = createDirectadminManager(new MockHttpClient(static function (string $method, string $url, array $options): MockResponse {
+        expect($url)->toBe('https://[2001:db8::10]:2222/CMD_API_LOGIN_KEYS');
+        parse_str($options['body'], $fields);
+        expect($fields['redirect-url'])->toBe('https://[2001:db8::10]:2222');
+
+        return new MockResponse(http_build_query(['error' => '0', 'details' => 'https://login.example.com']));
+    }), ['host' => $host, 'secure' => true]);
+
+    expect($manager->getLoginUrl())->toBe('https://[2001:db8::10]:2222')
+        ->and($manager->getLoginUrl(directadminProvisioningAccount()))->toBe('https://login.example.com');
+})->with(['2001:db8::10', '[2001:db8::10]']);

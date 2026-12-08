@@ -15,7 +15,7 @@ use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use FOSSBilling\Core\Jobs\JobQueue;
 
-/** Schema mapping for the Doctrine Messenger transport, which owns all access to these rows. */
+/** Schema mapping for the Doctrine Messenger transport, which owns all writes to these rows. */
 #[ORM\Entity(readOnly: true)]
 #[ORM\Table(name: JobQueue::TABLE)]
 #[ORM\Index(columns: ['queue_name', 'available_at', 'delivered_at', 'id'])]

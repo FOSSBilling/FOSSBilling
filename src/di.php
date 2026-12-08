@@ -109,7 +109,7 @@ $di['job_handlers'] = $di->factory(static fn (Pimple\Container $container): arra
     $container['mod_service'],
 ));
 $di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(
-    $container['em'],
+    static fn (): Doctrine\ORM\EntityManagerInterface => $container['em'],
     $container['job_handlers'],
     (new Logger())->addWriter(new LogFactory())->withChannel('cron'),
 ));

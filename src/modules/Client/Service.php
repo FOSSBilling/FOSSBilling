@@ -26,10 +26,10 @@ use Box\Mod\Client\Repository\ClientGroupMembershipRepository;
 use Box\Mod\Client\Repository\ClientGroupRepository;
 use Box\Mod\Client\Repository\ClientPasswordResetRepository;
 use Box\Mod\Client\Repository\ClientRepository;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 use Box\Mod\Staff\Entity\Admin;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\I18n\I18n;
 use FOSSBilling\Core\SortOptions;
@@ -381,11 +381,7 @@ class Service implements InjectionAwareInterface
                 LEFT JOIN client as c on ach.client_id = c.id ';
 
         $id = $data['id'] ?? null;
-        $search = $data['search'] ?? null;
         $client_id = $data['client_id'] ?? null;
-        $ip = $data['ip'] ?? null;
-        $date_from = $data['date_from'] ?? null;
-        $date_to = $data['date_to'] ?? null;
 
         $where = [];
         $params = [];
@@ -395,12 +391,13 @@ class Service implements InjectionAwareInterface
             $params['event_id'] = (int) $id;
         }
 
-        if ($search) {
-            $where[] = '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR c.email LIKE :email OR c.id LIKE :id)';
-            $params['first_name'] = '%' . $search . '%';
-            $params['last_name'] = '%' . $search . '%';
-            $params['email'] = '%' . $search . '%';
-            $params['id'] = $search;
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $where[] = '(c.first_name LIKE :first_name ESCAPE \'!\' OR c.last_name LIKE :last_name ESCAPE \'!\' OR c.email LIKE :email ESCAPE \'!\' OR c.id LIKE :id ESCAPE \'!\')';
+            $params['first_name'] = SearchQueryHelper::likeContains($search);
+            $params['last_name'] = SearchQueryHelper::likeContains($search);
+            $params['email'] = SearchQueryHelper::likeContains($search);
+            $params['id'] = SearchQueryHelper::escapeLike($search);
         }
 
         if ($client_id) {
@@ -408,19 +405,22 @@ class Service implements InjectionAwareInterface
             $params['client_id'] = $client_id;
         }
 
-        if ($ip !== null && $ip !== '') {
-            $where[] = 'ach.ip LIKE :ip';
-            $params['ip'] = '%' . $ip . '%';
+        $ip = is_string($data['ip'] ?? null) ? trim($data['ip']) : '';
+        if ($ip !== '') {
+            $where[] = 'ach.ip LIKE :ip ESCAPE \'!\'';
+            $params['ip'] = SearchQueryHelper::likeContains($ip);
         }
 
-        if ($date_from !== null && $date_from !== '') {
+        $date_from = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($date_from !== null) {
             $where[] = 'ach.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d 00:00:00', strtotime((string) $date_from));
+            $params['date_from'] = $date_from->format('Y-m-d H:i:s');
         }
 
-        if ($date_to !== null && $date_to !== '') {
+        $date_to = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($date_to !== null) {
             $where[] = 'ach.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d 23:59:59', strtotime((string) $date_to));
+            $params['date_to'] = $date_to->format('Y-m-d H:i:s');
         }
 
         if (!empty($where)) {
@@ -1071,29 +1071,15 @@ class Service implements InjectionAwareInterface
         return $client->getId();
     }
 
-    /*
-     * Prunes the `client_password_reset` table of reset requests older than 15 minutes
-     *
-     * @return void
-     */
-    #[AsEventListener]
-    public function removeExpiredPasswordResetRequests(BeforeAdminCronRunEvent $event): void
+    /** Prune stored reset requests after their 15-minute lifetime. */
+    public function expirePasswordReminders(): void
     {
-        $di = $this->di ?? throw new \LogicException('The Client service dependency injection container has not been set.');
-
-        try {
-            $cutoff = new \DateTimeImmutable('-900 seconds');
-            $this->clientPasswordResetRepository
-                ->createQueryBuilder('r')
-                ->delete()
-                ->where('r.createdAt < :cutoff')
-                ->setParameter('cutoff', $cutoff)
-                ->getQuery()
-                ->execute();
-        } catch (\Exception $e) {
-            if (!\FOSSBilling\Core\System\Environment::isTesting()) {
-                $di['logger']->error($e->getMessage());
-            }
-        }
+        $this->clientPasswordResetRepository
+            ->createQueryBuilder('r')
+            ->delete()
+            ->where('r.createdAt < :cutoff')
+            ->setParameter('cutoff', new \DateTimeImmutable('-15 minutes'))
+            ->getQuery()
+            ->execute();
     }
 }

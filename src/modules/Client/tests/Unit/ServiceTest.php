@@ -15,7 +15,6 @@ use Box\Mod\Client\Event\AfterClientSignUpEvent;
 use Box\Mod\Client\Event\BeforeAdminClientCreateEvent;
 use Box\Mod\Client\Event\BeforeClientPasswordResetEvent;
 use Box\Mod\Client\Event\BeforeClientSignUpEvent;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
@@ -27,25 +26,6 @@ test('getDi returns dependency injection container', function (): void {
     $service->setDi($di);
     $getDi = $service->getDi();
     expect($getDi)->toEqual($di);
-});
-
-test('removes expired password reset requests on typed before cron event', function (): void {
-    $query = Mockery::mock(Doctrine\ORM\Query::class)->shouldIgnoreMissing();
-    $query->shouldReceive('execute')->once()->andReturn(1);
-
-    $queryBuilder = Mockery::mock(Doctrine\ORM\QueryBuilder::class)->shouldIgnoreMissing();
-    $queryBuilder->shouldReceive('delete')->once()->andReturnSelf();
-    $queryBuilder->shouldReceive('where')->once()->with('r.createdAt < :cutoff')->andReturnSelf();
-    $queryBuilder->shouldReceive('setParameter')->once()->with('cutoff', Mockery::type(DateTimeImmutable::class))->andReturnSelf();
-    $queryBuilder->shouldReceive('getQuery')->once()->andReturn($query);
-
-    $di = container();
-    $passwordResetRepository = $di['em']->getRepository(Box\Mod\Client\Entity\ClientPasswordReset::class);
-    $passwordResetRepository->shouldReceive('createQueryBuilder')->once()->with('r')->andReturn($queryBuilder);
-
-    $service = new Box\Mod\Client\Service();
-    $service->setDi($di);
-    $service->removeExpiredPasswordResetRequests(new BeforeAdminCronRunEvent());
 });
 
 test('password_reset_valid dispatches a safe event without exposing the reset hash', function (): void {
@@ -322,7 +302,7 @@ dataset('searchHistoryQueryData', [
     [[], 'SELECT ach.*, c.first_name, c.last_name, c.email', []],
     [
         ['search' => 'sameValue'],
-        '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR c.email LIKE :email OR c.id LIKE :id)',
+        '(c.first_name LIKE :first_name ESCAPE \'!\' OR c.last_name LIKE :last_name ESCAPE \'!\' OR c.email LIKE :email ESCAPE \'!\' OR c.id LIKE :id ESCAPE \'!\')',
         [
             'first_name' => '%sameValue%',
             'last_name' => '%sameValue%',
@@ -368,6 +348,20 @@ test('getHistorySearchQuery applies allowlisted sort', function (): void {
 
     [$invalidSql] = $service->getHistorySearchQuery(['sort' => 'client_id']);
     expect($invalidSql)->toContain('ORDER BY ach.id desc');
+});
+
+test('getHistorySearchQuery ignores malformed dates', function (): void {
+    $service = new Box\Mod\Client\Service();
+    $di = container();
+
+    $service->setDi($di);
+
+    [$sql, $params] = $service->getHistorySearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    expect($sql)->not->toContain('ach.created_at >=')
+        ->and($sql)->not->toContain('ach.created_at <=')
+        ->and($params)->not->toHaveKey('date_from')
+        ->and($params)->not->toHaveKey('date_to');
 });
 
 test('counter returns array', function (): void {

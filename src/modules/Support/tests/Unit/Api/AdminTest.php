@@ -354,49 +354,15 @@ test('ticket create', function (): void {
     expect($result)->toEqual($randID);
 });
 
-test('batch ticket auto close', function (): void {
+test('the manual auto-close action still runs the sweep and ticket maintenance', function (): void {
     $api = apiEndpoint(new Box\Mod\Support\Api\Admin());
-    $ticket = new SupportTicket();
-    Tests\Helpers\setEntityId($ticket, 1);
-
-    $serviceMock = Mockery::mock(Box\Mod\Support\Service::class)->makePartial();
-    $serviceMock->shouldReceive('getExpired')->atLeast()->once()
-        ->andReturn([['id' => 1], ['id' => 2]]);
-    $serviceMock->shouldReceive('getTicketById')->atLeast()->once()
-        ->andReturn($ticket);
-    $serviceMock->shouldReceive('autoClose')->atLeast()->once()
-        ->andReturn(true);
+    $serviceMock = Mockery::mock(Box\Mod\Support\Service::class);
+    $serviceMock->shouldReceive('closeExpiredTickets')->once()->ordered();
+    $serviceMock->shouldReceive('runTicketMaintenance')->once()->ordered();
 
     $api->setService($serviceMock);
-    $di = container();
-    $di['logger'] = $this->createStub(FOSSBilling\Core\Logging\Logger::class);
-    $api->setDi($di);
 
-    $result = $api->batch_ticket_auto_close([]);
-
-    expect($result)->toBeTrue();
-});
-
-test('batch ticket auto close not closed', function (): void {
-    $api = apiEndpoint(new Box\Mod\Support\Api\Admin());
-    $ticket = new SupportTicket();
-    Tests\Helpers\setEntityId($ticket, 1);
-
-    $serviceMock = Mockery::mock(Box\Mod\Support\Service::class)->makePartial();
-    $serviceMock->shouldReceive('getExpired')->atLeast()->once()
-        ->andReturn([['id' => 1], ['id' => 2]]);
-    $serviceMock->shouldReceive('getTicketById')->atLeast()->once()
-        ->andReturn($ticket);
-    $serviceMock->shouldReceive('autoClose')->atLeast()->once();
-
-    $api->setService($serviceMock);
-    $di = container();
-    $di['logger'] = $this->createStub(FOSSBilling\Core\Logging\Logger::class);
-    $api->setDi($di);
-
-    $result = $api->batch_ticket_auto_close([]);
-
-    expect($result)->toBeTrue();
+    expect($api->batch_ticket_auto_close([]))->toBeTrue();
 });
 
 test('ticket get statuses', function (): void {

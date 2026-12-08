@@ -371,6 +371,16 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
     public function action_renew(Order $order): bool
     {
         $model = $this->_getOrderService($order);
+
+        // Ask the registrar for the years the renewal invoice billed.
+        // The flush is intentionally unscoped: ORM 3 removed single-entity
+        // flush, so persisting the period change means flushing everything.
+        $years = $this->di['mod_service']('Product')->getDomainRenewalYears($order);
+        if ($years !== null && $model->getPeriod() !== $years) {
+            $model->setPeriod($years);
+            $this->di['em']->flush();
+        }
+
         // @adapterAction
         [$domain, $adapter] = $this->_getD($model);
         $adapter->renewDomain($domain);

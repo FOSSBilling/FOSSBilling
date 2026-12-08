@@ -18,6 +18,7 @@ use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
 use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class InvoiceRepository extends EntityRepository
@@ -97,50 +98,46 @@ class InvoiceRepository extends EntityRepository
             $qb->andWhere('i.clientId = :client_id')->setParameter('client_id', (int) $clientId);
         }
 
-        $client = $data['client'] ?? null;
-        if ($client) {
-            $qb->andWhere('i.clientId IN (SELECT c.id FROM ' . Client::class . ' c WHERE c.firstName LIKE :client_search OR c.lastName LIKE :client_search OR c.id = :client OR c.email = :client)')
-                ->setParameter('client_search', $client . '%')
+        $client = is_string($data['client'] ?? null) ? trim($data['client']) : '';
+        if ($client !== '') {
+            $qb->andWhere('i.clientId IN (SELECT c.id FROM ' . Client::class . ' c WHERE c.firstName LIKE :client_search ESCAPE \'!\' OR c.lastName LIKE :client_search ESCAPE \'!\' OR c.id = :client OR c.email = :client)')
+                ->setParameter('client_search', SearchQueryHelper::escapeLike($client) . '%')
                 ->setParameter('client', $client);
         }
 
-        $createdAt = $data['created_at'] ?? null;
-        if ($createdAt) {
-            $day = date('Y-m-d', (int) strtotime((string) $createdAt));
-            $nextDay = date('Y-m-d', (int) strtotime($createdAt . ' +1 day'));
+        $createdAt = SearchQueryHelper::parseDate($data['created_at'] ?? null, '00:00:00');
+        if ($createdAt !== null) {
             $qb->andWhere('i.createdAt >= :created_at_start AND i.createdAt < :created_at_end')
-                ->setParameter('created_at_start', $day . ' 00:00:00')
-                ->setParameter('created_at_end', $nextDay . ' 00:00:00');
+                ->setParameter('created_at_start', $createdAt->format('Y-m-d H:i:s'))
+                ->setParameter('created_at_end', $createdAt->modify('+1 day')->format('Y-m-d H:i:s'));
         }
 
-        $dateFrom = $data['date_from'] ?? null;
-        if ($dateFrom) {
+        $dateFrom = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('i.createdAt >= :date_from')
-                ->setParameter('date_from', date('Y-m-d H:i:s', (int) strtotime((string) $dateFrom)));
+                ->setParameter('date_from', $dateFrom->format('Y-m-d H:i:s'));
         }
 
-        $dateTo = $data['date_to'] ?? null;
-        if ($dateTo) {
+        $dateTo = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('i.createdAt <= :date_to')
-                ->setParameter('date_to', date('Y-m-d H:i:s', (int) strtotime($dateTo . ' 23:59:59')));
+                ->setParameter('date_to', $dateTo->format('Y-m-d H:i:s'));
         }
 
-        $paidAt = $data['paid_at'] ?? null;
-        if ($paidAt) {
-            $day = date('Y-m-d', (int) strtotime((string) $paidAt));
-            $nextDay = date('Y-m-d', (int) strtotime($paidAt . ' +1 day'));
+        $paidAt = SearchQueryHelper::parseDate($data['paid_at'] ?? null, '00:00:00');
+        if ($paidAt !== null) {
             $qb->andWhere('i.paidAt >= :paid_at_start AND i.paidAt < :paid_at_end')
-                ->setParameter('paid_at_start', $day . ' 00:00:00')
-                ->setParameter('paid_at_end', $nextDay . ' 00:00:00');
+                ->setParameter('paid_at_start', $paidAt->format('Y-m-d H:i:s'))
+                ->setParameter('paid_at_end', $paidAt->modify('+1 day')->format('Y-m-d H:i:s'));
         }
 
-        $search = $data['search'] ?? null;
-        if ($search) {
-            $searchNumeric = (int) preg_replace('/[^0-9]/', '', (string) $search);
-            $qb->andWhere('(i.id = :search_numeric_id OR i.nr LIKE :search_like OR i.id LIKE :search OR i.id IN (SELECT IDENTITY(ii.invoice) FROM ' . InvoiceItem::class . ' ii WHERE ii.title LIKE :search_like))')
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $searchNumeric = (int) preg_replace('/[^0-9]/', '', $search);
+            $qb->andWhere('(i.id = :search_numeric_id OR i.nr LIKE :search_like ESCAPE \'!\' OR i.id LIKE :search ESCAPE \'!\' OR i.id IN (SELECT IDENTITY(ii.invoice) FROM ' . InvoiceItem::class . ' ii WHERE ii.title LIKE :search_like ESCAPE \'!\'))')
                 ->setParameter('search_numeric_id', $searchNumeric)
-                ->setParameter('search_like', '%' . $search . '%')
-                ->setParameter('search', $search);
+                ->setParameter('search_like', SearchQueryHelper::likeContains($search))
+                ->setParameter('search', SearchQueryHelper::escapeLike($search));
         }
 
         $sort = SortOptions::fromArray($data, [
@@ -189,7 +186,7 @@ class InvoiceRepository extends EntityRepository
             ->setParameter('client_ids', $clientIds)
             ->setParameter('unpaid', Invoice::STATUS_UNPAID)
             ->setParameter('deposit', InvoiceItem::TYPE_DEPOSIT)
-            ->orderBy('i.id', 'ASC');
+            ->orderBy('i.id', \SortDirection::Ascending);
 
         if ($exceptInvoiceId > 0) {
             $qb->andWhere('i.id != :except_id')

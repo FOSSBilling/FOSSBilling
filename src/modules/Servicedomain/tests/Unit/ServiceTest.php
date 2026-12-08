@@ -646,14 +646,51 @@ test('renews action', function (): void {
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once();
 
+    $productServiceMock = Mockery::mock(Box\Mod\Product\Service::class);
+    $productServiceMock->shouldReceive('getDomainRenewalYears')->once()->andReturnNull();
+
     $di = container();
-    $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
+    $di['mod_service'] = $di->protect(fn ($name) => $name === 'Product' ? $productServiceMock : $orderServiceMock);
     $serviceMock->setDi($di);
 
     $order = createEntity(Order::class, ['client_id' => 1]);
     $result = $serviceMock->action_renew($order);
 
     expect($result)->toBeTrue();
+});
+
+test('renews a domain for the years of its order', function (): void {
+    $domainModel = new ServiceDomain();
+    $domainModel->setRegistrar(new TldRegistrar());
+    $domainModel->setAction('register');
+    $domainModel->setPeriod(1);
+
+    $orderServiceMock = Mockery::mock(OrderService::class);
+    $orderServiceMock->shouldReceive('getOrderService')->andReturn($domainModel);
+
+    $productServiceMock = Mockery::mock(Box\Mod\Product\Service::class);
+    $productServiceMock->shouldReceive('getDomainRenewalYears')->once()->andReturn(2);
+
+    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock->shouldReceive('renewDomain')->once();
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('_getD')->once()->andReturnUsing(function (ServiceDomain $model) use ($registrarAdapterMock): array {
+        expect($model->getPeriod())->toBe(2);
+
+        return [(new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setRegistrationPeriod($model->getPeriod()), $registrarAdapterMock];
+    });
+    $serviceMock->shouldReceive('syncWhois')->once();
+
+    $di = container();
+    $di['em']->shouldReceive('flush')->once();
+    $di['mod_service'] = $di->protect(fn ($name) => $name === 'Product' ? $productServiceMock : $orderServiceMock);
+    $serviceMock->setDi($di);
+
+    $order = createEntity(Order::class, ['client_id' => 1, 'period' => '2Y']);
+
+    expect($serviceMock->action_renew($order))->toBeTrue()
+        ->and($domainModel->getPeriod())->toBe(2);
 });
 
 test('throws exception when renewing without order service', function (): void {

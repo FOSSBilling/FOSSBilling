@@ -64,6 +64,16 @@ test('failed renewal actions offer registrar review only for zero-priced domains
     expect(str_contains($html, 'Retry free renewal'))->toBe($productType === 'domain' && $price === 0.0);
 })->with([['domain', 0.0], ['hosting', 0.0], ['domain', 10.0]]);
 
+test('a paid renewal keeps its retry label', function (): void {
+    $source = (new Filesystem())->readFile(PATH_MODS . '/Invoice/templates/admin/mod_invoice_failed_items.html.twig');
+    $start = strpos($source, '{% if item.renewal_outcome');
+    $end = strpos($source, '{% endif %}', $start) + strlen('{% endif %}');
+    $html = invoiceReviewTemplate(substr($source, $start, $end - $start))->render('fragment', [
+        'item' => ['id' => 1, 'renewal_outcome' => 'pending'],
+    ]);
+    expect($html)->toContain('>Approve one retry</a>');
+});
+
 test('gateway fee badges use supplied quotes and quote failure keeps invoice rendering available', function (bool $available): void {
     $source = (new Filesystem())->readFile(PATH_MODS . '/Invoice/templates/client/mod_invoice_invoice.html.twig');
     $start = strpos($source, '{% if gateway_fees is not null %}');

@@ -4322,3 +4322,46 @@ test('domain waits for eligible paid hosting setup across invoices without grant
     'unrelated domain' => ['paid', 'pending_setup', false, 7, false],
     'another client invoice' => ['paid', 'pending_setup', true, 8, false],
 ]);
+
+test('a domain order renews for the years of its period', function (?string $period, ?int $years): void {
+    $service = new Service();
+    $di = container();
+    $di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
+    $service->setDi($di);
+
+    $order = createEntity(Order::class, ['period' => $period]);
+
+    expect($service->getDomainRenewalYears($order))->toBe($years);
+})->with([
+    'years' => ['2Y', 2],
+    'one year' => ['1Y', 1],
+    'whole years in months' => ['24M', 2],
+    'part of a year' => ['6M', null],
+    'weeks' => ['2W', null],
+    'no period' => [null, null],
+    'empty' => ['', null],
+    'invalid' => ['XY', null],
+]);
+
+test('a domain renewal config uses the years of the order period', function (?string $period, string $expectedPeriod): void {
+    $service = new Service();
+    $di = container();
+    $di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
+    $service->setDi($di);
+
+    $order = createEntity(Order::class, [
+        'period' => $period,
+        'config' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com', 'period' => '1Y'],
+    ]);
+
+    $config = $service->getDomainRenewalConfig($order);
+
+    expect($config['period'])->toBe($expectedPeriod)
+        ->and($config['register_sld'])->toBe('example');
+})->with([
+    'two years' => ['2Y', '2Y'],
+    'one year' => ['1Y', '1Y'],
+    'whole years in months' => ['24M', '2Y'],
+    'part of a year keeps config' => ['6M', '1Y'],
+    'no period keeps config' => [null, '1Y'],
+]);

@@ -12,6 +12,9 @@ declare(strict_types=1);
 use Box\Mod\Cron\Commands\RunJobs;
 use Box\Mod\Cron\Entity\JobMessage;
 use Box\Mod\Extension\Entity\Extension;
+use Box\Mod\Support\Entity\SupportTicket;
+use Box\Mod\Support\Job\CloseExpiredTickets;
+use Box\Mod\Support\ServiceJobs as SupportJobs;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\ORM\Tools\SchemaTool;
@@ -201,16 +204,77 @@ test('the worker finishes the current job and leaves the next queued when its ti
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message WHERE delivered_at IS NULL'))->toBe(1);
 });
 
+test('the Support sweep closes tickets before escalation and recovers after a failed close', function (): void {
+    $db = $this->connection;
+    $db->insert('support_helpdesk', ['id' => 1, 'close_after' => 24]);
+    foreach ([1, 2, 3] as $id) {
+        $db->insert('support_ticket', [
+            'id' => $id,
+            'support_helpdesk_id' => 1,
+            'status' => SupportTicket::STATUS_ONHOLD,
+            'updated_at' => $id === 3 ? date('Y-m-d H:i:s') : '2000-01-01 00:00:00',
+        ]);
+    }
+    foreach ([2, 3] as $id) {
+        $db->insert('support_ticket_message', ['support_ticket_id' => $id, 'created_at' => '2000-01-01 00:00:00']);
+    }
+    $db->insert('support_escalation_rule', [
+        'name' => 'Reopen awaiting tickets',
+        'helpdesks' => '[]',
+        'statuses' => '["on_hold"]',
+        'priorities' => '[]',
+        'minutes' => 60,
+        'new_status' => SupportTicket::STATUS_OPEN,
+        'new_priority' => '',
+        'notify' => '[]',
+        'reply' => '',
+        'created_at' => '2000-01-01 00:00:00',
+        'updated_at' => '2000-01-01 00:00:00',
+    ]);
+    $db->executeStatement(<<<'SQL'
+        CREATE TRIGGER reject_ticket_close
+        BEFORE INSERT ON support_ticket_close_event WHEN NEW.ticket_id = 1
+        BEGIN SELECT RAISE(ABORT, 'Ticket close interrupted'); END
+        SQL);
+
+    $di = $this->di;
+    $di['job_handlers'] = $di['job_handlers'] + (new SupportJobs())->getJobHandlers($di['mod_service']);
+    $queue = $di['job_queue'];
+    $queue->enqueue(new CloseExpiredTickets());
+    $queue->enqueue(new RecordJobResult(1));
+
+    expect(runJobQueueCommand($di)->getStatusCode())->toBe(Command::SUCCESS)
+        ->and($di['em'])->not->toBe($this->entityManager)
+        ->and($db->fetchFirstColumn('SELECT status FROM support_ticket ORDER BY id'))->toBe([SupportTicket::STATUS_ONHOLD, SupportTicket::STATUS_CLOSED, SupportTicket::STATUS_OPEN])
+        ->and(array_map(intval(...), $db->fetchFirstColumn('SELECT ticket_id FROM support_ticket_close_event')))->toBe([2])
+        ->and(array_map(intval(...), $db->fetchFirstColumn('SELECT ticket_id FROM support_escalation_applied')))->toBe([3])
+        ->and((int) $db->fetchOne('SELECT id FROM job_probe'))->toBe(1)
+        ->and((int) $db->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
+});
+
 test('the consumer leaves a live claim alone and redelivers it after expiry', function (): void {
+    $cron = $this->di['mod_service']('Cron');
+    expect($cron->getCronInfo()['worker']['last_run'])->toBeNull();
+
     $this->di['job_queue']->enqueue(new RecordJobResult(1));
     $this->connection->update('job_message', ['delivered_at' => gmdate('Y-m-d H:i:s')], ['queue_name' => 'jobs']);
+    expect($cron->getCronInfo()['worker']['queue'])->toMatchArray(['ready' => 0, 'claimed' => 1, 'delayed' => 0]);
     expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::SUCCESS)
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_probe'))->toBe(0);
 
-    $this->connection->update('job_message', ['delivered_at' => '2000-01-01 00:00:00'], ['queue_name' => 'jobs']);
+    $old = '2000-01-01 00:00:00';
+    $this->connection->update('job_message', ['delivered_at' => $old, 'available_at' => $old], ['queue_name' => 'jobs']);
+    expect($cron->getCronInfo()['worker']['queue'])->toMatchArray([
+        'ready' => 1,
+        'oldest_ready_at' => '2000-01-01T00:00:00+00:00',
+        'claimed' => 0,
+    ]);
     expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::SUCCESS)
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_probe'))->toBe(1)
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(0);
+    $worker = $cron->getCronInfo()['worker'];
+    expect($worker['last_run']['outcome'])->toBe('completed')
+        ->and($worker['queue'])->toMatchArray(['ready' => 0, 'claimed' => 0, 'delayed' => 0]);
 });
 
 test('the consumer preserves failures and uses Messenger for bounded retries', function (): void {
@@ -222,10 +286,17 @@ test('the consumer preserves failures and uses Messenger for bounded retries', f
         ],
     ];
     $this->di['job_queue']->enqueue(new RecordJobResult(1));
+    $cron = $this->di['mod_service']('Cron');
 
     for ($attempt = 0; $attempt < 3; ++$attempt) {
         expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::FAILURE)
             ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['jobs']);
+        if ($attempt === 0) {
+            $worker = $cron->getCronInfo()['worker'];
+            expect($worker['last_run']['outcome'])->toBe('failed')
+                ->and($worker['queue'])->toMatchArray(['ready' => 0, 'claimed' => 0, 'delayed' => 1])
+                ->and(strtotime($worker['queue']['next_retry_at']))->toBeGreaterThan(time());
+        }
         expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::SUCCESS);
         $this->connection->update('job_message', ['available_at' => '2000-01-01 00:00:00'], ['queue_name' => 'jobs']);
     }
@@ -233,6 +304,7 @@ test('the consumer preserves failures and uses Messenger for bounded retries', f
     expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::FAILURE)
         ->and($this->connection->fetchFirstColumn('SELECT queue_name FROM job_message'))->toBe(['failed'])
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM activity_system'))->toBe(0);
+    expect($cron->getCronInfo()['worker']['queue'])->toMatchArray(['ready' => 0, 'claimed' => 0, 'delayed' => 0]);
     expect(runJobQueueCommand($this->di)->getStatusCode())->toBe(Command::SUCCESS);
 });
 
@@ -300,6 +372,8 @@ test('the CLI surfaces transport failure and does not create schema at runtime',
     expect($result->getStatusCode())->toBe(Command::FAILURE)
         ->and($result->getDisplay())->toContain('Background job worker failed')
         ->and($this->connection->createSchemaManager()->tablesExist(['job_message']))->toBeFalse();
+    $worker = $this->di['mod_service']('Cron')->getCronInfo()['worker'];
+    expect($worker['last_run']['outcome'])->toBe('failed')->and($worker['queue'])->toBeNull();
 });
 
 test('the CLI leaves the queue untouched while update finalization is pending', function (): void {
@@ -312,4 +386,5 @@ test('the CLI leaves the queue untouched while update finalization is pending', 
         ->and($result->getDisplay())->toContain('update finalization')
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_message'))->toBe(1)
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM job_probe'))->toBe(0);
+    expect($this->di['mod_service']('Cron')->getCronInfo()['worker']['last_run']['outcome'])->toBe('paused');
 });

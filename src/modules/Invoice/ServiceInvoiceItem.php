@@ -174,7 +174,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
 
                 return true;
             }
-            if ($parent->getStatus() !== Order::STATUS_ACTIVE || !$orders->supportsQueuedHostingActivation($parent)) {
+            if ($parent->getStatus() !== Order::STATUS_ACTIVE || !$orders->supportsQueuedHostingAddon($parent, $order)) {
                 return false;
             }
             $this->enqueueHostingActivation($item, $order, parentOrderId: $parent->getId());
@@ -182,7 +182,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             return true;
         }
 
-        if ($this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP) === null) {
+        if ($this->findResumableHostingOrder($item, [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP]) === null) {
             return false;
         }
 
@@ -234,7 +234,8 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         return $product instanceof Product && in_array($product->getSetup(), [\Box\Mod\Product\Service::SETUP_AFTER_PAYMENT, \Box\Mod\Product\Service::SETUP_AFTER_ORDER], true) ? $order : null;
     }
 
-    private function findResumableHostingOrder(InvoiceItem $item, string ...$statuses): ?Order
+    /** @param list<string> $statuses */
+    private function findResumableHostingOrder(InvoiceItem $item, array $statuses, bool $alreadyQueued = false): ?Order
     {
         if ($item->getType() !== InvoiceItem::TYPE_ORDER || $item->getTask() !== InvoiceItem::TASK_ACTIVATE
             || $item->getInvoice()?->getStatus() !== Invoice::STATUS_PAID) {
@@ -248,7 +249,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
 
         $product = $order->getProductId() === null ? null : $em->find(Product::class, $order->getProductId());
         if (!$product instanceof Product || $product->getSetup() !== \Box\Mod\Product\Service::SETUP_AFTER_PAYMENT
-            || !$this->di['mod_service']('Order')->supportsQueuedHostingActivation($order)) {
+            || !$this->di['mod_service']('Order')->supportsQueuedHostingActivation($order, $alreadyQueued)) {
             return null;
         }
 
@@ -341,7 +342,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
             }
 
             if ($isQueued && !in_array($order->getStatus(), [Order::STATUS_ACTIVE, Order::STATUS_SUSPENDED], true)) {
-                if ($this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP) === null) {
+                if ($this->findResumableHostingOrder($item, [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP], alreadyQueued: true) === null) {
                     throw new \FOSSBilling\Core\Exception\InformationException('The queued order is no longer eligible for resumable hosting activation.');
                 }
 
@@ -443,7 +444,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
                         if ($order->isGroupAddon() && $order->getStatus() !== Order::STATUS_ACTIVE
                             && $product->getSetup() !== \Box\Mod\Product\Service::SETUP_MANUAL) {
                             $parent = $orderService->getAddonParent($order);
-                            if (!$parent instanceof Order || $orderService->supportsQueuedHostingActivation($parent)) {
+                            if (!$parent instanceof Order || $parent->getStatus() !== Order::STATUS_ACTIVE || $orderService->supportsQueuedHostingAddon($parent, $order)) {
                                 return false;
                             }
                         }
@@ -886,7 +887,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         return $this->invoiceItemRepository->findFailed();
     }
 
-    public function requeueItem(int $id): InvoiceItem
+    public function requeueItem(int $id, mixed $provisioningRetryToken = null): InvoiceItem
     {
         $item = $this->invoiceItemRepository->find($id);
         if (!$item instanceof InvoiceItem) {
@@ -904,7 +905,7 @@ class ServiceInvoiceItem implements InjectionAwareInterface
         }
 
         $em = $this->di['em'];
-        $order = $this->findResumableHostingOrder($item, Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_ACTIVE);
+        $order = $this->findResumableHostingOrder($item, [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP, Order::STATUS_ACTIVE]);
         $parentOrderId = null;
         if (!$order instanceof Order && $item->getType() === InvoiceItem::TYPE_ORDER && $item->getTask() === InvoiceItem::TASK_ACTIVATE
             && $item->getInvoice()?->getStatus() === Invoice::STATUS_PAID) {
@@ -918,22 +919,34 @@ class ServiceInvoiceItem implements InjectionAwareInterface
                 if (!$parent instanceof Order) {
                     throw new \FOSSBilling\Core\Exception\InformationException('Identify the parent order before requeuing this add-on.');
                 }
-                if ($parent->getStatus() === Order::STATUS_ACTIVE && $orders->supportsQueuedHostingActivation($parent)) {
+                if ($parent->getStatus() === Order::STATUS_ACTIVE && $orders->supportsQueuedHostingAddon($parent, $addon)) {
                     $order = $addon;
                     $parentOrderId = $parent->getId();
                 }
             }
         }
+        if ($provisioningRetryToken !== null && !$order instanceof Order) {
+            throw new \FOSSBilling\Core\Exception\InformationException('The invoice item no longer matches a hosting setup attempt.');
+        }
         if ($order instanceof Order) {
-            $this->di['mod_service']('Order')->withLifecycleLock($parentOrderId ?? $order, function () use ($em, $item, $order, $parentOrderId): void {
+            $orders = $this->di['mod_service']('Order');
+            $orders->withActivationLocks($order, $parentOrderId !== null, function (?Order $parent) use ($orders, $em, $item, $order, $provisioningRetryToken): bool {
                 $em->refresh($item);
                 $this->assertItemFailed($item);
+                if ($parent !== null && !$orders->supportsQueuedHostingAddon($parent, $order)) {
+                    throw new \FOSSBilling\Core\Exception\InformationException('The parent server no longer supports this queued add-on activation.');
+                }
 
-                $em->wrapInTransaction(function () use ($item, $order, $parentOrderId): void {
+                $em->wrapInTransaction(function () use ($item, $order, $parent, $provisioningRetryToken): void {
+                    if ($provisioningRetryToken !== null) {
+                        $this->di['mod_service']('Servicehosting')->approveProvisioningRetry($order, $provisioningRetryToken);
+                    }
                     $item->setAttempts(0);
-                    $addons = $parentOrderId === null ? $this->findPendingAddonActivationItems($item, $order) : [];
-                    $this->enqueueHostingActivation($item, $order, $addons, $parentOrderId);
+                    $addons = $parent === null ? $this->findPendingAddonActivationItems($item, $order) : [];
+                    $this->enqueueHostingActivation($item, $order, $addons, $parent?->getId());
                 });
+
+                return true;
             });
         } else {
             $item->setStatus(InvoiceItem::STATUS_PENDING_SETUP);

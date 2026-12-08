@@ -16,8 +16,75 @@ namespace FOSSBilling\Extension\Manager\CWP;
  *
  * @see https://docs.control-webpanel.com/docs/developer-tools/api-manager
  */
-class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
+class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager implements \FOSSBilling\Core\Extension\Contract\Server\ProvisioningCheckpointInterface
 {
+    // CWP retains create idempotency keys for 24 hours. Leave time for clock skew.
+    private const int CREATE_REPLAY_WINDOW = 23 * 3600;
+
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return true;
+    }
+
+    public static function canResumeAccountCreation(#[\SensitiveParameter] array $options): bool
+    {
+        return self::isRestToken($options['accesshash'] ?? null);
+    }
+
+    public function requiresSavedProvisioningPassword(): bool
+    {
+        return true;
+    }
+
+    public static function isResumableAccountCreationEnabled(array $config): bool
+    {
+        return \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['async_provisioning'] ?? false);
+    }
+
+    public static function newServerConfig(#[\SensitiveParameter] ?string $accesshash = null): array
+    {
+        return ['async_provisioning' => self::isRestToken($accesshash)];
+    }
+
+    public static function requiresProvisioningConnectionTest(): bool
+    {
+        return true;
+    }
+
+    public static function validateResumableAccountCreationCredentials(?string $username, #[\SensitiveParameter] ?string $accesshash): void
+    {
+        if (!self::isRestToken($accesshash)) {
+            throw \FOSSBilling\Core\Extension\Contract\Server\Exception::withoutTraceArguments(static fn (): \FOSSBilling\Core\Extension\Contract\Server\Exception => new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP background provisioning requires a REST API v2 token.'));
+        }
+    }
+
+    private function usesRest(): bool
+    {
+        return self::isRestToken($this->_config['accesshash']);
+    }
+
+    private static function isRestToken(#[\SensitiveParameter] ?string $accesshash): bool
+    {
+        return str_starts_with(trim((string) $accesshash), 'cwp2_');
+    }
+
+    #[\Override]
+    public function generateUsername(string $domain): string
+    {
+        $username = parent::generateUsername($domain);
+        if (!$this->usesRest()) {
+            return $username;
+        }
+
+        $username = preg_replace('/[^a-z0-9]/', '', strtolower($username));
+
+        if (!ctype_alpha($username[0] ?? '')) {
+            $username = 'a' . $username;
+        }
+
+        return strlen($username) > 16 ? substr($username, 0, 15) . substr($username, -1) : $username;
+    }
+
     /**
      * Returns the form configuration for the CWP server manager.
      *
@@ -34,7 +101,7 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
                             'name' => 'accesshash',
                             'type' => 'text',
                             'label' => __trans('API Key'),
-                            'placeholder' => __trans('API key you generated from within CWP.'),
+                            'placeholder' => __trans('REST API v2 token or legacy API key generated in CWP.'),
                             'required' => true,
                             'secret' => true,
                         ],
@@ -85,17 +152,15 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
             return $fallback;
         }
 
-        // `timer` is undocumented by CWP and controls how long the generated
-        // session URL stays valid. CWP's own WHMCS module uses 5.
-        $data = [
-            'action' => 'list',
-            'user' => $account->getUsername(),
-            'timer' => 5,
-        ];
-
         try {
-            $session = $this->request('user_session', $data);
-            $url = is_array($session) ? ($session['details'][0]['url'] ?? null) : null;
+            if ($this->usesRest()) {
+                $session = $this->rest('POST', $this->accountPath($account) . '/login');
+                $url = $session['url'] ?? null;
+            } else {
+                // CWP's own WHMCS module uses five minutes for the legacy session.
+                $session = $this->request('user_session', ['action' => 'list', 'user' => $account->getUsername(), 'timer' => 5]);
+                $url = $session['details'][0]['url'] ?? null;
+            }
 
             if (is_string($url) && $url !== '') {
                 return $url;
@@ -134,6 +199,13 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      */
     public function testConnection(): bool
     {
+        if ($this->usesRest()) {
+            $this->rest('GET', '/accounts?page[size]=1');
+            $this->rest('GET', '/jobs?page[size]=1');
+
+            return true;
+        }
+
         $data = [
             'action' => 'list',
         ];
@@ -155,6 +227,19 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
     public function synchronizeAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): \FOSSBilling\Core\Extension\Contract\Server\Account
     {
         $this->getLog()->info('Synchronizing account with server ' . $account->getUsername());
+
+        if ($this->usesRest()) {
+            $remote = $this->rest('GET', $this->accountPath($account));
+            $package = $remote['package']['name'] ?? null;
+            if (!is_string($package) || !is_string($remote['status'] ?? null)) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP did not return valid account details. Check that the account exists and the API key has permission to view it.');
+            }
+
+            return (clone $account)->setPackage((new \FOSSBilling\Core\Extension\Contract\Server\Package())->setName($package))
+                ->setSuspended($remote['status'] === 'suspended')
+                ->setReseller(\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($remote['reseller'] ?? false))
+                ->setIp($remote['ip_address'] ?? $account->getIp());
+        }
 
         $data = [
             'action' => 'list',
@@ -196,6 +281,13 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
     {
         $this->getLog()->info('Creating account ' . $account->getUsername());
 
+        if ($this->usesRest()) {
+            $this->prepareAccountCreation($account);
+            $this->provisionWithCheckpoint($account, null, null, static function (): void {});
+
+            return true;
+        }
+
         $client = $account->getClient();
         $package = $account->getPackage()->getName();
 
@@ -225,6 +317,215 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
         return true;
     }
 
+    public function prepareAccountCreation(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
+    {
+        if (!$this->usesRest()) {
+            return false;
+        }
+        if (preg_match('/^[a-z][a-z0-9]{0,15}$/D', (string) $account->getUsername()) !== 1) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP REST API usernames must start with a lowercase letter and contain up to 16 lowercase letters or digits.');
+        }
+        if ($this->rest('GET', $this->accountPath($account), missing: 'account_not_found') !== null) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('A CWP account already exists for this username. Check the account in CWP before retrying.');
+        }
+
+        return true;
+    }
+
+    public function provisionWithCheckpoint(\FOSSBilling\Core\Extension\Contract\Server\Account $account, ?string $step, ?string $identity, \Closure $checkpoint, ?array $context = null): void
+    {
+        self::validateResumableAccountCreationCredentials(null, $this->_config['accesshash']);
+        $path = $this->accountPath($account);
+        $resellerRequested = (bool) $account->getReseller();
+        $details = [
+            'username' => $account->getUsername(),
+            'domain' => $account->getDomain(),
+            'email' => $account->getClient()?->getEmail(),
+            'package' => $account->getPackage()->getName(),
+            'ip_address' => $account->getIp() ?: $this->_config['ip'],
+        ];
+        $intent = hash('sha256', json_encode([$details, $account->getReseller()], JSON_THROW_ON_ERROR));
+        $token = hash('sha256', $this->_config['accesshash']);
+
+        if ($context === null) {
+            if ($step === 'create') {
+                $this->prepareAccountCreation($account);
+            } elseif ($step !== null) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The saved CWP attempt is incomplete. Check the account in CWP before retrying.');
+            }
+        } elseif ($step !== 'cwp-create' || $identity !== $intent) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP account settings changed during provisioning. Restore the previous settings before retrying.');
+        }
+
+        if (isset($context['retry_action'])) {
+            if (empty($context['retry_approved'])) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP account creation needs staff review before it can continue.');
+            }
+            $remote = $this->rest('GET', $path, missing: 'account_not_found');
+            if ($context['retry_action'] === 'confirm') {
+                if (!$this->matchesAccount($remote, $details, $resellerRequested) || $remote['created'] !== ($context['created'] ?? null)) {
+                    throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP account changed after it was presented for review. Check the account in CWP.');
+                }
+                $account->setIp($remote['ip_address']);
+
+                return;
+            }
+            if ($remote !== null) {
+                $this->reviewCreate($remote, $details, $resellerRequested, $intent, $context, $checkpoint);
+            }
+            $context = null;
+        }
+
+        if ($context === null) {
+            $context = ['key' => \Symfony\Component\Uid\Uuid::v4()->toRfc4122(), 'submitted_at' => time(), 'token_hash' => $token];
+            $checkpoint('cwp-create', $intent, $context);
+        }
+
+        if (!isset($context['job'])) {
+            $age = time() - $context['submitted_at'];
+            if ($age < 0 || $age >= self::CREATE_REPLAY_WINDOW || $context['token_hash'] !== $token) {
+                $remote = $this->rest('GET', $path, missing: 'account_not_found');
+                $this->reviewCreate($remote, $details, $resellerRequested, $intent, $context, $checkpoint);
+            }
+
+            $job = $this->rest('POST', '/accounts', $details + ['password' => $account->getPassword()], $context['key']);
+            $context['job'] = $this->jobId($job);
+            $checkpoint('cwp-create', $intent, $context);
+        }
+
+        $job = $this->finishedJob($context['job']);
+        $remote = $this->rest('GET', $path, missing: 'account_not_found');
+        if ($job === null) {
+            $this->reviewCreate($remote, $details, $resellerRequested, $intent, $context, $checkpoint);
+        }
+
+        $created = $job['result']['account']['created'] ?? null;
+        $reseller = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($remote['reseller'] ?? false);
+        if (!is_string($created) || $created !== ($remote['created'] ?? null)
+            || !$this->matchesAccount($remote, $details, $reseller) || ($reseller && !$resellerRequested)) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP account does not match the completed provisioning job and hosting order.');
+        }
+        if ($resellerRequested && !$reseller) {
+            $this->rest('PUT', $path . '/reseller', ['package' => $details['package']]);
+            $remote = $this->rest('GET', $path, missing: 'account_not_found');
+            if (!$this->matchesAccount($remote, $details, true) || $created !== $remote['created']) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP could not verify the reseller account after promotion.');
+            }
+        }
+
+        $account->setIp($remote['ip_address']);
+    }
+
+    private function reviewCreate(?array $remote, array $details, bool $reseller, string $intent, array $context, \Closure $checkpoint): never
+    {
+        if ($remote === null) {
+            $context['retry_action'] = 'retry';
+        } elseif ($this->matchesAccount($remote, $details, $reseller)) {
+            $context['retry_action'] = 'confirm';
+            $context['created'] = $remote['created'];
+        } else {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP could not confirm the creation job. Check the account and its package and status in CWP before retrying.');
+        }
+
+        unset($context['retry_approved']);
+        $context['retry_token'] = \Symfony\Component\Uid\Uuid::v4()->toRfc4122();
+        $checkpoint('cwp-create', $intent, $context);
+
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP could not confirm the creation job. Review the account and the job in CWP before continuing.');
+    }
+
+    private function matchesAccount(?array $remote, array $details, bool $reseller): bool
+    {
+        return $remote !== null
+            && ($remote['username'] ?? null) === $details['username']
+            && strcasecmp((string) ($remote['domain'] ?? ''), (string) $details['domain']) === 0
+            && strcasecmp((string) ($remote['email'] ?? ''), (string) $details['email']) === 0
+            && ($remote['package']['name'] ?? null) === $details['package']
+            && ($remote['ip_address'] ?? null) === $details['ip_address']
+            && array_key_exists('reseller', $remote)
+            && \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($remote['reseller']) === $reseller
+            && ($remote['status'] ?? null) === 'active'
+            && is_string($remote['created'] ?? null) && $remote['created'] !== '';
+    }
+
+    private function jobId(?array $job): string
+    {
+        $id = $job['id'] ?? null;
+        if (!is_string($id) || preg_match('/^[a-zA-Z0-9_-]+$/D', $id) !== 1) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP did not return a valid job ID.');
+        }
+
+        return $id;
+    }
+
+    private function finishedJob(string $id): ?array
+    {
+        for ($attempt = 0; $attempt < 6; ++$attempt) {
+            $job = $this->rest('GET', '/jobs/' . rawurlencode($id), missing: 'job_not_found');
+            if ($job === null || ($job['status'] ?? null) === 'failed') {
+                return null;
+            }
+            if (($job['status'] ?? null) === 'succeeded') {
+                return $job;
+            }
+            if (!in_array($job['status'] ?? null, ['queued', 'pending', 'running'], true)) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP returned an unknown job status. Check the job in CWP.');
+            }
+            if ($attempt < 5) {
+                sleep(1);
+            }
+        }
+
+        throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP job is still running. Retry to check its status.');
+    }
+
+    private function accountPath(\FOSSBilling\Core\Extension\Contract\Server\Account $account): string
+    {
+        return '/accounts/' . rawurlencode((string) $account->getUsername());
+    }
+
+    private function rest(string $method, string $path, #[\SensitiveParameter] ?array $data = null, ?string $key = null, ?string $missing = null): ?array
+    {
+        $verifyTls = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
+        $host = $this->_config['host'];
+        $port = $this->_config['port'];
+        $options = ['headers' => ['Accept' => 'application/json']];
+        if ($data !== null) {
+            $options['json'] = $data;
+        }
+        if ($key !== null) {
+            $options['headers']['Idempotency-Key'] = $key;
+        }
+
+        try {
+            $client = $this->getHttpClient()->withOptions([
+                'auth_bearer' => $this->_config['accesshash'],
+                'verify_peer' => $verifyTls,
+                'verify_host' => $verifyTls,
+                'max_redirects' => 0,
+                'timeout' => 10,
+                'max_duration' => 20,
+            ]);
+            $response = $client->request($method, 'https://' . $host . ':' . $port . '/v2' . $path, $options);
+            $status = $response->getStatusCode();
+            $body = json_decode($response->getContent(false), true);
+        } catch (\Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP server did not finish responding. Check the server address, port and API configuration.');
+        }
+
+        if ($status === 404 && $missing !== null && ($body['code'] ?? null) === $missing) {
+            return null;
+        }
+        if ($status < 200 || $status >= 300) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP REST API returned HTTP status :status. Check server availability and API permissions.', [':status' => $status]);
+        }
+        if (!is_array($body['data'] ?? null)) {
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP server returned an invalid REST API response.');
+        }
+
+        return $body['data'];
+    }
+
     /**
      * Suspends an account on the CWP server.
      *
@@ -237,6 +538,12 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
     public function suspendAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $this->getLog()->info('Suspending account ' . $account->getUsername());
+
+        if ($this->usesRest()) {
+            $this->rest('POST', $this->accountPath($account) . '/suspend');
+
+            return true;
+        }
 
         $data = [
             'action' => 'susp',
@@ -265,6 +572,12 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
     {
         $this->getLog()->info('Un-suspending account ' . $account->getUsername());
 
+        if ($this->usesRest()) {
+            $this->rest('POST', $this->accountPath($account) . '/unsuspend');
+
+            return true;
+        }
+
         $data = [
             'action' => 'unsp',
             'user' => $account->getUsername(),
@@ -291,6 +604,27 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
     public function cancelAccount(\FOSSBilling\Core\Extension\Contract\Server\Account $account): bool
     {
         $this->getLog()->info('Canceling account ' . $account->getUsername());
+
+        if ($this->usesRest()) {
+            $path = $this->accountPath($account);
+            $remote = $this->rest('GET', $path, missing: 'account_not_found');
+            if ($remote === null) {
+                return true;
+            }
+            if (($remote['username'] ?? null) !== $account->getUsername()
+                || strcasecmp((string) ($remote['domain'] ?? ''), (string) $account->getDomain()) !== 0
+                || empty($remote['created'])) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('The CWP account does not match this hosting order.');
+            }
+
+            $key = hash('sha256', 'delete:' . $path . ':' . $remote['created']);
+            $job = $this->rest('DELETE', $path, key: $key, missing: 'account_not_found');
+            if ($job !== null && !$this->finishedJob($this->jobId($job))) {
+                throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('CWP could not confirm that it deleted the account. Check the job in CWP before retrying.');
+            }
+
+            return true;
+        }
 
         $client = $account->getClient();
 
@@ -323,6 +657,12 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
     {
         $this->getLog()->info('Changing package on account ' . $account->getUsername());
 
+        if ($this->usesRest()) {
+            $this->rest('PATCH', $this->accountPath($account), ['package' => $package->getName()]);
+
+            return true;
+        }
+
         $data = [
             'action' => 'upd',
             'user' => $account->getUsername(),
@@ -348,9 +688,15 @@ class CWP extends \FOSSBilling\Core\Extension\Contract\Server\Manager
      *
      * @throws \FOSSBilling\Core\Extension\Contract\Server\Exception if the password change fails
      */
-    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, string $newPassword): bool
+    public function changeAccountPassword(\FOSSBilling\Core\Extension\Contract\Server\Account $account, #[\SensitiveParameter] string $newPassword): bool
     {
         $this->getLog()->info('Changing password on account ' . $account->getUsername());
+
+        if ($this->usesRest()) {
+            $this->rest('PATCH', $this->accountPath($account), ['password' => $newPassword]);
+
+            return true;
+        }
 
         $data = [
             'action' => 'udp',

@@ -14,6 +14,7 @@ namespace Box\Mod\Staff\Repository;
 use Box\Mod\Staff\Entity\AdminGroup;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 
 class AdminGroupRepository extends EntityRepository
 {
@@ -170,9 +171,10 @@ class AdminGroupRepository extends EntityRepository
     {
         $qb = $this->createQueryBuilder('g');
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('g.name LIKE :search')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('g.name LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         return $qb->orderBy('g.id', \SortDirection::Ascending);

@@ -64,6 +64,27 @@ class Service implements InjectionAwareInterface
         return $this->di;
     }
 
+    public function expireAbandonedCarts(): void
+    {
+        $this->di['logger']->info('Executed action to clear expired shopping carts from database');
+
+        $conn = $this->di['em']->getConnection();
+        // created_at < :cutoff is a portable stand-in for MySQL's DATEDIFF(CURDATE(), created_at) > 7 -
+        // DATEDIFF compares calendar dates only (ignoring time-of-day), so "more than 7 days ago"
+        // means created_at's date is strictly before 7 days before today.
+        $cutoff = (new \DateTimeImmutable('today'))->modify('-7 days')->format('Y-m-d H:i:s');
+        // Staff baskets carry a synthetic 'staff:' session key and are managed
+        // explicitly (discard/checkout), never swept by the expiry cron.
+        $expiredCarts = $conn->fetchAllKeyValue("SELECT id, created_at FROM cart WHERE created_at < :cutoff AND session_id NOT LIKE 'staff:%'", ['cutoff' => $cutoff]);
+        if ($expiredCarts) {
+            foreach (array_keys($expiredCarts) as $id) {
+                $conn->executeStatement('DELETE FROM cart_product WHERE cart_id = :id', ['id' => $id]);
+                $conn->executeStatement('DELETE FROM cart WHERE id = :id', ['id' => $id]);
+            }
+            $this->di['logger']->info('Removed {expired_count} expired shopping carts', ['expired_count' => count($expiredCarts)]);
+        }
+    }
+
     protected function resetEntityManager(): void
     {
         $connection = $this->di['em']->getConnection();
@@ -1075,7 +1096,7 @@ class Service implements InjectionAwareInterface
         $taxed = $clientService->isClientTaxable($client);
         $promoId = $cart->getPromoId();
         $promoProductService = $promoId ? $this->getProductService() : null;
-        $promo = $promoId ? $promoProductService?->findPromoById($promoId) : null;
+        $promo = $promoId ? $promoProductService->findPromoById($promoId) : null;
 
         $reservedPromoUsage = [];
         $discountsByOrderAndPromo = [];
