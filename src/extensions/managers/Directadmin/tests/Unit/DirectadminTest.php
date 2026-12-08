@@ -311,7 +311,7 @@ test('DirectAdmin preflight rejects an existing account', function (): void {
         'username=example&domain=example.com&creator=admin&usertype=user&package=standard',
     )));
 
-    expect(fn () => $manager->prepareAccountCreation(directadminProvisioningAccount()))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'already exists');
+    expect(fn (): bool => $manager->prepareAccountCreation(directadminProvisioningAccount()))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'already exists');
 });
 
 test('DirectAdmin recovers a matching account without repeating creation', function (bool $reseller, string $package): void {

@@ -134,7 +134,7 @@ test('Plesk never treats an additional site as the subscription to delete', func
     $client = new MockHttpClient(new MockResponse('[{"id":7,"ascii_name":"example.com","base_domain_id":1}]'));
     $manager = pleskManagerWithHttpClient($client);
 
-    expect(fn () => $manager->deleteSubscription($this->account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'matching subscription');
+    expect(fn (): bool => $manager->deleteSubscription($this->account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'matching subscription');
     expect($client->getRequestsCount())->toBe(1);
 });
 

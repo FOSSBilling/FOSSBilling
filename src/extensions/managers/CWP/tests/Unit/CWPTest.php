@@ -33,9 +33,9 @@ test('CWP checks usernames before reserving a provisioning attempt', function ()
     }, key: 'cwp2_test');
     $account = (new FOSSBilling\Core\Extension\Contract\Server\Account())->setUsername('1invalid');
 
-    expect(fn () => $manager->prepareQueuedAccountCreation($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'must start with a lowercase letter');
+    expect(fn (): bool => $manager->prepareQueuedAccountCreation($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'must start with a lowercase letter');
     $account->setUsername('example');
-    expect(fn () => $manager->prepareQueuedAccountCreation($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'already exists');
+    expect(fn (): bool => $manager->prepareQueuedAccountCreation($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'already exists');
 });
 
 test('CWP asks for a new confirmation when an account appears after retry approval', function (): void {
