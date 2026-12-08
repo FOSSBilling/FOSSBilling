@@ -27,9 +27,9 @@ test('maps service_apikey table without changing columns', function (): void {
         ->and($meta->getColumnNames())->toBe([
             'id', 'client_id', 'api_key', 'config', 'created_at', 'updated_at',
         ])
-        ->and($meta->getFieldMapping('clientId')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('apiKey')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('config')['nullable'])->toBeTrue();
+        ->and($meta->getFieldMapping('clientId')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('apiKey')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('config')->nullable)->toBeTrue();
 });
 
 test('service api key getters and setters round-trip values', function (): void {

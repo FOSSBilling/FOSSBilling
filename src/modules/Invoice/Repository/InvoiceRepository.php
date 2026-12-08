@@ -186,7 +186,7 @@ class InvoiceRepository extends EntityRepository
             ->setParameter('client_ids', $clientIds)
             ->setParameter('unpaid', Invoice::STATUS_UNPAID)
             ->setParameter('deposit', InvoiceItem::TYPE_DEPOSIT)
-            ->orderBy('i.id', 'ASC');
+            ->orderBy('i.id', \SortDirection::Ascending);
 
         if ($exceptInvoiceId > 0) {
             $qb->andWhere('i.id != :except_id')
