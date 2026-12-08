@@ -40,16 +40,16 @@ test('maps client tables without changing their columns', function (): void {
             'custom_11', 'custom_12', 'custom_13', 'custom_14', 'custom_15', 'custom_16',
             'custom_17', 'custom_18', 'custom_19', 'custom_20', 'created_at', 'updated_at',
         ])
-        ->and($client->getFieldMapping('email')['unique'])->toBeTrue()
-        ->and($client->getFieldMapping('status')['nullable'])->toBeTrue()
-        ->and($client->getFieldMapping('taxExempt')['nullable'])->toBeTrue()
-        ->and($client->getFieldMapping('mergeRenewals')['nullable'])->toBeTrue()
-        ->and($client->getFieldMapping('gender')['length'])->toBe(20)
+        ->and($client->getFieldMapping('email')->unique)->toBeTrue()
+        ->and($client->getFieldMapping('status')->nullable)->toBeTrue()
+        ->and($client->getFieldMapping('taxExempt')->nullable)->toBeTrue()
+        ->and($client->getFieldMapping('mergeRenewals')->nullable)->toBeTrue()
+        ->and($client->getFieldMapping('gender')->length)->toBe(20)
         ->and($balance->getTableName())->toBe('client_balance')
         ->and($balance->getColumnNames())->toBe([
             'id', 'type', 'rel_id', 'invoice_item_id', 'gateway_transaction_id', 'gateway_receipt_key', 'amount', 'description', 'payment_key', 'created_at', 'updated_at',
         ])
-        ->and($balance->getFieldMapping('amount')['nullable'])->toBeTrue()
+        ->and($balance->getFieldMapping('amount')->nullable)->toBeTrue()
         ->and($group->getTableName())->toBe('client_group')
         ->and($group->getColumnNames())->toBe(['id', 'title', 'created_at', 'updated_at'])
         ->and($membership->getTableName())->toBe('client_group_members')
