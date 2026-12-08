@@ -39,7 +39,7 @@ class ClientOrderCancelRequestRepository extends EntityRepository
             ->leftJoin('r.client', 'c')
             ->andWhere('r.status = :status')
             ->setParameter('status', ClientOrderCancelRequest::STATUS_PENDING)
-            ->orderBy('r.id', 'ASC')
+            ->orderBy('r.id', \SortDirection::Ascending)
             ->getQuery()
             ->getArrayResult();
     }
@@ -52,7 +52,7 @@ class ClientOrderCancelRequestRepository extends EntityRepository
             ->where('r.status = :status')
             ->setParameter('status', ClientOrderCancelRequest::STATUS_PENDING)
             ->andWhere('r.order IS NULL OR r.id IN (SELECT MIN(oldest.id) FROM ' . ClientOrderCancelRequest::class . ' oldest WHERE oldest.status = :status GROUP BY oldest.order)')
-            ->orderBy('r.id', 'ASC')
+            ->orderBy('r.id', \SortDirection::Ascending)
             ->getQuery()->getArrayResult(), 'id'));
     }
 }
