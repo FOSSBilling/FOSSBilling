@@ -4232,10 +4232,10 @@ test('generates domain renewal invoice with renewal title containing the domain'
         ->with(5)
         ->once()
         ->andReturn($product);
-    $productService->shouldReceive('getDomainRenewalYears')
+    $productService->shouldReceive('getDomainRenewalConfig')
         ->with($orderModel)
         ->once()
-        ->andReturnNull();
+        ->andReturn($orderConfig);
     $productService->shouldReceive('getProductRenewalLineConfig')
         ->with($product, $orderConfig)
         ->once()
@@ -4313,12 +4313,13 @@ test('bills a domain renewal for the order period, not the period in its config'
         ->with(5)
         ->once()
         ->andReturn($product);
-    $productService->shouldReceive('getDomainRenewalYears')
+    $renewalConfig = ['period' => '2Y'] + $orderConfig;
+    $productService->shouldReceive('getDomainRenewalConfig')
         ->with($orderModel)
         ->once()
-        ->andReturn(2);
+        ->andReturn($renewalConfig);
     $productService->shouldReceive('getProductRenewalLineConfig')
-        ->with($product, ['period' => '2Y'] + $orderConfig)
+        ->with($product, $renewalConfig)
         ->once()
         ->andReturn(['price' => 12.0, 'quantity' => 2]);
     $productService->shouldReceive('getProductModuleService')

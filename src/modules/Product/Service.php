@@ -2936,8 +2936,11 @@ class Service implements InjectionAwareInterface
 
     /**
      * The order config used to price a domain renewal, set to the order's years.
+     *
+     * Shared with the invoice service so billing and promo discounts price the
+     * same period the registrar is asked for.
      */
-    private function getDomainRenewalConfig(Order $order): array
+    public function getDomainRenewalConfig(Order $order): array
     {
         $config = $order->getConfig() ?? [];
         $years = $this->getDomainRenewalYears($order);
