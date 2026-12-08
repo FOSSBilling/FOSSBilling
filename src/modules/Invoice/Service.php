@@ -5603,12 +5603,8 @@ class Service implements InjectionAwareInterface
             $product = $productService->findProductById((int) $order->getProductId());
 
             if ($productService instanceof \Box\Mod\Product\Service && $product->getType() === \Box\Mod\Product\Service::DOMAIN) {
-                $config = $order->getConfig() ?? [];
                 // Renew for the order's period, which moves its expiry.
-                $years = $productService->getDomainRenewalYears($order);
-                if ($years !== null) {
-                    $config['period'] = $years . 'Y';
-                }
+                $config = $productService->getDomainRenewalConfig($order);
                 $currencyService = $this->di['mod_service']('Currency');
                 $currencyRepository = $currencyService->getCurrencyRepository();
                 $rate = $currencyRepository->getRateByCode($order->getCurrency());
