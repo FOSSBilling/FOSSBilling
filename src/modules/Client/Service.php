@@ -1064,7 +1064,7 @@ class Service implements InjectionAwareInterface
             throw new InformationException('The link has expired or you have already reset your password.');
         }
 
-        if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + PasswordResetLifetime::seconds($this->di['mod_config']('client')) < 0) {
+        if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + PasswordResetLifetime::seconds(isset($this->di['mod_config']) ? $this->di['mod_config']('client') : []) < 0) {
             return false;
         }
 
@@ -1074,11 +1074,12 @@ class Service implements InjectionAwareInterface
     /** Prune stored reset requests after their configured lifetime. */
     public function expirePasswordReminders(): void
     {
+        $config = isset($this->di['mod_config']) ? $this->di['mod_config']('client') : [];
         $this->clientPasswordResetRepository
             ->createQueryBuilder('r')
             ->delete()
             ->where('r.createdAt < :cutoff')
-            ->setParameter('cutoff', new \DateTimeImmutable('-' . PasswordResetLifetime::seconds($this->di['mod_config']('client')) . ' seconds'))
+            ->setParameter('cutoff', new \DateTimeImmutable('-' . PasswordResetLifetime::seconds($config) . ' seconds'))
             ->getQuery()
             ->execute();
     }
