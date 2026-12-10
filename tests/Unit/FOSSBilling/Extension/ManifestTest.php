@@ -170,3 +170,19 @@ test('every bundled extension ships a manifest this version can load', function 
 
     expect($loaded)->toBe(17);
 });
+
+test('canonical extension types match the extension directory manifest schema', function (): void {
+    $schema = json_decode((string) file_get_contents(Path::join(PATH_TESTS, '..', 'tools', 'resources', 'manifest.schema.json')), true, flags: JSON_THROW_ON_ERROR);
+    $allowed = $schema['properties']['type']['enum'];
+
+    // Every bundle type installed under src/extensions must map onto a
+    // type the extensions directory accepts, and back again, so a bundle
+    // can always be published without a schema change on either side.
+    foreach (ExtensionType::cases() as $type) {
+        expect($type->canonical()->value)->toBeIn($allowed)
+            ->and(ExtensionType::fromCanonical($type->canonical()->value))->toBe($type);
+    }
+    foreach (FOSSBilling\Core\Enums\ExtensionType::cases() as $canonical) {
+        expect($canonical->value)->toBeIn($allowed);
+    }
+});
