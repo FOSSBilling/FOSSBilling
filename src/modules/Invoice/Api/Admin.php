@@ -429,10 +429,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
     /**
      * Returns invoice items whose task execution permanently failed.
-     *
-     * @return array
      */
-    public function get_failed_items($data)
+    public function get_failed_items($data): array
     {
         $this->checkPermissions('invoice', 'view');
 
