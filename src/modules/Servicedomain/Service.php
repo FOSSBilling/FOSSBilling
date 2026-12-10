@@ -77,6 +77,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             'transfer_sld',
             'transfer_tld',
             'transfer_code',
+            'additional_fields',
             'owndomain_sld',
             'owndomain_tld',
             'ns1',
@@ -157,6 +158,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             }
 
             $data['owndomain_tld'] = $this->normalizeTld($data['owndomain_tld']);
+            unset($data['additional_fields']);
         }
 
         if ($action == 'transfer') {
@@ -233,6 +235,14 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             }
 
             $data['period'] = $years . 'Y';
+        }
+
+        if (isset($tld)) {
+            $fields = TldFieldDefinitions::validateValues($tld->getAdditionalFields(), $data['additional_fields'] ?? []);
+            unset($data['additional_fields']);
+            if ($fields !== []) {
+                $data['additional_fields'] = $fields;
+            }
         }
     }
 
@@ -357,6 +367,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
 
         // @adapterAction
         [$domain, $adapter] = $this->_getD($model);
+        $domain->setAdditionalFields($order->getConfig()['additional_fields'] ?? []);
         if ($model->getAction() == 'register') {
             $adapter->registerDomain($domain);
         }
@@ -951,6 +962,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $model->setPriceTransfer((string) $data['price_transfer']);
         $model->setMinYears(isset($data['min_years']) ? (int) $data['min_years'] : 1);
         $model->setPeriods(array_key_exists('periods', $data) ? $data['periods'] : null);
+        $model->setAdditionalFields($data['additional_fields'] ?? []);
         $model->setAllowRegister(isset($data['allow_register']) ? (bool) $data['allow_register'] : true);
         $model->setAllowTransfer(isset($data['allow_transfer']) ? (bool) $data['allow_transfer'] : true);
         $model->setRequireTransferCode(isset($data['require_transfer_code']) && (bool) $data['require_transfer_code']);
@@ -985,6 +997,10 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $model->setRequireTransferCode(array_key_exists('require_transfer_code', $data) ? (bool) $data['require_transfer_code'] : $model->isRequireTransferCode());
         $model->setActive(array_key_exists('active', $data) ? (bool) $data['active'] : $model->isActive());
 
+        if (array_key_exists('additional_fields', $data)) {
+            $model->setAdditionalFields($data['additional_fields']);
+        }
+
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated top level domain {model_tld}', ['model_tld' => $model->getTld()]);
@@ -994,6 +1010,10 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
 
     private function validateTldConfiguration(array $data): array
     {
+        if (array_key_exists('additional_fields', $data)) {
+            $data['additional_fields'] = TldFieldDefinitions::normalize($data['additional_fields']);
+        }
+
         foreach (['price_registration', 'price_renew', 'price_transfer'] as $field) {
             if (!array_key_exists($field, $data)) {
                 continue;
@@ -1157,6 +1177,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
 
         if ($identity instanceof \Box\Mod\Staff\Entity\Admin) {
             $tldRegistrar = $model->getRegistrar();
+            $result['additional_fields'] = $model->getAdditionalFields();
 
             $result['registrar'] = [
                 'id' => $tldRegistrar?->getId(),

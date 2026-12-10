@@ -268,6 +268,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * @optional string $periods - comma-separated list of the exact registration periods
      *                             (in years) allowed for this TLD, e.g. "1,2,3,5,10". When
      *                             omitted, any period from min_years upwards is allowed.
+     * @optional array $additional_fields - registrant field definitions, in the same format as for tld_update.
      *
      * @return bool
      *
@@ -303,6 +304,12 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      *                             (in years) allowed for this TLD, e.g. "1,2,3,5,10". Pass
      *                             an empty string to clear it and allow any period from
      *                             min_years upwards again.
+     * @optional array $additional_fields - list of registrant field definitions for this TLD.
+     *                                  Each has a key, label, and type (text, select, or checkbox),
+     *                                  and may have a description and boolean required flag.
+     *                                  Select options have a value and label and may require other
+     *                                  fields by key via requires. Pass [] to clear the list.
+     *                                  The admin form may submit the list as a JSON string.
      *
      * @return bool
      *
@@ -316,6 +323,15 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $model = $this->getService()->tldFindOneByTld($data['tld']);
         if (!$model instanceof Tld) {
             throw new \FOSSBilling\Core\Exception\InformationException('TLD not found');
+        }
+
+        if (is_string($data['additional_fields'] ?? null)) {
+            $json = trim($data['additional_fields']);
+            $fields = json_decode($json, true);
+            if (!str_starts_with($json, '[') || !is_array($fields)) {
+                throw new \FOSSBilling\Core\Exception\InformationException('Additional registrant fields must be a valid JSON list.');
+            }
+            $data['additional_fields'] = $fields;
         }
 
         return $this->getService()->tldUpdate($model, $data);

@@ -26,6 +26,8 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
      * @optional bool $allow_register - filter by registration flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only registrable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-registrable ones. Unrecognized values behave as truthy; omit to disable filtering
      * @optional bool $allow_transfer - filter by transfer flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only transferable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-transferable ones. Unrecognized values behave as truthy; omit to disable filtering
      *
+     * @optional bool $include_additional_fields - include customer-facing registrant field definitions
+     *
      * @return array - list of TLDs
      */
     public function tlds($data = []): array
@@ -44,9 +46,14 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
         }
 
         $tlds = $this->getDi()['em']->getRepository(Tld::class)->findBy($criteria, ['id' => 'ASC']);
+        $includeAdditionalFields = Normalizer::normalizeBoolean($data['include_additional_fields'] ?? false);
         $result = [];
         foreach ($tlds as $model) {
-            $result[] = $this->getService()->tldToApiArray($model);
+            $tld = $this->getService()->tldToApiArray($model);
+            if ($includeAdditionalFields) {
+                $tld['additional_fields'] = $model->getAdditionalFields();
+            }
+            $result[] = $tld;
         }
 
         return $result;

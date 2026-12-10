@@ -1,0 +1,157 @@
+<form class="card" action="{{ 'servicedomain/tld_update'|api_url }}"
+      {{ fb_api_form({message: 'Registrant fields saved'|trans}) }}
+      data-tld-fields="{{ tld.additional_fields|default([])|json_encode|e('html_attr') }}">
+    <input type="hidden" name="tld" value="{{ tld.tld }}">
+    <div class="card-header">
+        <h2 class="card-title">{{ 'Additional registrant fields'|trans }}</h2>
+    </div>
+    <div class="card-body">
+        <div data-field-list class="d-grid gap-3"></div>
+        <p data-empty-fields class="text-secondary mb-0">{{ 'No additional fields configured.'|trans }}</p>
+    </div>
+    <div class="card-footer d-flex justify-content-between gap-2">
+        <button type="button" class="btn btn-outline-primary" data-add-field>{{ 'Add field'|trans }}</button>
+        <button type="submit" class="btn btn-primary">{{ 'Save fields'|trans }}</button>
+    </div>
+
+    <template data-field-template>
+        <fieldset class="border rounded p-3" data-field>
+            <div class="row g-3">
+                <label class="col-md-3 form-label">
+                    {{ 'Field key'|trans }}
+                    <input type="text" class="form-control" data-key autocomplete="off" pattern="[A-Za-z][A-Za-z0-9_\-]*" required>
+                </label>
+                <label class="col-md-4 form-label">
+                    {{ 'Label'|trans }}
+                    <input type="text" class="form-control" data-label required>
+                </label>
+                <label class="col-md-3 form-label">
+                    {{ 'Type'|trans }}
+                    <select class="form-select" data-type>
+                        <option value="text">{{ 'Text'|trans }}</option>
+                        <option value="select">{{ 'Dropdown'|trans }}</option>
+                        <option value="checkbox">{{ 'Checkbox'|trans }}</option>
+                    </select>
+                </label>
+                <div class="col-md-2 d-flex align-items-end mb-2">
+                    <button type="button" class="btn btn-outline-danger" data-remove>{{ 'Remove field'|trans }}</button>
+                </div>
+                <label class="col-md-9 form-label">
+                    {{ 'Description (optional)'|trans }}
+                    <input type="text" class="form-control" data-description>
+                </label>
+                <div class="col-md-3 d-flex align-items-end mb-2">
+                    <label class="form-check">
+                        <input type="checkbox" class="form-check-input" data-required>
+                        <span class="form-check-label">{{ 'Required'|trans }}</span>
+                    </label>
+                </div>
+            </div>
+
+            <fieldset class="border-top pt-3 mt-2" data-options hidden disabled>
+                <div data-option-list class="d-grid gap-2"></div>
+                <button type="button" class="btn btn-outline-secondary mt-2" data-add-option>{{ 'Add choice'|trans }}</button>
+                <p class="form-hint mb-0">{{ 'List field keys separated by commas to make those fields required when this choice is selected.'|trans }}</p>
+            </fieldset>
+        </fieldset>
+    </template>
+
+    <template data-option-template>
+        <div class="row g-2" data-option>
+            <label class="col-md-3 form-label">
+                {{ 'Choice value'|trans }}
+                <input type="text" class="form-control" data-value required>
+            </label>
+            <label class="col-md-3 form-label">
+                {{ 'Choice label'|trans }}
+                <input type="text" class="form-control" data-label required>
+            </label>
+            <label class="col-md-4 form-label">
+                {{ 'Requires field keys (optional)'|trans }}
+                <input type="text" class="form-control" data-requires>
+            </label>
+            <div class="col-md-2 d-flex align-items-end mb-2">
+                <button type="button" class="btn btn-outline-danger" data-remove>{{ 'Remove choice'|trans }}</button>
+            </div>
+        </div>
+    </template>
+</form>
+
+<script>
+    (() => {
+        const form = document.currentScript.previousElementSibling;
+        const list = form.querySelector('[data-field-list]');
+        const fieldTemplate = form.querySelector('[data-field-template]');
+        const optionTemplate = form.querySelector('[data-option-template]');
+        const emptyState = form.querySelector('[data-empty-fields]');
+
+        const addOption = (field, choice = {}) => {
+            const row = optionTemplate.content.firstElementChild.cloneNode(true);
+            row.querySelector('[data-value]').value = choice.value ?? '';
+            row.querySelector('[data-label]').value = choice.label ?? '';
+            row.querySelector('[data-requires]').value = (choice.requires ?? []).join(', ');
+            row.querySelector('[data-remove]').addEventListener('click', () => row.remove());
+            field.querySelector('[data-option-list]').append(row);
+        };
+
+        const addField = (definition = {}) => {
+            const field = fieldTemplate.content.firstElementChild.cloneNode(true);
+            const type = field.querySelector('[data-type]');
+            const options = field.querySelector('[data-options]');
+            field.querySelector('[data-key]').value = definition.key ?? '';
+            field.querySelector('[data-label]').value = definition.label ?? '';
+            field.querySelector('[data-description]').value = definition.description ?? '';
+            field.querySelector('[data-required]').checked = definition.required ?? false;
+            type.value = definition.type ?? 'text';
+            for (const choice of definition.options ?? []) {
+                addOption(field, choice);
+            }
+
+            const updateChoices = () => {
+                options.hidden = options.disabled = type.value !== 'select';
+                if (!options.hidden && !options.querySelector('[data-option]')) {
+                    addOption(field);
+                }
+            };
+            type.addEventListener('change', updateChoices);
+            updateChoices();
+
+            field.querySelector('[data-add-option]').addEventListener('click', () => addOption(field));
+            field.querySelector('[data-remove]').addEventListener('click', () => {
+                field.remove();
+                emptyState.hidden = list.childElementCount > 0;
+            });
+            list.append(field);
+            emptyState.hidden = true;
+
+            return field;
+        };
+
+        for (const definition of JSON.parse(form.dataset.tldFields)) {
+            addField(definition);
+        }
+        form.querySelector('[data-add-field]').addEventListener('click', () => addField().querySelector('[data-key]').focus());
+
+        form.addEventListener('formdata', ({formData}) => {
+            const definitions = Array.from(list.children, field => {
+                const definition = {
+                    key: field.querySelector('[data-key]').value,
+                    label: field.querySelector('[data-label]').value,
+                    description: field.querySelector('[data-description]').value,
+                    type: field.querySelector('[data-type]').value,
+                    required: field.querySelector('[data-required]').checked,
+                };
+                if (definition.type === 'select') {
+                    definition.options = Array.from(field.querySelectorAll('[data-option]'), choice => ({
+                        value: choice.querySelector('[data-value]').value,
+                        label: choice.querySelector('[data-label]').value,
+                        requires: choice.querySelector('[data-requires]').value.split(',').map(key => key.trim()).filter(Boolean),
+                    }));
+                }
+
+                return definition;
+            });
+            formData.set('additional_fields', JSON.stringify(definitions));
+        });
+    })();
+</script>
