@@ -354,7 +354,7 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
                 throw new \FOSSBilling\Core\Exception\InformationException('The link has expired or you have already reset your password.');
             }
 
-            if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + PasswordResetLifetime::seconds($this->getDi()['mod_config']('client')) < 0) {
+            if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + PasswordResetLifetime::secondsFromDi($this->getDi()) < 0) {
                 $this->getDi()['logger']->withChannel('security')->info('Client password reset confirmation failed for client #{client_id} from IP {ip}: reset token expired', ['client_id' => $reset->getClient()?->getId(), 'ip' => $this->getIp()]);
 
                 throw new \FOSSBilling\Core\Exception\InformationException('The link has expired or you have already reset your password.');
@@ -371,7 +371,7 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
                 throw new \FOSSBilling\Core\Exception\InformationException('The link has expired or you have already reset your password.');
             }
 
-            $em->getRepository(ClientPasswordReset::class)->changePassword($client, $this->getDi()['password']->hashIt($data['password']), $data['hash'], PasswordResetLifetime::seconds($this->getDi()['mod_config']('client')));
+            $em->getRepository(ClientPasswordReset::class)->changePassword($client, $this->getDi()['password']->hashIt($data['password']), $data['hash'], PasswordResetLifetime::secondsFromDi($this->getDi()));
 
             $profileService = $this->getDi()['mod_service']('profile');
             $profileService->invalidateSessions('client', (int) $client->getId());
