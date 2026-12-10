@@ -58,7 +58,7 @@ jobs:
           persist-credentials: false
 
       - name: 'Perform Spellcheck'
-        uses: streetsidesoftware/cspell-action@6775881c37fa4d293f36b318316d59d03c839b39 # v9
+        uses: streetsidesoftware/cspell-action@8b9cb07fd664a567beafb195df6be8dd0e0aa510 # v10
         with:
           incremental_files_only: true
 

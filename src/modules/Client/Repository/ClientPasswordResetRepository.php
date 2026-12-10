@@ -13,6 +13,7 @@ namespace Box\Mod\Client\Repository;
 
 use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientPasswordReset;
+use Box\Mod\Client\PasswordResetLifetime;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityRepository;
 use FOSSBilling\Core\Doctrine\RowLock;
@@ -21,10 +22,10 @@ use FOSSBilling\Core\Exception\InformationException;
 class ClientPasswordResetRepository extends EntityRepository
 {
     /** Replace a password and revoke all recovery credentials in the same transaction. */
-    public function changePassword(Client $client, string $passwordHash, ?string $resetHash = null): void
+    public function changePassword(Client $client, string $passwordHash, ?string $resetHash = null, int $lifetimeSeconds = PasswordResetLifetime::DEFAULT_MINUTES * 60): void
     {
         $em = $this->getEntityManager();
-        $em->wrapInTransaction(function () use ($em, $client, $passwordHash, $resetHash): void {
+        $em->wrapInTransaction(function () use ($em, $client, $passwordHash, $resetHash, $lifetimeSeconds): void {
             $connection = $em->getConnection();
             $clientId = (int) $client->getId();
             $status = $this->lockClient($clientId);
@@ -36,7 +37,7 @@ class ClientPasswordResetRepository extends EntityRepository
                     'SELECT created_at FROM client_password_reset WHERE client_id = :id AND hash = :hash' . RowLock::suffix($connection),
                     ['id' => $clientId, 'hash' => $resetHash],
                 );
-                if ($status !== Client::ACTIVE || $reset === false || strtotime((string) $reset['created_at']) + 900 < time()) {
+                if ($status !== Client::ACTIVE || $reset === false || strtotime((string) $reset['created_at']) + $lifetimeSeconds < time()) {
                     throw new InformationException('The link has expired or you have already reset your password.');
                 }
             }
