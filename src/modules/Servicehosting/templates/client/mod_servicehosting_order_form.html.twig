@@ -75,7 +75,7 @@
                                        placeholder="{{ 'Enter new domain name to register'|trans }}">
                                 <select class="form-select form-select-sm" name="domain[register_tld]" style="width: 30%; max-width: 90px;">
                                     {% for tld in tlds %}
-                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|json_encode }}">{{ tld.tld }}</option>
+                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|default([])|json_encode }}">{{ tld.tld }}</option>
                                     {% endfor %}
                                 </select>
                             </div>
@@ -106,7 +106,7 @@
                                        placeholder="{{ 'Enter your domain name to transfer'|trans }}">
                                 <select class="form-select form-select-sm" name="domain[transfer_tld]" style="width: 30%; max-width: 90px;">
                                     {% for tld in transfer_tlds %}
-                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|json_encode }}" data-require-transfer-code="{{ tld.require_transfer_code ? '1' : '0' }}">{{ tld.tld }}</option>
+                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|default([])|json_encode }}" data-require-transfer-code="{{ tld.require_transfer_code ? '1' : '0' }}">{{ tld.tld }}</option>
                                     {% endfor %}
                                 </select>
                             </div>
