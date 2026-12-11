@@ -464,7 +464,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
 
         $locked = $whois->getLocked();
         if ($locked !== null) {
-            $model->setLocked($locked);
+            $model->setLocked((bool) $locked);
         }
 
         $privacy = $whois->getPrivacyEnabled();
