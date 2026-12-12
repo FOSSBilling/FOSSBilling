@@ -90,6 +90,9 @@ test('gateway fee badges use supplied quotes and quote failure keeps invoice ren
     $html = invoiceReviewTemplate(substr($source, $start, $end - $start) . '<footer>Invoice details remain available</footer>')->render('fragment', [
         'client' => null, 'guest' => $guest, 'invoice' => ['hash' => 'example', 'currency' => 'EUR', 'subscribable' => false],
         'gateway_fees' => $available ? [1 => ['fee' => 2.5]] : null,
+        // Set upstream of this fragment in the full template; false here keeps
+        // the existing form-count assertions about gateway checkout intact.
+        'enough_in_balance' => false,
     ]);
     expect($html)->toContain('Invoice details remain available')
         ->and(str_contains($html, 'EUR 2.50'))->toBe($available)

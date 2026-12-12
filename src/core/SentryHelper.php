@@ -16,6 +16,7 @@ use FOSSBilling\Core\Http\ErrorPage;
 use FOSSBilling\Core\System\Config;
 use FOSSBilling\Core\System\Environment;
 use FOSSBilling\Core\System\Version;
+use FOSSBilling\Extension\ExtensionType;
 use Sentry\Event;
 use Sentry\EventHint;
 use Sentry\HttpClient\HttpClientInterface;
@@ -90,10 +91,10 @@ class SentryHelper
         'default',
     ];
 
-    // Base names (without the .php extension) of the registrar adapters we ship.
-    // Errors whose culprit file is an unknown adapter come from third-party
-    // adapters, which we can't fix, so they are dropped in before_send.
-    // Keep in sync with the files on disk - SentryHelperTest asserts the match.
+    // IDs of the registrar extensions we ship. Errors whose culprit file is in an
+    // unknown extension come from third-party extensions, which we can't fix, so
+    // they are dropped in before_send.
+    // Keep in sync with the extensions on disk - SentryHelperTest asserts the match.
     private const array ALLOWED_REGISTRAR_ADAPTERS = [
         'Custom',
         'Email',
@@ -105,7 +106,7 @@ class SentryHelper
         'Resellerid',
     ];
 
-    // Same as above, for the server managers we ship.
+    // Same as above, for the server manager extensions we ship.
     private const array ALLOWED_SERVER_MANAGERS = [
         'Custom',
         'CWP',
@@ -292,23 +293,31 @@ class SentryHelper
     }
 
     /**
-     * Whether an exception file is a third-party adapter we don't ship.
+     * Whether an exception file is in a third-party extension we don't ship.
      *
-     * Custom registrar and server adapters live alongside ours under
-     * `library/Registrar/Adapter/` and `library/Server/Manager/`. Anything in
-     * those directories whose basename isn't in the allowlists above is
-     * third-party code, so its errors are dropped rather than reported.
+     * Third-party registrars and server managers are installed next to ours,
+     * under `extensions/registrars/` and `extensions/managers/`. Anything below
+     * those directories whose extension ID isn't in the allowlists above is
+     * third-party code, so its errors are dropped rather than reported. The ID is
+     * the first directory below the type directory, so an error inside an
+     * extension's own vendored dependencies is attributed to that extension.
      */
     private static function isThirdPartyAdapter(string $exceptionPath): bool
     {
         $directories = [
-            Path::join(PATH_LIBRARY, 'Registrar', 'Adapter') => self::ALLOWED_REGISTRAR_ADAPTERS,
-            Path::join(PATH_LIBRARY, 'Server', 'Manager') => self::ALLOWED_SERVER_MANAGERS,
+            ExtensionType::Registrar->directory() => self::ALLOWED_REGISTRAR_ADAPTERS,
+            ExtensionType::Manager->directory() => self::ALLOWED_SERVER_MANAGERS,
         ];
 
         foreach ($directories as $directory => $allowed) {
-            if (str_starts_with($exceptionPath, $directory . DIRECTORY_SEPARATOR)
-                && !in_array(Path::getFilenameWithoutExtension($exceptionPath), $allowed, true)) {
+            if (!str_starts_with($exceptionPath, $directory . DIRECTORY_SEPARATOR)) {
+                continue;
+            }
+
+            $relative = substr($exceptionPath, strlen($directory) + 1);
+            $extensionId = explode(DIRECTORY_SEPARATOR, str_replace('/', DIRECTORY_SEPARATOR, $relative), 2)[0];
+
+            if (!in_array($extensionId, $allowed, true)) {
                 return true;
             }
         }

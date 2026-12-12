@@ -19,11 +19,16 @@ use Box\Mod\Invoice\Repository\PayGatewayRepository;
 use Doctrine\DBAL\LockMode;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Extension\Contract\Payment\CheckoutUrls;
+use FOSSBilling\Core\Extension\Contract\Payment\ContextAware;
+use FOSSBilling\Core\Extension\Contract\Payment\Gateway;
+use FOSSBilling\Core\Extension\Contract\Payment\SupportsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\ValidatesSettings;
 use FOSSBilling\Core\Sanitizer\GatewaySvgSanitizer;
+use FOSSBilling\Extension\ExtensionType;
+use FOSSBilling\Extension\Manifest;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
-use Symfony\Component\Finder\Exception\DirectoryNotFoundException;
-use Symfony\Component\Finder\Finder;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\NoPrivateNetworkHttpClient;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -99,34 +104,11 @@ class ServicePayGateway implements InjectionAwareInterface
             $exists[$row['gateway']] = $row['name'];
         }
 
-        $finder = new Finder();
-        $finder->files()
-            ->in(Path::join(PATH_LIBRARY, 'Payment', 'Adapter'))
-            ->name('*.php')
-            ->depth('== 0');
-
         $adapters = [];
-        foreach ($finder as $file) {
-            $adapter = $file->getFilenameWithoutExtension();
+        foreach ($this->di['extension_locator']->listInstalled(ExtensionType::Gateway) as $adapter) {
             if (!array_key_exists($adapter, $exists)) {
                 $adapters[] = $adapter;
             }
-        }
-
-        try {
-            $subFinder = new Finder();
-            $subFinder->files()
-                ->in(Path::join(PATH_LIBRARY, 'Payment', 'Adapter', '*'))
-                ->name('*.php')
-                ->depth('== 0');
-            foreach ($subFinder as $file) {
-                $adapter = $file->getFilenameWithoutExtension();
-                if (!array_key_exists($adapter, $exists)) {
-                    $adapters[] = $adapter;
-                }
-            }
-        } catch (DirectoryNotFoundException) {
-            // If the subdirectory does not exist, ignore the exception.
         }
 
         return $adapters;
@@ -193,9 +175,8 @@ class ServicePayGateway implements InjectionAwareInterface
     }
 
     /**
-     * Config field names for this gateway's adapter whose stored values must
-     * be hidden in the API and admin UI: the adapter's own declared secrets
-     * plus any form field marked `'secret' => true`.
+     * Config field names for this gateway whose stored values must be hidden in
+     * the API and admin UI: the settings its manifest marks `secret`.
      *
      * @return string[]
      */
@@ -204,22 +185,36 @@ class ServicePayGateway implements InjectionAwareInterface
         $secrets = [];
 
         try {
-            $class = $this->getAdapterClassName($model);
-            if (is_callable($class . '::getSecretFields')) {
-                $declared = $class::getSecretFields();
-                $secrets = array_merge($secrets, $declared);
-            }
-        } catch (\FOSSBilling\Core\Exception\BaseException) {
-            // Gateway adapter could not be resolved; fall back to the form's own 'secret' flags below.
-        }
-
-        $form = $this->getAdapterConfig($model)['form'] ?? [];
-        if (is_array($form)) {
-            foreach ($form as $name => $element) {
-                $options = $element[1] ?? [];
-                if (!empty($options['secret'])) {
-                    $secrets[] = (string) $name;
+            $settings = $this->manifestFor($model)->settings;
+            foreach ($settings as $field) {
+                if (!empty($field['secret'])) {
+                    $secrets[] = (string) $field['name'];
                 }
+            }
+        } catch (\Throwable) {
+            // The gateway is not installed as a new bundle; fall back to legacy adapters.
+            try {
+                $class = $this->getAdapterClassName($model);
+                if (is_callable($class . '::getSecretFields')) {
+                    $declared = $class::getSecretFields();
+                    $secrets = array_merge($secrets, $declared);
+                }
+            } catch (\FOSSBilling\Core\Exception\BaseException) {
+                // Gateway adapter could not be resolved; fall back to the form's own 'secret' flags below.
+            }
+
+            // Legacy form secret flags
+            try {
+                $form = $this->getAdapterConfig($model)['form'] ?? [];
+                if (is_array($form)) {
+                    foreach ($form as $name => $element) {
+                        $options = $element[1] ?? [];
+                        if (!empty($options['secret'])) {
+                            $secrets[] = (string) $name;
+                        }
+                    }
+                }
+            } catch (\Throwable) {
             }
         }
 
@@ -433,27 +428,81 @@ class ServicePayGateway implements InjectionAwareInterface
     }
 
     /**
-     * Verify that the gateway configuration would be accepted by the adapter
-     * by attempting to instantiate it. This is used to enforce that the
-     * required keys for the currently selected test mode are present before
-     * persisting an "enabled" gateway update.
+     * Validate that a gateway's settings would be accepted, before persisting
+     * an "enabled" update: the manifest's `settings` schema is checked first
+     * (required fields for the chosen enabled/test-mode combination), then
+     * the adapter's own ValidatesSettings capability, if it implements one,
+     * gets a chance to enforce cross-field rules the schema can't express.
+     *
+     * This replaces the old `new $class($config)` inside a try/catch, which
+     * offered no useful error beyond whatever the constructor happened to
+     * throw.
      */
     private function validateGatewayConfig(PayGateway $model, array $config, bool $testMode): void
     {
-        $adapterConfig = $config;
-        $adapterConfig['test_mode'] = $testMode;
+        $class = $this->getAdapterClassName($model);
+        if (!class_exists($class)) {
+            return;
+        }
 
         try {
-            $class = $this->getAdapterClassName($model);
-            if (!class_exists($class)) {
-                return;
+            try {
+                $manifest = $this->manifestFor($model);
+                $this->validateSettingsAgainstSchema($manifest->settings, $config, $testMode);
+
+                $instance = new $class($config);
+                if ($instance instanceof ValidatesSettings) {
+                    $instance->validateSettings($config);
+                }
+            } catch (\FOSSBilling\Core\Extension\Contract\Payment\Exception $e) {
+                throw new \FOSSBilling\Core\Exception\BaseException($e->getMessage(), null, 819);
             }
+
+            // BC for legacy adapters (PayPalEmail, PayPalAutoPay) which validate via constructor.
+            $adapterConfig = $config;
+            $adapterConfig['test_mode'] = $testMode;
             new $class($adapterConfig);
         } catch (\Payment_Exception $e) {
             throw new \FOSSBilling\Core\Exception\BaseException($e->getMessage(), null, 819);
         } catch (\Throwable $e) {
             throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway configuration error: ' . $e->getMessage(), null, 819);
         }
+    }
+
+    /**
+     * @param list<array<string, mixed>> $fields
+     */
+    private function validateSettingsAgainstSchema(array $fields, array $config, bool $testMode): void
+    {
+        $context = ['enabled' => true, 'test_mode' => $testMode];
+
+        foreach ($fields as $field) {
+            $name = (string) $field['name'];
+            $value = $config[$name] ?? null;
+
+            if ($this->isSettingsFieldRequired($field, $context) && ($value === null || $value === '')) {
+                throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway configuration error: :field is required', [':field' => $field['label'] ?? $name]);
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $field
+     * @param array<string, bool>  $context
+     */
+    private function isSettingsFieldRequired(array $field, array $context): bool
+    {
+        if (isset($field['required_when']) && is_array($field['required_when'])) {
+            foreach ($field['required_when'] as $key => $expected) {
+                if (($context[$key] ?? null) !== $expected) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return (bool) ($field['required'] ?? false);
     }
 
     /**
@@ -527,27 +576,19 @@ class ServicePayGateway implements InjectionAwareInterface
                 $result[$gtw->getId()] = $gtw->getName();
             } else {
                 $gateway = $this->toApiArray($gtw);
-                $adapter = $this->getPaymentAdapter($gtw);
-                $config = $adapter->getConfig();
 
-                if (!empty($config['logo'])) {
-                    $gateway['logo'] = $config['logo'];
-                    $gateway['logo']['logo'] = $this->resolveGatewayLogo($config['logo'], $gtw->getGateway());
-                } else {
-                    // Templates read gtw.logo.logo/height/width unconditionally,
-                    // so always provide the key even when the adapter ships no logo.
-                    $gateway['logo'] = [
-                        'logo' => $this->resolveGatewayLogo([], $gtw->getGateway()),
-                        'height' => '50px',
-                        'width' => '50px',
-                    ];
-                }
+                // Templates read gtw.logo.logo/height/width unconditionally,
+                // so always provide the key; the icon is detected in the
+                // bundle, not configured.
+                $gateway['logo'] = [
+                    'logo' => $this->resolveGatewayLogo($gtw->getGateway()),
+                    'height' => '50px',
+                    'width' => '50px',
+                ];
 
                 if (($customLogoUrl = $this->getCustomLogoUrl($gtw)) !== null) {
-                    // Custom images keep their aspect ratio; width follows the adapter size, height capped in templates.
-                    $height = $gateway['logo']['height'] ?? '50px';
-                    $width = $gateway['logo']['width'] ?? '150px';
-                    $gateway['logo'] = ['logo' => $customLogoUrl, 'avif' => $this->getCustomLogoUrl($gtw, true), 'height' => $height, 'width' => $width, 'custom' => true];
+                    // Custom images keep their aspect ratio; height capped in templates.
+                    $gateway['logo'] = ['logo' => $customLogoUrl, 'avif' => $this->getCustomLogoUrl($gtw, true), 'height' => '50px', 'width' => '150px', 'custom' => true];
                 }
 
                 $result[] = $gateway;
@@ -711,27 +752,27 @@ class ServicePayGateway implements InjectionAwareInterface
         }
     }
 
-    public function resolveGatewayLogo(array $logoConfig, ?string $gateway = null): string
+    /**
+     * Resolve the display logo for a payment gateway.
+     *
+     * Icons are detected, not configured: the bundle's own icon file wins,
+     * then the default image. Manifests no longer declare logo files and the
+     * legacy shared per-gateway artwork under public/gateways has been removed.
+     */
+    public function resolveGatewayLogo(?string $gateway = null): string
     {
-        $filename = $logoConfig['logo'] ?? 'default.png';
-        $encodedFilename = implode('/', array_map(rawurlencode(...), explode('/', $filename)));
-
         if ($gateway !== null && $gateway !== '') {
-            $nestedPath = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $gateway, $filename);
-            if ($this->filesystem->exists($nestedPath)) {
-                return $this->di['url']->link("/library/Payment/Adapter/{$gateway}/{$encodedFilename}");
+            // New self-contained extensions first, mirroring Module icons.
+            foreach (['icon.svg', 'icon.png', 'icon.webp', 'icon.avif'] as $icon) {
+                $extensionPath = Path::join(ExtensionType::Gateway->pathFor($gateway), $icon);
+
+                try {
+                    if ($this->filesystem->exists($extensionPath)) {
+                        return $this->di['url']->link(sprintf('/extensions/%s/%s/%s', ExtensionType::Gateway->value, $gateway, rawurlencode($icon)));
+                    }
+                } catch (\Throwable) {
+                }
             }
-        }
-
-        $libraryPath = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $filename);
-        $publicPath = Path::join(PATH_ROOT, 'public', 'gateways', $filename);
-
-        if ($this->filesystem->exists($libraryPath)) {
-            return $this->di['url']->link("/library/Payment/Adapter/{$encodedFilename}");
-        }
-
-        if ($this->filesystem->exists($publicPath)) {
-            return $this->di['url']->link("/public/gateways/{$encodedFilename}");
         }
 
         return $this->di['url']->link('/public/gateways/default.png');
@@ -751,30 +792,55 @@ class ServicePayGateway implements InjectionAwareInterface
      * Whether the gateway settles payments through explicit admin approval
      * instead of a verifiable gateway callback.
      *
-     * Resolved from the adapter class without instantiating it, so a
+     * Read from the gateway's manifest rather than from its class, so a
      * misconfigured automated gateway (missing API keys) still reports its
-     * capability. Unknown or legacy adapters default to automated handling.
+     * capability. An unknown or unreadable gateway defaults to automated handling.
      */
     public static function isManualApprovalGateway(?string $code): bool
     {
-        if ($code === null || $code === '') {
-            return false;
-        }
-        $class = "Payment_Adapter_{$code}";
-        if (!class_exists($class) || !is_callable([$class, 'requiresManualApproval'])) {
+        if ($code === null || preg_match('/\A[A-Za-z0-9_]+\z/', $code) !== 1) {
             return false;
         }
 
-        return (bool) $class::requiresManualApproval();
+        try {
+            return Manifest::fromDirectory(ExtensionType::Gateway->pathFor($code), $code, ExtensionType::Gateway)->manualApproval;
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
+            return false;
+        }
     }
 
     public function getPaymentAdapter(PayGateway $pg, ?Invoice $model = null, $optional = []): object
     {
         $config = $this->secretCodec()->reveal($pg->getConfig() ?? []);
+        $config['test_mode'] = $pg->isTestMode();
+        $config['gateway_id'] = (int) $pg->getId();
+
+        $class = $this->getAdapterClassName($pg);
+
+        if (!class_exists($class)) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :adapter was not found.', [':adapter' => $class]);
+        }
+
+        // New contract gateways receive return/cancel/callback via CheckoutRequest::$urls,
+        // not smuggled settings. Old adapters (PayPalEmail, PayPalAutoPay) still
+        // need them in the constructor array until migrated.
+        if (is_a($class, Gateway::class, true)) {
+            $adapter = new $class($config);
+
+            // Gateways built against the payment contract get the narrow context.
+            // Those still using the container get it until they are migrated.
+            if ($adapter instanceof ContextAware) {
+                $adapter->setContext(new PaymentContext($this->di));
+            } elseif (method_exists($adapter, 'setDi')) {
+                $adapter->setDi($this->di);
+            }
+
+            return $adapter;
+        }
+
+        // Legacy path below.
         $defaults = [];
-        $defaults['auto_redirect'] = false;
-        $defaults['gateway_id'] = (int) $pg->getId();
-        $defaults['test_mode'] = $pg->isTestMode();
+        $defaults['auto_redirect'] = $optional['auto_redirect'] ?? false;
         $defaults['return_url'] = $this->getReturnUrl($pg, $model);
         $defaults['cancel_url'] = $this->getCancelUrl($pg, $model);
         $defaults['notify_url'] = $this->getCallbackUrl($pg, $model);
@@ -785,19 +851,9 @@ class ServicePayGateway implements InjectionAwareInterface
             $defaults['thankyou_url'] = $this->getPaymentReturnUrl($model, 'thankyou');
             $defaults['invoice_url'] = $this->di['url']->link("/invoice/{$model->getHash()}");
         }
-
-        if (isset($optional['auto_redirect'])) {
-            $defaults['auto_redirect'] = $optional['auto_redirect'];
-        }
         $defaults['logo'] = null;
 
         $config = array_merge($config, $defaults);
-
-        $class = $this->getAdapterClassName($pg);
-
-        if (!class_exists($class)) {
-            throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :adapter was not found.', [':adapter' => $class]);
-        }
 
         $adapter = new $class($config);
 
@@ -808,16 +864,33 @@ class ServicePayGateway implements InjectionAwareInterface
         return $adapter;
     }
 
+    /**
+     * The return/cancel/callback URLs a Gateway-typed adapter receives via
+     * CheckoutRequest::$urls for a specific checkout.
+     */
+    public function getCheckoutUrls(PayGateway $pg, Invoice $model): CheckoutUrls
+    {
+        return new CheckoutUrls(
+            return: $this->getReturnUrl($pg, $model),
+            cancel: $this->getCancelUrl($pg, $model),
+            callback: $this->getCallbackRedirect($pg, $model),
+        );
+    }
+
+    /**
+     * Whether this gateway can take a recurring payment and, separately, can
+     * take a one-time payment. `supports_one_time_payments` no longer gates
+     * anything — implementing Gateway (or, on the legacy path, `getHtml()`)
+     * is itself the claim that one-time payments work. `supports_subscriptions`
+     * is `instanceof SupportsSubscriptions`, checked against the class
+     * without constructing it, so listing gateways never has to run one.
+     */
     private function _getAllowTuple(PayGateway $model): array
     {
-        $adapter_config = $this->getAdapterConfig($model);
-        $single = $adapter_config['supports_one_time_payments'] ?? false;
-        $recurrent = $adapter_config['supports_subscriptions'] ?? false;
+        $class = $this->getAdapterClassName($model);
+        $recurrent = class_exists($class) && is_a($class, SupportsSubscriptions::class, true);
 
-        return [
-            $single,
-            $recurrent,
-        ];
+        return [true, $recurrent];
     }
 
     public function getAdapterConfig(PayGateway $pg): array
@@ -828,14 +901,18 @@ class ServicePayGateway implements InjectionAwareInterface
             throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :adapter was not found', [':adapter' => $pg->getGateway()]);
         }
 
-        if (!method_exists($class, 'getConfig')) {
-            $this->di['logger']->error("Payment $class gateway does not have getConfig method");
+        $manifest = $this->manifestFor($pg);
 
-            return [];
-        }
+        return [
+            'description' => $manifest->description,
+            'form' => $manifest->settings,
+            'embeddable' => $manifest->embeddable,
+        ];
+    }
 
-        // @phpstan-ignore argument.type
-        return call_user_func([$class, 'getConfig']);
+    private function manifestFor(PayGateway $pg): Manifest
+    {
+        return $this->di['extension_locator']->manifest(ExtensionType::Gateway, (string) $pg->getGateway());
     }
 
     public function getAdapterClassName(PayGateway $pg): string
@@ -844,20 +921,8 @@ class ServicePayGateway implements InjectionAwareInterface
         if ($gateway === null || $gateway === '') {
             throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :adapter was not found', [':adapter' => '']);
         }
-        $class = "Payment_Adapter_{$gateway}";
 
-        if (!class_exists($class)) {
-            $nestedFile = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $gateway, "{$gateway}.php");
-            $flatFile = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', "{$gateway}.php");
-
-            if ($this->filesystem->exists($nestedFile)) {
-                require_once $nestedFile;
-            } elseif ($this->filesystem->exists($flatFile)) {
-                require_once $flatFile;
-            }
-        }
-
-        return $class;
+        return $this->di['extension_locator']->resolveClass(ExtensionType::Gateway, $gateway);
     }
 
     public function getAcceptedCurrencies(PayGateway $model): array

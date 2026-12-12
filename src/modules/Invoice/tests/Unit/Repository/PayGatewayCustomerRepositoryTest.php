@@ -130,7 +130,7 @@ test('findOneByGatewayAndClient keeps test and live customer namespaces apart', 
 });
 
 test('a second customer row for the same gateway and client violates the unique constraint', function (): void {
-    // This is the DB-level backstop Payment_Adapter_Stripe::cacheGatewayCustomer() relies on:
+    // This is the DB-level backstop Stripe::cacheGatewayCustomer() relies on:
     // if two requests race and both try to cache a customer for the same (gateway, client),
     // the database refuses to end up with two different Stripe customers cached for that pair.
     $em = payGatewayCustomerEntityManager();
