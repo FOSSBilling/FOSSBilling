@@ -756,8 +756,8 @@ class ServicePayGateway implements InjectionAwareInterface
      * Resolve the display logo for a payment gateway.
      *
      * Icons are detected, not configured: the bundle's own icon file wins,
-     * then shared public artwork named after the gateway, then the default
-     * image. Manifests no longer declare logo files.
+     * then the default image. Manifests no longer declare logo files and the
+     * legacy shared per-gateway artwork under public/gateways has been removed.
      */
     public function resolveGatewayLogo(?string $gateway = null): string
     {
@@ -769,19 +769,6 @@ class ServicePayGateway implements InjectionAwareInterface
                 try {
                     if ($this->filesystem->exists($extensionPath)) {
                         return $this->di['url']->link(sprintf('/extensions/%s/%s/%s', ExtensionType::Gateway->value, $gateway, rawurlencode($icon)));
-                    }
-                } catch (\Throwable) {
-                }
-            }
-
-            // Shared public artwork, named after the gateway.
-            foreach (['png', 'svg', 'webp', 'avif'] as $extension) {
-                $filename = strtolower($gateway) . '.' . $extension;
-                $publicPath = Path::join(PATH_ROOT, 'public', 'gateways', $filename);
-
-                try {
-                    if ($this->filesystem->exists($publicPath)) {
-                        return $this->di['url']->link('/public/gateways/' . rawurlencode($filename));
                     }
                 } catch (\Throwable) {
                 }

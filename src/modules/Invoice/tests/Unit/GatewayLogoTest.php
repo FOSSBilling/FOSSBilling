@@ -32,6 +32,13 @@ function gatewayLogoAvif(): string
     return base64_decode('AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAIgAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAgAAAAIAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQABgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAKm1kYXQSAAoIGAA2iAhoDCAyFBeHh4YhhJJJJlAAAABIVDZhrGGr');
 }
 
+function gatewayLogoJpeg(): string
+{
+    // Tiny 2x2 JPEG generated once via GD; the filename is deliberately
+    // misleading in the dataset below to prove detection uses bytes.
+    return base64_decode('/9j/4AAQSkZJRgABAQEAYABgAAD//gA+Q1JFQVRPUjogZ2QtanBlZyB2MS4wICh1c2luZyBJSkcgSlBFRyB2ODApLCBkZWZhdWx0IHF1YWxpdHkK/9sAQwAIBgYHBgUIBwcHCQkICgwUDQwLCwwZEhMPFB0aHx4dGhwcICQuJyAiLCMcHCg3KSwwMTQ0NB8nOT04MjwuMzQy/9sAQwEJCQkMCwwYDQ0YMiEcITIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy/8AAEQgAAgACAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8A+f6KKKAP/9k=');
+}
+
 function gatewayLogoCanNormalize(string $extension): bool
 {
     if (!function_exists('imagecreatefromstring') || !function_exists('imagepng')) {
@@ -178,7 +185,6 @@ test('active gateways use the imported local image and fall back if it is missin
     foreach (['icon.svg', 'icon.png', 'icon.webp', 'icon.avif'] as $icon) {
         $filesystem->shouldReceive('exists')->with(Path::join(PATH_EXTENSIONS, 'gateways', 'Custom', $icon))->andReturn(false);
     }
-    $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'custom.png'))->andReturn(false);
 
     $logo = $service->getActive([])[0]['logo'];
     expect($logo['logo'])->toBe(SYSTEM_URL . ($exists ? 'public/gateways/custom/' . $filename : 'public/gateways/default.png'));
@@ -300,7 +306,7 @@ test('gateway image upload detects the format from bytes rather than the filenam
 })->with([
     'PNG' => [gatewayLogoPng(), 'png'],
     'AVIF' => [gatewayLogoAvif(), 'avif'],
-    'legacy file with misleading JPEG extension' => [(new Filesystem())->readFile(PATH_ROOT . '/public/gateways/webmoney.jpg'), 'png'],
+    'legacy file with misleading JPEG extension' => [gatewayLogoJpeg(), 'png'],
     'WebP' => [base64_decode('UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoCAAIAAUAmJaQAA3AA/v02aAA='), 'webp'],
     'SVG' => ['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><path d="M0 0L1 1"/></svg>', 'svg'],
 ]);
@@ -555,19 +561,17 @@ function gatewayLogoCandidatePaths(): array
         'png' => $bundle('icon.png'),
         'webp' => $bundle('icon.webp'),
         'avif' => $bundle('icon.avif'),
-        'public' => Path::join(PATH_ROOT, 'public', 'gateways', 'custom.png'),
     ];
 }
 
-test('detected bundle icons take precedence over shared and default artwork', function (array $existingKinds, ?string $gateway, string $expectedPath): void {
+test('detected bundle icons take precedence over the default artwork', function (array $existingKinds, ?string $gateway, string $expectedPath): void {
     $paths = gatewayLogoCandidatePaths();
     $service = gatewayLogoResolverService(array_map(static fn (string $kind): string => $paths[$kind], $existingKinds));
 
     expect($service->resolveGatewayLogo($gateway))->toBe(SYSTEM_URL . $expectedPath);
 })->with([
-    'svg wins when every format exists' => [['svg', 'png', 'webp', 'avif', 'public'], 'Custom', 'extensions/gateway/Custom/icon.svg'],
-    'png wins when svg is missing' => [['png', 'webp', 'public'], 'Custom', 'extensions/gateway/Custom/icon.png'],
-    'public artwork wins when the bundle has no icon' => [['public'], 'Custom', 'public/gateways/custom.png'],
+    'svg wins when every format exists' => [['svg', 'png', 'webp', 'avif'], 'Custom', 'extensions/gateway/Custom/icon.svg'],
+    'png wins when svg is missing' => [['png', 'webp'], 'Custom', 'extensions/gateway/Custom/icon.png'],
     'defaults when nothing exists' => [[], 'Custom', 'public/gateways/default.png'],
     'defaults without a gateway code' => [[], null, 'public/gateways/default.png'],
 ]);

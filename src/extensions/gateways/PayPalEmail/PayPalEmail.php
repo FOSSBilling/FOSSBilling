@@ -56,11 +56,6 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
             'supports_one_time_payments' => true,
             'supports_subscriptions' => true,
             'description' => 'Enter your PayPal email to start accepting payments by PayPal.',
-            'logo' => [
-                'logo' => 'paypal.png',
-                'height' => '25px',
-                'width' => '85px',
-            ],
             'form' => [
                 'email' => [
                     'text',
