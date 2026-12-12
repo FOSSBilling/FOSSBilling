@@ -1,0 +1,76 @@
+        const registrantFields = document.getElementById('registrant-fields');
+        const registrantTlds = {
+            register: document.querySelector('select[name="{{ bundled ? 'domain[register_tld]' : 'register_tld' }}"]'),
+            transfer: document.querySelector('select[name="{{ bundled ? 'domain[transfer_tld]' : 'transfer_tld' }}"]'),
+        };
+        let renderedRegistrantOption;
+
+        function renderRegistrantFields() {
+            if (!registrantFields) return;
+
+            const action = document.getElementById('domain-action').value;
+            const option = registrantTlds[action]?.selectedOptions[0];
+            if (option === renderedRegistrantOption) return;
+            renderedRegistrantOption = option;
+            registrantFields.replaceChildren();
+
+            const fields = JSON.parse(option?.dataset.registrantFields ?? '[]');
+            const controls = new Map();
+
+            function updateRequiredFields() {
+                const required = new Set(fields.filter(field => field.required).map(field => field.key));
+                for (const field of fields) {
+                    const choice = field.options?.find(option => option.value === controls.get(field.key).value);
+                    for (const key of choice?.requires ?? []) required.add(key);
+                }
+                for (const [key, input] of controls) input.required = required.has(key);
+            }
+
+            for (const field of fields) {
+                const row = document.createElement('div');
+                row.className = 'mb-2';
+
+                if (field.type === 'display') {
+                    row.classList.add('alert', 'alert-info');
+                    row.textContent = [field.label, field.description].filter(Boolean).join(' ');
+                    registrantFields.append(row);
+                    continue;
+                }
+
+                const input = document.createElement(field.type === 'select' ? 'select' : 'input');
+                input.id = 'registrant-field-' + field.key;
+                input.name = '{{ bundled ? 'domain[additional_fields]' : 'additional_fields' }}[' + field.key + ']';
+                if (field.type === 'select') {
+                    input.className = 'form-select form-select-sm';
+                    input.append(new Option('', ''));
+                    for (const option of field.options) input.append(new Option(option.label, option.value));
+                    input.addEventListener('change', updateRequiredFields);
+                } else {
+                    input.type = field.type;
+                    input.className = field.type === 'checkbox' ? 'form-check-input me-2' : 'form-control form-control-sm';
+                    if (field.type === 'checkbox') input.value = '1';
+                }
+
+                const label = document.createElement('label');
+                label.className = 'form-label';
+                label.htmlFor = input.id;
+                label.textContent = field.label;
+                row.append(...(field.type === 'checkbox' ? [input, label] : [label, input]));
+
+                if (field.description || field.syntax) {
+                    const description = document.createElement('div');
+                    description.id = 'registrant-description-' + field.key;
+                    description.className = 'form-hint';
+                    description.textContent = [field.description, field.syntax].filter(Boolean).join(' ');
+                    input.setAttribute('aria-describedby', description.id);
+                    row.append(description);
+                }
+                controls.set(field.key, input);
+                registrantFields.append(row);
+            }
+            updateRequiredFields();
+        }
+
+        for (const select of Object.values(registrantTlds)) {
+            select?.addEventListener('change', renderRegistrantFields);
+        }

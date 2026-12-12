@@ -498,6 +498,33 @@ test('updates tld', function (): void {
     expect($result)->toBeTrue();
 });
 
+test('decodes additional registrant fields submitted by the admin form', function (array $fields): void {
+    $adminApi = apiEndpoint(new Admin());
+    $tld = (new Tld())->setTld('.co.uk');
+    $service = Mockery::mock(Service::class);
+    $service->expects('tldFindOneByTld')->with('.co.uk')->andReturn($tld);
+    $service->expects('tldUpdate')->with($tld, ['tld' => '.co.uk', 'additional_fields' => $fields])->andReturn(true);
+    $adminApi->setDi(container());
+    $adminApi->setService($service);
+
+    expect($adminApi->tld_update(['tld' => '.co.uk', 'additional_fields' => json_encode($fields)]))->toBeTrue();
+})->with([
+    'clear all fields' => [[]],
+    'save a field' => [[['key' => 'company_number', 'label' => 'Company number', 'type' => 'text', 'required' => false]]],
+]);
+
+test('rejects invalid admin form JSON for registrant fields', function (string $json): void {
+    $adminApi = apiEndpoint(new Admin());
+    $service = Mockery::mock(Service::class);
+    $service->expects('tldFindOneByTld')->with('.co.uk')->andReturn(new Tld());
+    $service->shouldNotReceive('tldUpdate');
+    $adminApi->setDi(container());
+    $adminApi->setService($service);
+
+    expect(fn () => $adminApi->tld_update(['tld' => '.co.uk', 'additional_fields' => $json]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
+})->with(['[', '{}', 'null']);
+
 test('throws exception when updating tld not found', function (): void {
     $adminApi = apiEndpoint(new Admin());
     $api = apiEndpoint(new Admin());

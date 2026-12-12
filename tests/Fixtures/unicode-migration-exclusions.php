@@ -42,6 +42,7 @@ return [
         'support_escalation_rule.notify',
         'support_escalation_rule.priorities',
         'support_escalation_rule.statuses',
+        'tld.additional_fields',
         'tld_registrar.config',
         'transaction.ipn',
     ],

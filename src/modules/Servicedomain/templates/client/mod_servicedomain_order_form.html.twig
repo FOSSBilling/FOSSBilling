@@ -1,7 +1,7 @@
 {% set periods = guest.system_periods %}
 {% set pricing = product.pricing %}
-{% set transfer_tlds = guest.serviceDomain_tlds({ "allow_transfer": 1 }) %}
-{% set tlds = guest.serviceDomain_tlds({"allow_register":1}) %}
+{% set transfer_tlds = guest.serviceDomain_tlds({ "allow_transfer": 1, "include_additional_fields": true }) %}
+{% set tlds = guest.serviceDomain_tlds({ "allow_register": 1, "include_additional_fields": true }) %}
 <div class="d-flex mb-3">
     <nav class="nav nav-pills flex-column border-end me-3 gap-2">
         {% if tlds is not empty %}
@@ -26,7 +26,7 @@
                                     placeholder="{{ 'Enter new domain name to register'|trans }}">
                                 <select class="form-select form-select-sm" name="register_tld" style="width: 30%; max-width: 120px;">
                                     {% for tld in tlds %}
-                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}">{{ tld.tld }}</option>
+                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|default([])|json_encode }}">{{ tld.tld }}</option>
                                     {% endfor %}
                                 </select>
                             </div>
@@ -76,7 +76,7 @@
                                        placeholder="{{ 'Enter your domain name to transfer'|trans }}">
                                 <select class="form-select form-select-sm" name="transfer_tld" style="width: 30%; max-width: 120px;">
                                     {% for tld in transfer_tlds %}
-                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-require-transfer-code="{{ tld.require_transfer_code ? '1' : '0' }}">{{ tld.tld }}</option>
+                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|default([])|json_encode }}" data-require-transfer-code="{{ tld.require_transfer_code ? '1' : '0' }}">{{ tld.tld }}</option>
                                     {% endfor %}
                                 </select>
                             </div>
@@ -95,8 +95,9 @@
     </div>
 </div>
 
+<div id="registrant-fields"></div>
 <input type="hidden" name="id" value="{{ product.id }}"/>
-<input type="hidden" name="action" value="register" id="domain-action"/>
+<input type="hidden" name="action" value="{{ tlds is empty ? 'transfer' : 'register' }}" id="domain-action"/>
 
 {% set currency = guest.cart_get_currency %}
 <script type="text/javascript">
@@ -116,13 +117,16 @@
     }
 
     document.addEventListener('DOMContentLoaded', function () {
+        {% include 'partial_servicedomain_registrant_fields.html.twig' with { bundled: false } %}
         const currencyFormat = JSON.parse('{{ currency|json_encode|e('js') }}');
         const notAvailableMessage = '{{ 'Domain is not available.'|trans|e('js') }}';
         const cannotBeTransferredMessage = '{{ 'Domain cannot be transferred.'|trans|e('js') }}';
 
-        document.querySelectorAll('ul.nav.nav-tabs > li.domain-tab a').forEach(a => {
-            a.addEventListener('click', function () {
-                document.getElementById('domain-action').value = this.getAttribute('rel');
+        document.querySelectorAll('#register-tab, #transfer-tab').forEach(tab => {
+            tab.addEventListener('shown.bs.tab', () => {
+                document.getElementById('domain-action').value = tab.id === 'register-tab' ? 'register' : 'transfer';
+                renderRegistrantFields();
+                updateTransferCodeRequirement();
             });
         });
 
@@ -169,7 +173,9 @@
         function updateTransferCodeRequirement() {
             const tldSelect = document.querySelector('select[name="transfer_tld"]');
             const selectedOption = tldSelect && tldSelect.options[tldSelect.selectedIndex];
-            const requiresTransferCode = selectedOption && selectedOption.dataset.requireTransferCode === '1';
+            const requiresTransferCode = document.getElementById('domain-action').value === 'transfer'
+                && document.getElementById('domain-transfer-config')?.style.display !== 'none'
+                && selectedOption?.dataset.requireTransferCode === '1';
             const transferCodeInput = document.getElementById('transfer-code');
             const transferCodeHint = document.getElementById('transfer-code-hint');
             if (transferCodeInput) transferCodeInput.required = requiresTransferCode;
@@ -188,6 +194,7 @@
                 const sld = document.querySelector('input[name="transfer_sld"]').value.toLowerCase();
                 const tld = tldSelect.value.toLowerCase();
                 document.getElementById('domain-action').value = 'transfer';
+                renderRegistrantFields();
                 const domain = sld + tld;
 
                 FOSSBilling.api.guest.post(
@@ -225,6 +232,7 @@
                 const tld = document.querySelector('select[name="register_tld"]').value.toLowerCase();
                 const domain = sld + tld;
                 document.getElementById('domain-action').value = 'register';
+                renderRegistrantFields();
                 FOSSBilling.api.guest.post(
                     'servicedomain/check',
                     {sld: sld, tld: tld},
@@ -351,5 +359,6 @@
                 transferSldInput.value = nameParam;
             }
         }
+        renderRegistrantFields();
     });
 </script>

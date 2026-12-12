@@ -422,6 +422,53 @@ test('accepts a registration period within the tld allowed periods list', functi
     expect($data['period'])->toBe('5Y');
 });
 
+test('validates additional registrant fields for domain orders', function (string $action): void {
+    $tld = new Tld();
+    $tld->setTld('.com');
+    $tld->setActive(true);
+    $tld->setAdditionalFields([
+        ['key' => 'kind', 'label' => 'Registrant type', 'type' => 'select', 'required' => true, 'options' => [
+            ['value' => 'individual', 'label' => 'Individual'],
+            ['value' => 'company', 'label' => 'Company', 'requires' => ['number', 'acknowledged']],
+        ]],
+        ['key' => 'number', 'label' => 'Company number', 'type' => 'text', 'required' => false],
+        ['key' => 'acknowledged', 'label' => 'Acknowledgement', 'type' => 'checkbox', 'required' => false],
+    ]);
+
+    $validator = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
+    $validator->shouldReceive('checkRequiredParamsForArray');
+    $validator->shouldReceive('isSldValid')->andReturn(true);
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('tldFindOneByTld')->with('.com')->andReturn($tld);
+    $service->shouldReceive('isDomainAvailable', 'canBeTransferred')->andReturn(true);
+    $di = container();
+    $di['validator'] = $validator;
+    $service->setDi($di);
+
+    $order = ['action' => $action, $action . '_sld' => 'example', $action . '_tld' => '.com', 'register_years' => 1];
+    $data = $order + ['additional_fields' => ['kind' => 'company']];
+    expect(fn () => $service->validateOrderData($data))->toThrow('Registrant field Company number is required.');
+
+    $data['additional_fields']['number'] = ' 123 ';
+    $data['additional_fields']['acknowledged'] = '0';
+    expect(fn () => $service->validateOrderData($data))->toThrow('Registrant field Acknowledgement is required.');
+
+    $data['additional_fields']['acknowledged'] = '1';
+    $data['additional_fields']['unknown'] = 'discarded';
+    $service->validateOrderData($data);
+    expect($data['additional_fields'])->toBe(['kind' => 'company', 'number' => '123', 'acknowledged' => true]);
+    $service->validateOrderData($data);
+    expect($data['additional_fields']['acknowledged'])->toBeTrue();
+
+    $data = $order + ['additional_fields' => ['kind' => 'crafted']];
+    expect(fn () => $service->validateOrderData($data))->toThrow('Invalid value for registrant field Registrant type.');
+
+    $data = $order + ['additional_fields' => ['kind' => 'individual']];
+    $service->validateOrderData($data);
+    expect($data['additional_fields'])->toBe(['kind' => 'individual']);
+})->with(['register', 'transfer']);
+
 test('rejects a crafted order for an inactive tld before contacting the registrar', function (string $action): void {
     $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')->atLeast()->once();
@@ -581,11 +628,13 @@ test('activates action', function (string $action, string $registerDomainCalled,
         ->atLeast()->once()
         ->andReturn($domainModel);
 
+    $fields = ['registry_acknowledgement' => true];
+    $hasFields = Mockery::on(fn (Registrar_Domain $domain): bool => $domain->getAdditionalFields() === $fields);
     $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
     $registrarAdapterMock->shouldReceive('registerDomain')
-        ->{$registerDomainCalled}();
+        ->with($hasFields)->{$registerDomainCalled}();
     $registrarAdapterMock->shouldReceive('transferDomain')
-        ->{$transferDomainCalled}();
+        ->with($hasFields)->{$transferDomainCalled}();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
@@ -599,7 +648,7 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
     $serviceMock->setDi($di);
 
-    $order = createEntity(Order::class, ['client_id' => 1]);
+    $order = createEntity(Order::class, ['client_id' => 1, 'config' => ['additional_fields' => $fields]]);
     $result = $serviceMock->action_activate($order);
     expect($result)->toBeInstanceOf(ServiceDomain::class);
 })->with([
@@ -2413,6 +2462,7 @@ test('creates tld', function (): void {
         'allow_register' => 1,
         'allow_transfer' => 1,
         'require_transfer_code' => 1,
+        'additional_fields' => [['key' => 'registry_acknowledgement', 'label' => 'Registry acknowledgement', 'type' => 'checkbox']],
     ];
 
     $tldRegistrar = new TldRegistrar();
@@ -2442,6 +2492,7 @@ test('creates tld', function (): void {
     expect($result)->toBe(1);
     expect($createdModel->getPeriods())->toBe('1,3,5');
     expect($createdModel->isRequireTransferCode())->toBeTrue();
+    expect($createdModel->getAdditionalFields())->toBe([$data['additional_fields'][0] + ['required' => false]]);
 });
 
 test('defaults require transfer code to false when creating a tld', function (): void {
@@ -2479,6 +2530,7 @@ test('defaults require transfer code to false when creating a tld', function ():
     $service->tldCreate($data);
 
     expect($createdModel->isRequireTransferCode())->toBeFalse();
+    expect($createdModel->getAdditionalFields())->toBe([]);
 });
 
 test('updates tld', function (): void {
@@ -2566,6 +2618,61 @@ test('clears tld periods when an empty value is provided', function (): void {
     expect($result)->toBeTrue();
     expect($model->getPeriods())->toBeNull();
 });
+
+test('saves additional registrant definitions and preserves them on unrelated updates', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['em'] = Mockery::mock(EntityManagerInterface::class)
+        ->expects('flush')->times(3)->getMock();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $tld = (new Tld())->setTld('.co.uk');
+    $fields = [
+        [
+            'key' => 'registrant_type',
+            'label' => 'Registrant type',
+            'type' => 'select',
+            'required' => true,
+            'options' => [
+                ['value' => 'individual', 'label' => 'Individual'],
+                ['value' => 'company', 'label' => 'Company', 'requires' => ['company_number']],
+            ],
+        ],
+        ['key' => 'company_number', 'label' => 'Company number', 'type' => 'text', 'required' => false],
+    ];
+
+    $service->tldUpdate($tld, ['additional_fields' => $fields]);
+    $service->tldUpdate($tld, ['price_renew' => '10.00']);
+
+    expect($service->tldToApiArray($tld, \Tests\Helpers\admin())['additional_fields'])->toBe($fields)
+        ->and($service->tldToApiArray($tld))->not->toHaveKey('additional_fields');
+
+    $service->tldUpdate($tld, ['additional_fields' => []]);
+    expect($tld->getAdditionalFields())->toBe([]);
+});
+
+test('rejects invalid additional registrant definitions before changing the tld', function (mixed $fields): void {
+    $service = new Service();
+    $tld = (new Tld())->setTld('.co.uk');
+
+    expect(fn () => $service->tldUpdate($tld, ['additional_fields' => $fields]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
+    expect($tld->getAdditionalFields())->toBe([]);
+})->with([
+    'not a list' => ['invalid'],
+    'duplicate key' => [[
+        ['key' => 'company_number', 'label' => 'Company number', 'type' => 'text'],
+        ['key' => 'company_number', 'label' => 'Company number', 'type' => 'text'],
+    ]],
+    'missing select choices' => [[
+        ['key' => 'registrant_type', 'label' => 'Registrant type', 'type' => 'select'],
+    ]],
+    'unknown required field' => [[
+        ['key' => 'registrant_type', 'label' => 'Registrant type', 'type' => 'select',
+            'options' => [['value' => 'company', 'label' => 'Company', 'requires' => ['company_number']]]],
+    ]],
+]);
 
 test('rejects invalid tld pricing and minimum periods', function (array $data): void {
     $service = Mockery::mock(Service::class)->makePartial();
