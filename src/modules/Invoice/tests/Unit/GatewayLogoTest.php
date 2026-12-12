@@ -548,14 +548,14 @@ function gatewayLogoResolverService(array $existingPaths): ServicePayGateway
 
 function gatewayLogoCandidatePaths(): array
 {
-    $bundle = static fn (string $file): string => Path::join(ExtensionType::Gateway->pathFor('PayHere'), $file);
+    $bundle = static fn (string $file): string => Path::join(ExtensionType::Gateway->pathFor('Custom'), $file);
 
     return [
         'svg' => $bundle('icon.svg'),
         'png' => $bundle('icon.png'),
         'webp' => $bundle('icon.webp'),
         'avif' => $bundle('icon.avif'),
-        'public' => Path::join(PATH_ROOT, 'public', 'gateways', 'payhere.png'),
+        'public' => Path::join(PATH_ROOT, 'public', 'gateways', 'custom.png'),
     ];
 }
 
@@ -565,9 +565,9 @@ test('detected bundle icons take precedence over shared and default artwork', fu
 
     expect($service->resolveGatewayLogo($gateway))->toBe(SYSTEM_URL . $expectedPath);
 })->with([
-    'svg wins when every format exists' => [['svg', 'png', 'webp', 'avif', 'public'], 'PayHere', 'extensions/gateway/PayHere/icon.svg'],
-    'png wins when svg is missing' => [['png', 'webp', 'public'], 'PayHere', 'extensions/gateway/PayHere/icon.png'],
-    'public artwork wins when the bundle has no icon' => [['public'], 'PayHere', 'public/gateways/payhere.png'],
-    'defaults when nothing exists' => [[], 'PayHere', 'public/gateways/default.png'],
+    'svg wins when every format exists' => [['svg', 'png', 'webp', 'avif', 'public'], 'Custom', 'extensions/gateway/Custom/icon.svg'],
+    'png wins when svg is missing' => [['png', 'webp', 'public'], 'Custom', 'extensions/gateway/Custom/icon.png'],
+    'public artwork wins when the bundle has no icon' => [['public'], 'Custom', 'public/gateways/custom.png'],
+    'defaults when nothing exists' => [[], 'Custom', 'public/gateways/default.png'],
     'defaults without a gateway code' => [[], null, 'public/gateways/default.png'],
 ]);
