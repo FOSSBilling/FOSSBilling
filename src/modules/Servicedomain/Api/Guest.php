@@ -25,8 +25,7 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
      *
      * @optional bool $allow_register - filter by registration flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only registrable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-registrable ones. Unrecognized values behave as truthy; omit to disable filtering
      * @optional bool $allow_transfer - filter by transfer flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only transferable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-transferable ones. Unrecognized values behave as truthy; omit to disable filtering
-     *
-     * @optional bool $include_additional_fields - include customer-facing registrant field definitions
+     * @optional bool $include_additional_fields - include registrant fields and syntax hints without server validation patterns
      *
      * @return array - list of TLDs
      */
@@ -51,7 +50,11 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
         foreach ($tlds as $model) {
             $tld = $this->getService()->tldToApiArray($model);
             if ($includeAdditionalFields) {
-                $tld['additional_fields'] = $model->getAdditionalFields();
+                $tld['additional_fields'] = array_map(static function (array $field): array {
+                    unset($field['pattern']);
+
+                    return $field;
+                }, $model->getAdditionalFields());
             }
             $result[] = $tld;
         }

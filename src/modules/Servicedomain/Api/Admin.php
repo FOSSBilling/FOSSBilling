@@ -305,8 +305,11 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      *                             an empty string to clear it and allow any period from
      *                             min_years upwards again.
      * @optional array $additional_fields - list of registrant field definitions for this TLD.
-     *                                  Each has a key, label, and type (text, select, or checkbox),
+     *                                  Each has a key, label, and type (text, select, checkbox, or display),
      *                                  and may have a description and boolean required flag.
+     *                                  Display notices cannot be required. Text fields may specify
+     *                                  syntax (hint) and pattern (full-value PCRE without delimiters,
+     *                                  up to 256 bytes, no tilde, control verbs or special groups except ?:).
      *                                  Select options have a value and label and may require other
      *                                  fields by key via requires. Pass [] to clear the list.
      *                                  The admin form may submit the list as a JSON string.

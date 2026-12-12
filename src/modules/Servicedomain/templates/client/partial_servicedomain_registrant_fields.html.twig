@@ -30,6 +30,13 @@
                 const row = document.createElement('div');
                 row.className = 'mb-2';
 
+                if (field.type === 'display') {
+                    row.classList.add('alert', 'alert-info');
+                    row.textContent = [field.label, field.description].filter(Boolean).join(' ');
+                    registrantFields.append(row);
+                    continue;
+                }
+
                 const input = document.createElement(field.type === 'select' ? 'select' : 'input');
                 input.id = 'registrant-field-' + field.key;
                 input.name = '{{ bundled ? 'domain[additional_fields]' : 'additional_fields' }}[' + field.key + ']';
@@ -50,11 +57,11 @@
                 label.textContent = field.label;
                 row.append(...(field.type === 'checkbox' ? [input, label] : [label, input]));
 
-                if (field.description) {
+                if (field.description || field.syntax) {
                     const description = document.createElement('div');
                     description.id = 'registrant-description-' + field.key;
                     description.className = 'form-hint';
-                    description.textContent = field.description;
+                    description.textContent = [field.description, field.syntax].filter(Boolean).join(' ');
                     input.setAttribute('aria-describedby', description.id);
                     row.append(description);
                 }

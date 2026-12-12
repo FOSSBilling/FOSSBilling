@@ -15,6 +15,8 @@ use FOSSBilling\Core\Exception\InformationException;
 
 final class TldFieldDefinitions
 {
+    private const PATTERN_PREFIX = '~(*NO_JIT)(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=100)';
+
     public static function normalize(mixed $definitions): array
     {
         if (!is_array($definitions) || !array_is_list($definitions)) {
@@ -33,7 +35,7 @@ final class TldFieldDefinitions
             if (!is_string($key) || !preg_match('/^[a-zA-Z][a-zA-Z0-9_-]*$/D', $key) || isset($fields[$key])) {
                 throw new InformationException('Additional registrant fields must have unique keys starting with a letter and containing only letters, numbers, underscores or hyphens.');
             }
-            if (!is_string($label) || trim($label) === '' || !in_array($type, ['text', 'select', 'checkbox'], true)) {
+            if (!is_string($label) || trim($label) === '' || !in_array($type, ['text', 'select', 'checkbox', 'display'], true)) {
                 throw new InformationException('Registrant field :field must have a label and a supported type.', [':field' => $key]);
             }
 
@@ -47,6 +49,23 @@ final class TldFieldDefinitions
             if (trim($description) !== '') {
                 $field['description'] = trim($description);
             }
+            if ($type === 'display' && $required) {
+                throw new InformationException('A registrant notice cannot be required.');
+            }
+            foreach (['syntax', 'pattern'] as $property) {
+                if (!array_key_exists($property, $definition)) {
+                    continue;
+                }
+                if ($type !== 'text' || !is_string($definition[$property])) {
+                    throw new InformationException('Only text fields can define a syntax hint or validation pattern, both as strings.');
+                }
+                if (trim($definition[$property]) !== '') {
+                    $field[$property] = $definition[$property];
+                }
+            }
+            if (isset($field['pattern'])) {
+                self::validatePattern($field['pattern'], $key);
+            }
             if ($type === 'select') {
                 $field['options'] = self::normalizeOptions($definition['options'] ?? null, $key);
             } elseif (array_key_exists('options', $definition)) {
@@ -59,7 +78,7 @@ final class TldFieldDefinitions
         foreach ($fields as $field) {
             foreach ($field['options'] ?? [] as $option) {
                 foreach ($option['requires'] ?? [] as $key) {
-                    if (!is_string($key) || !isset($fields[$key]) || $key === $field['key']) {
+                    if (!is_string($key) || !isset($fields[$key]) || $fields[$key]['type'] === 'display' || $key === $field['key']) {
                         throw new InformationException('A choice for registrant field :field must require an existing, different field.', [':field' => $field['key']]);
                     }
                 }
@@ -79,6 +98,9 @@ final class TldFieldDefinitions
         $required = [];
         foreach ($definitions as $field) {
             $key = $field['key'];
+            if ($field['type'] === 'display') {
+                continue;
+            }
             if ($field['required']) {
                 $required[] = $key;
             }
@@ -90,11 +112,17 @@ final class TldFieldDefinitions
 
             if ($field['type'] === 'checkbox' && in_array($value, [true, false, 1, 0, '1', '0'], true)) {
                 $values[$key] = (bool) $value;
+
                 continue;
             }
 
             if ($field['type'] === 'text' && is_string($value)) {
-                $values[$key] = trim($value);
+                $value = trim($value);
+                if (isset($field['pattern']) && preg_match(self::pattern($field['pattern']), $value) !== 1) {
+                    throw new InformationException('Invalid format for registrant field :field.', [':field' => $field['label']]);
+                }
+                $values[$key] = $value;
+
                 continue;
             }
 
@@ -102,6 +130,7 @@ final class TldFieldDefinitions
                 if ($option['value'] === $value) {
                     $values[$key] = $value;
                     array_push($required, ...($option['requires'] ?? []));
+
                     continue 2;
                 }
             }
@@ -117,6 +146,23 @@ final class TldFieldDefinitions
         }
 
         return $values;
+    }
+
+    private static function pattern(string $pattern): string
+    {
+        return self::PATTERN_PREFIX . '\A(?:' . $pattern . ')\z~u';
+    }
+
+    private static function validatePattern(string $pattern, string $key): void
+    {
+        // Reject control verbs and extended groups. Compile the fragment separately
+        // so unmatched parentheses cannot escape the full-value anchors.
+        if (strlen($pattern) > 256 || str_contains($pattern, '~') || str_contains($pattern, '(*')
+            || str_contains(str_replace('(?:', '', $pattern), '(?')
+            || @preg_match(self::PATTERN_PREFIX . $pattern . '~u', '') === false
+            || @preg_match(self::pattern($pattern), '') === false) {
+            throw new InformationException('Invalid or unsupported validation pattern for registrant field :field.', [':field' => $key]);
+        }
     }
 
     private static function normalizeOptions(mixed $options, string $field): array

@@ -20,9 +20,9 @@ use function Tests\Helpers\container;
 
 test('gets tlds', function (): void {
     $guestApi = apiEndpoint(new Guest());
-    $fields = [['key' => 'company_number', 'label' => 'Company number', 'type' => 'text', 'required' => false]];
+    $fields = [['key' => 'company_number', 'label' => 'Company number', 'type' => 'text', 'required' => false, 'syntax' => 'Six digits']];
     $tld = new Tld();
-    $tld->setAdditionalFields($fields);
+    $tld->setAdditionalFields([$fields[0] + ['pattern' => '[0-9]{6}']]);
 
     $tldRepo = Mockery::mock(TldRepository::class);
     $tldRepo->shouldReceive('findBy')

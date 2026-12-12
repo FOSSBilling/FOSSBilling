@@ -31,6 +31,7 @@
                         <option value="text">{{ 'Text'|trans }}</option>
                         <option value="select">{{ 'Dropdown'|trans }}</option>
                         <option value="checkbox">{{ 'Checkbox'|trans }}</option>
+                        <option value="display">{{ 'Notice'|trans }}</option>
                     </select>
                 </label>
                 <div class="col-md-2 d-flex align-items-end mb-2">
@@ -47,6 +48,20 @@
                     </label>
                 </div>
             </div>
+
+            <fieldset data-text-options hidden disabled>
+                <div class="row">
+                    <label class="col-md-6 form-label">
+                        {{ 'Syntax hint'|trans }}
+                        <input type="text" class="form-control" data-syntax>
+                    </label>
+                    <label class="col-md-6 form-label">
+                        {{ 'Validation pattern'|trans }}
+                        <input type="text" class="form-control" data-pattern maxlength="256" placeholder="[A-Z]{2}[0-9]{6}">
+                        <span class="form-hint">{{ 'Full-value PCRE without delimiters, up to 256 bytes.'|trans }}</span>
+                    </label>
+                </div>
+            </fieldset>
 
             <fieldset class="border-top pt-3 mt-2" data-options hidden disabled>
                 <div data-option-list class="d-grid gap-2"></div>
@@ -101,20 +116,27 @@
             field.querySelector('[data-key]').value = definition.key ?? '';
             field.querySelector('[data-label]').value = definition.label ?? '';
             field.querySelector('[data-description]').value = definition.description ?? '';
-            field.querySelector('[data-required]').checked = definition.required ?? false;
+            const required = field.querySelector('[data-required]');
+            const textOptions = field.querySelector('[data-text-options]');
+            required.checked = definition.required ?? false;
+            field.querySelector('[data-syntax]').value = definition.syntax ?? '';
+            field.querySelector('[data-pattern]').value = definition.pattern ?? '';
             type.value = definition.type ?? 'text';
             for (const choice of definition.options ?? []) {
                 addOption(field, choice);
             }
 
-            const updateChoices = () => {
+            const updateFieldType = () => {
+                required.disabled = type.value === 'display';
+                if (required.disabled) required.checked = false;
+                textOptions.hidden = textOptions.disabled = type.value !== 'text';
                 options.hidden = options.disabled = type.value !== 'select';
                 if (!options.hidden && !options.querySelector('[data-option]')) {
                     addOption(field);
                 }
             };
-            type.addEventListener('change', updateChoices);
-            updateChoices();
+            type.addEventListener('change', updateFieldType);
+            updateFieldType();
 
             field.querySelector('[data-add-option]').addEventListener('click', () => addOption(field));
             field.querySelector('[data-remove]').addEventListener('click', () => {
@@ -141,6 +163,10 @@
                     type: field.querySelector('[data-type]').value,
                     required: field.querySelector('[data-required]').checked,
                 };
+                if (definition.type === 'text') {
+                    definition.syntax = field.querySelector('[data-syntax]').value;
+                    definition.pattern = field.querySelector('[data-pattern]').value;
+                }
                 if (definition.type === 'select') {
                     definition.options = Array.from(field.querySelectorAll('[data-option]'), choice => ({
                         value: choice.querySelector('[data-value]').value,
