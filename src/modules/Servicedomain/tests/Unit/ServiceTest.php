@@ -569,12 +569,18 @@ test('throws exception when creating action with missing nameservers', function 
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('activates action', function (string $action, string $registerDomainCalled, string $transferDomainCalled): void {
+test('activates action', function (string $action, string $registerDomainCalled, string $transferDomainCalled, bool $retry): void {
     $service = new Service();
 
     $domainModel = new ServiceDomain();
     $domainModel->setRegistrar(new TldRegistrar());
     $domainModel->setAction($action);
+    $domainModel->setClientId(1);
+    $domainModel->setContactAddress1('Old street');
+    $domainModel->setContactCity('Old city');
+    $domainModel->setContactEmail('old@example.test');
+    $domainModel->setContactPhoneCc('44');
+    $domainModel->setContactPhone('02079460000');
 
     $orderServiceMock = Mockery::mock(OrderService::class);
     $orderServiceMock->shouldReceive('getOrderService')
@@ -590,21 +596,42 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturnUsing(function (ServiceDomain $domain) use ($registrarAdapterMock, $retry): array {
+            expect($domain->getContactAddress1())->toBe($retry ? 'Corrected street' : 'Old street')
+                ->and($domain->getContactCity())->toBe($retry ? 'Corrected city' : 'Old city')
+                ->and($domain->getContactEmail())->toBe($retry ? 'corrected@example.test' : 'old@example.test')
+                ->and($domain->getContactPhoneCc())->toBe($retry ? '353' : '44')
+                ->and($domain->getContactPhone())->toBe($retry ? '15550100' : '02079460000');
+
+            return [new Registrar_Domain(), $registrarAdapterMock];
+        });
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once()
         ->andReturn(null);
 
     $di = container();
+    if ($retry) {
+        $client = (new \Box\Mod\Client\Entity\Client())
+            ->setAddress1('Corrected street')
+            ->setCity('Corrected city')
+            ->setEmail('corrected@example.test')
+            ->setPhoneCc('353')
+            ->setPhone('15550100');
+        $clientRepository = Mockery::mock(\Doctrine\ORM\EntityRepository::class);
+        $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+        $di['em']->shouldReceive('getRepository')->with(\Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    }
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
     $serviceMock->setDi($di);
 
-    $order = createEntity(Order::class, ['client_id' => 1]);
+    $order = createEntity(Order::class, ['client_id' => 1, 'status' => $retry ? Order::STATUS_FAILED_SETUP : Order::STATUS_PENDING_SETUP]);
     $result = $serviceMock->action_activate($order);
     expect($result)->toBeInstanceOf(ServiceDomain::class);
 })->with([
-    ['register', 'atLeast', 'never'],
-    ['transfer', 'never', 'atLeast'],
+    ['register', 'atLeast', 'never', false],
+    ['register', 'atLeast', 'never', true],
+    ['transfer', 'never', 'atLeast', false],
+    ['transfer', 'never', 'atLeast', true],
 ]);
 
 test('throws exception when activating without order service', function (): void {
