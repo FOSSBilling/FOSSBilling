@@ -20,6 +20,7 @@
             function updateRequiredFields() {
                 const required = new Set(fields.filter(field => field.required).map(field => field.key));
                 for (const field of fields) {
+                    if (field.type !== 'select') continue;
                     const choice = field.options?.find(option => option.value === controls.get(field.key).value);
                     for (const key of choice?.requires ?? []) required.add(key);
                 }
