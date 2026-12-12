@@ -410,7 +410,6 @@ schema shared by all three extension types.
   "description": "…",
   "version": "1.0.0",
   "api": 1,
-  "logo": { "file": "stripe.png", "width": "65px", "height": "30px" },
   "settings": [
     {
       "name": "api_key",

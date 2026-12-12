@@ -53,8 +53,6 @@ final readonly class Manifest
         public string $version,
         public int $api,
         public ?string $description = null,
-        /** @var array{file: string, width?: string, height?: string}|null */
-        public ?array $logo = null,
         /** @var list<array<string, mixed>> */
         public array $settings = [],
         /** Whether this extension's rendered output may be embedded in an iframe. */
@@ -111,7 +109,6 @@ final readonly class Manifest
             throw new InformationException('The extension ":id" targets extension API version :declared, but this version of FOSSBilling provides :provided.', [':id' => $expectedId, ':declared' => $api, ':provided' => self::API_VERSION]);
         }
 
-        $logo = self::readLogo($data, $expectedId);
         $settings = self::readSettings($data, $expectedId);
 
         return new self(
@@ -121,39 +118,10 @@ final readonly class Manifest
             version: (string) $data['version'],
             api: $api,
             description: isset($data['description']) ? (string) $data['description'] : null,
-            logo: $logo,
             settings: $settings,
             embeddable: isset($data['embeddable']) && (bool) $data['embeddable'],
             manualApproval: isset($data['manual_approval']) && (bool) $data['manual_approval'],
         );
-    }
-
-    /**
-     * @param array<string, mixed> $data
-     *
-     * @return array{file: string, width?: string, height?: string}|null
-     *
-     * @throws InformationException
-     */
-    private static function readLogo(array $data, string $expectedId): ?array
-    {
-        if (!isset($data['logo'])) {
-            return null;
-        }
-
-        if (!is_array($data['logo']) || !isset($data['logo']['file'])) {
-            throw new InformationException('The :file of extension ":id" has a malformed "logo": it must be an object with a "file" key.', [':file' => self::FILENAME, ':id' => $expectedId]);
-        }
-
-        $logo = ['file' => (string) $data['logo']['file']];
-        if (isset($data['logo']['width'])) {
-            $logo['width'] = (string) $data['logo']['width'];
-        }
-        if (isset($data['logo']['height'])) {
-            $logo['height'] = (string) $data['logo']['height'];
-        }
-
-        return $logo;
     }
 
     /**

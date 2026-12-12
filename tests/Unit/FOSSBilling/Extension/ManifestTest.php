@@ -93,9 +93,8 @@ test('reports a missing manifest', function (): void {
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
-test('reads logo, settings and embeddable', function (): void {
+test('reads settings and embeddable', function (): void {
     $dir = writeManifest(validManifest([
-        'logo' => ['file' => 'stripe.png', 'width' => '65px', 'height' => '30px'],
         'embeddable' => true,
         'settings' => [
             ['name' => 'api_key', 'type' => 'password', 'label' => 'Live Secret Key', 'secret' => true, 'required_when' => ['enabled' => true, 'test_mode' => false]],
@@ -105,28 +104,19 @@ test('reads logo, settings and embeddable', function (): void {
 
     $manifest = Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway);
 
-    expect($manifest->logo)->toBe(['file' => 'stripe.png', 'width' => '65px', 'height' => '30px'])
-        ->and($manifest->embeddable)->toBeTrue()
+    expect($manifest->embeddable)->toBeTrue()
         ->and($manifest->settings)->toHaveCount(2)
         ->and($manifest->settings[0]['name'])->toBe('api_key')
         ->and($manifest->settings[0]['secret'])->toBeTrue();
 });
 
-test('defaults logo, settings and embeddable when absent', function (): void {
+test('defaults settings and embeddable when absent', function (): void {
     $dir = writeManifest(validManifest());
 
     $manifest = Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway);
 
-    expect($manifest->logo)->toBeNull()
-        ->and($manifest->settings)->toBe([])
+    expect($manifest->settings)->toBe([])
         ->and($manifest->embeddable)->toBeFalse();
-});
-
-test('rejects a logo without a file', function (): void {
-    $dir = writeManifest(validManifest(['logo' => ['width' => '10px']]));
-
-    expect(fn () => Manifest::fromDirectory($dir, 'Stripe', ExtensionType::Gateway))
-        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('rejects a settings field missing a name', function (): void {

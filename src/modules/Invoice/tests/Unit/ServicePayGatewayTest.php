@@ -816,9 +816,9 @@ test('gets adapter config', function (): void {
 
     $result = $service->getAdapterConfig($payGateway);
     expect($result)->toBeArray()
+        ->and(array_keys($result))->toBe(['description', 'form', 'embeddable'])
         ->and($result['description'])->toBeString()
-        ->and($result['form'])->toBeArray()
-        ->and($result['logo'])->toBeArray();
+        ->and($result['form'])->toBeArray();
 });
 
 test('gets adapter class name', function (): void {

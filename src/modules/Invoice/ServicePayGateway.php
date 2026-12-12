@@ -576,26 +576,19 @@ class ServicePayGateway implements InjectionAwareInterface
                 $result[$gtw->getId()] = $gtw->getName();
             } else {
                 $gateway = $this->toApiArray($gtw);
-                $config = $this->getAdapterConfig($gtw);
 
-                if (!empty($config['logo'])) {
-                    $gateway['logo'] = $config['logo'];
-                    $gateway['logo']['logo'] = $this->resolveGatewayLogo($config['logo'], $gtw->getGateway());
-                } else {
-                    // Templates read gtw.logo.logo/height/width unconditionally,
-                    // so always provide the key even when the adapter ships no logo.
-                    $gateway['logo'] = [
-                        'logo' => $this->resolveGatewayLogo([], $gtw->getGateway()),
-                        'height' => '50px',
-                        'width' => '50px',
-                    ];
-                }
+                // Templates read gtw.logo.logo/height/width unconditionally,
+                // so always provide the key; the icon is detected in the
+                // bundle, not configured.
+                $gateway['logo'] = [
+                    'logo' => $this->resolveGatewayLogo($gtw->getGateway()),
+                    'height' => '50px',
+                    'width' => '50px',
+                ];
 
                 if (($customLogoUrl = $this->getCustomLogoUrl($gtw)) !== null) {
-                    // Custom images keep their aspect ratio; width follows the adapter size, height capped in templates.
-                    $height = $gateway['logo']['height'] ?? '50px';
-                    $width = $gateway['logo']['width'] ?? '150px';
-                    $gateway['logo'] = ['logo' => $customLogoUrl, 'avif' => $this->getCustomLogoUrl($gtw, true), 'height' => $height, 'width' => $width, 'custom' => true];
+                    // Custom images keep their aspect ratio; height capped in templates.
+                    $gateway['logo'] = ['logo' => $customLogoUrl, 'avif' => $this->getCustomLogoUrl($gtw, true), 'height' => '50px', 'width' => '150px', 'custom' => true];
                 }
 
                 $result[] = $gateway;
@@ -759,35 +752,40 @@ class ServicePayGateway implements InjectionAwareInterface
         }
     }
 
-    public function resolveGatewayLogo(array $logoConfig, ?string $gateway = null): string
+    /**
+     * Resolve the display logo for a payment gateway.
+     *
+     * Icons are detected, not configured: the bundle's own icon file wins,
+     * then shared public artwork named after the gateway, then the default
+     * image. Manifests no longer declare logo files.
+     */
+    public function resolveGatewayLogo(?string $gateway = null): string
     {
-        $filename = $logoConfig['logo'] ?? $logoConfig['file'] ?? 'default.png';
-        $encodedFilename = implode('/', array_map(rawurlencode(...), explode('/', $filename)));
-
         if ($gateway !== null && $gateway !== '') {
-            // New self-contained extensions first.
-            try {
-                $extensionPath = Path::join(ExtensionType::Gateway->pathFor($gateway), $filename);
-                if ($this->filesystem->exists($extensionPath)) {
-                    return $this->di['url']->link(sprintf('/extensions/%s/%s/%s', ExtensionType::Gateway->value, $gateway, $encodedFilename));
+            // New self-contained extensions first, mirroring Module icons.
+            foreach (['icon.svg', 'icon.png', 'icon.webp', 'icon.avif'] as $icon) {
+                $extensionPath = Path::join(ExtensionType::Gateway->pathFor($gateway), $icon);
+
+                try {
+                    if ($this->filesystem->exists($extensionPath)) {
+                        return $this->di['url']->link(sprintf('/extensions/%s/%s/%s', ExtensionType::Gateway->value, $gateway, rawurlencode($icon)));
+                    }
+                } catch (\Throwable) {
                 }
-            } catch (\Throwable) {
             }
-            $nestedPath = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $gateway, $filename);
-            if ($this->filesystem->exists($nestedPath)) {
-                return $this->di['url']->link("/library/Payment/Adapter/{$gateway}/{$encodedFilename}");
+
+            // Shared public artwork, named after the gateway.
+            foreach (['png', 'svg', 'webp', 'avif'] as $extension) {
+                $filename = strtolower($gateway) . '.' . $extension;
+                $publicPath = Path::join(PATH_ROOT, 'public', 'gateways', $filename);
+
+                try {
+                    if ($this->filesystem->exists($publicPath)) {
+                        return $this->di['url']->link('/public/gateways/' . rawurlencode($filename));
+                    }
+                } catch (\Throwable) {
+                }
             }
-        }
-
-        $libraryPath = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $filename);
-        $publicPath = Path::join(PATH_ROOT, 'public', 'gateways', $filename);
-
-        if ($this->filesystem->exists($libraryPath)) {
-            return $this->di['url']->link("/library/Payment/Adapter/{$encodedFilename}");
-        }
-
-        if ($this->filesystem->exists($publicPath)) {
-            return $this->di['url']->link("/public/gateways/{$encodedFilename}");
         }
 
         return $this->di['url']->link('/public/gateways/default.png');
@@ -921,7 +919,6 @@ class ServicePayGateway implements InjectionAwareInterface
         return [
             'description' => $manifest->description,
             'form' => $manifest->settings,
-            'logo' => $manifest->logo,
             'embeddable' => $manifest->embeddable,
         ];
     }

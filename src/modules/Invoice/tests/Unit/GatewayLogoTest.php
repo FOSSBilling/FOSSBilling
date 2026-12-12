@@ -11,6 +11,7 @@ use Box\Mod\Invoice\Entity\PayGateway;
 use Box\Mod\Invoice\Repository\PayGatewayRepository;
 use Box\Mod\Invoice\ServicePayGateway;
 use Doctrine\ORM\EntityManagerInterface;
+use FOSSBilling\Extension\ExtensionType;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -174,17 +175,16 @@ test('active gateways use the imported local image and fall back if it is missin
     $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'custom', str_repeat('a', 64) . '.avif'))->andReturn(false);
     $service = gatewayLogoService(new MockHttpClient(), $filesystem);
     $service->getPayGatewayRepository()->shouldReceive('findEnabledOrderedByIdDesc')->andReturn([$gateway]);
-    $filesystem->shouldReceive('exists')->with(Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'default.png'))->andReturn(false);
-    $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'default.png'))->andReturn(true);
-    $filesystem->shouldReceive('exists')->with(Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'Custom', 'custom.png'))->andReturn(false);
-    $filesystem->shouldReceive('exists')->with(Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'custom.png'))->andReturn(false);
+    foreach (['icon.svg', 'icon.png', 'icon.webp', 'icon.avif'] as $icon) {
+        $filesystem->shouldReceive('exists')->with(Path::join(PATH_EXTENSIONS, 'gateways', 'Custom', $icon))->andReturn(false);
+    }
     $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'custom.png'))->andReturn(false);
 
     $logo = $service->getActive([])[0]['logo'];
     expect($logo['logo'])->toBe(SYSTEM_URL . ($exists ? 'public/gateways/custom/' . $filename : 'public/gateways/default.png'));
 })->with([true, false]);
 
-test('active gateways keep the adapter display size for custom logos', function (array $adapterLogo, string $expectedHeight, string $expectedWidth): void {
+test('active gateways render custom logos at the fixed custom size', function (): void {
     $filename = str_repeat('a', 64) . '.png';
     $gateway = createEntity(PayGateway::class, ['gateway' => 'Custom', 'customLogo' => $filename, 'acceptedCurrencies' => ['USD']]);
     $filesystem = Mockery::mock(Filesystem::class);
@@ -192,35 +192,35 @@ test('active gateways keep the adapter display size for custom logos', function 
     $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'custom', $filename))->andReturn(true);
     $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'custom', str_repeat('a', 64) . '.avif'))->andReturn(false);
 
-    $service = Mockery::mock(ServicePayGateway::class)->makePartial();
-    $di = container();
-    $em = Mockery::mock(EntityManagerInterface::class);
-    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(fn (callable $callback): mixed => $callback());
-    $repo = Mockery::mock(PayGatewayRepository::class);
-    $repo->shouldReceive('findEnabledOrderedByIdDesc')->once()->andReturn([$gateway]);
-    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($repo);
-    $di['em'] = $em;
-    $di['http_client'] = new MockHttpClient();
-    $di['filesystem'] = $filesystem;
-    $service->setDi($di);
-    // Adapter display sizes now come from the extension manifest via
-    // getAdapterConfig(), not from instantiating the adapter.
-    $service->shouldReceive('getAdapterConfig')->once()->andReturn(['logo' => $adapterLogo]);
-    if ($adapterLogo === []) {
-        $filesystem->shouldReceive('exists')->with(Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'default.png'))->andReturn(false);
-        $filesystem->shouldReceive('exists')->with(Path::join(PATH_ROOT, 'public', 'gateways', 'default.png'))->andReturn(true);
-    }
+    $service = gatewayLogoService(new MockHttpClient(), $filesystem);
+    $service->getPayGatewayRepository()->shouldReceive('findEnabledOrderedByIdDesc')->andReturn([$gateway]);
 
     $logo = $service->getActive([])[0]['logo'];
-    expect($logo['logo'])->toContain('public/gateways/custom/' . $filename)
-        ->and($logo['height'])->toBe($expectedHeight)
-        ->and($logo['width'])->toBe($expectedWidth)
-        ->and($logo['custom'])->toBeTrue();
-})->with([
-    'tall Stripe-style logo keeps its portrait box' => [['logo' => 'stripe.png', 'height' => '86px', 'width' => '65px'], '86px', '65px'],
-    'default Stripe logo keeps its configured size' => [['logo' => 'stripe.png', 'height' => '30px', 'width' => '65px'], '30px', '65px'],
-    'adapter without a logo falls back to the square default' => [[], '50px', '50px'],
-]);
+    expect($logo)->toBe([
+        'logo' => SYSTEM_URL . 'public/gateways/custom/' . $filename,
+        'avif' => null,
+        'height' => '50px',
+        'width' => '150px',
+        'custom' => true,
+    ]);
+});
+
+test('active gateways without a custom logo use the detected icon at a fixed size', function (): void {
+    $gateway = createEntity(PayGateway::class, ['gateway' => 'Custom', 'acceptedCurrencies' => ['USD']]);
+    $filesystem = Mockery::mock(Filesystem::class);
+    $filesystem->shouldReceive('exists')->byDefault()->andReturn(false);
+    $filesystem->shouldReceive('exists')->with(Path::join(PATH_EXTENSIONS, 'gateways', 'Custom', 'icon.svg'))->andReturn(true);
+
+    $service = gatewayLogoService(new MockHttpClient(), $filesystem);
+    $service->getPayGatewayRepository()->shouldReceive('findEnabledOrderedByIdDesc')->andReturn([$gateway]);
+
+    $logo = $service->getActive([])[0]['logo'];
+    expect($logo)->toBe([
+        'logo' => SYSTEM_URL . 'extensions/gateway/Custom/icon.svg',
+        'height' => '50px',
+        'width' => '50px',
+    ]);
+});
 
 test('gateway image imports through a public redirect', function (): void {
     $bytes = gatewayLogoPng();
@@ -548,55 +548,26 @@ function gatewayLogoResolverService(array $existingPaths): ServicePayGateway
 
 function gatewayLogoCandidatePaths(): array
 {
+    $bundle = static fn (string $file): string => Path::join(ExtensionType::Gateway->pathFor('PayHere'), $file);
+
     return [
-        'nested' => Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'PayHere', 'PayHereLogo.png'),
-        'flat' => Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'PayHereLogo.png'),
-        'public' => Path::join(PATH_ROOT, 'public', 'gateways', 'PayHereLogo.png'),
+        'svg' => $bundle('icon.svg'),
+        'png' => $bundle('icon.png'),
+        'webp' => $bundle('icon.webp'),
+        'avif' => $bundle('icon.avif'),
+        'public' => Path::join(PATH_ROOT, 'public', 'gateways', 'payhere.png'),
     ];
 }
 
-test('nested adapter folder logo takes precedence over flat and public paths', function (): void {
-    $paths = gatewayLogoCandidatePaths();
-    $service = gatewayLogoResolverService(array_values($paths));
-
-    expect($service->resolveGatewayLogo(['logo' => 'PayHereLogo.png'], 'PayHere'))
-        ->toBe(SYSTEM_URL . 'library/Payment/Adapter/PayHere/PayHereLogo.png');
-});
-
-test('gateway logo filenames are URL-encoded', function (array $existingKinds, string $expectedPath): void {
-    $paths = [
-        'nested' => Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'PayHere', 'brand#2026.png'),
-        'flat' => Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'brand#2026.png'),
-        'public' => Path::join(PATH_ROOT, 'public', 'gateways', 'brand#2026.png'),
-    ];
-    $service = gatewayLogoResolverService(array_map(static fn (string $kind): string => $paths[$kind], $existingKinds));
-
-    expect($service->resolveGatewayLogo(['logo' => 'brand#2026.png'], 'PayHere'))->toBe(SYSTEM_URL . $expectedPath);
-})->with([
-    'nested branch' => [['nested'], 'library/Payment/Adapter/PayHere/brand%232026.png'],
-    'flat branch' => [['flat'], 'library/Payment/Adapter/brand%232026.png'],
-    'public branch' => [['public'], 'public/gateways/brand%232026.png'],
-]);
-
-test('gateway logo falls back through flat, public and default paths', function (array $existingKinds, ?string $gateway, string $expectedPath): void {
+test('detected bundle icons take precedence over shared and default artwork', function (array $existingKinds, ?string $gateway, string $expectedPath): void {
     $paths = gatewayLogoCandidatePaths();
     $service = gatewayLogoResolverService(array_map(static fn (string $kind): string => $paths[$kind], $existingKinds));
 
-    expect($service->resolveGatewayLogo(['logo' => 'PayHereLogo.png'], $gateway))->toBe(SYSTEM_URL . $expectedPath);
+    expect($service->resolveGatewayLogo($gateway))->toBe(SYSTEM_URL . $expectedPath);
 })->with([
-    'flat wins when nested is missing' => [
-        ['flat', 'public'], 'PayHere', 'library/Payment/Adapter/PayHereLogo.png',
-    ],
-    'public wins when adapter paths are missing' => [
-        ['public'], 'PayHere', 'public/gateways/PayHereLogo.png',
-    ],
-    'defaults when nothing exists' => [
-        [], 'PayHere', 'public/gateways/default.png',
-    ],
-    'keeps legacy behavior without a gateway code' => [
-        ['flat', 'public'], null, 'library/Payment/Adapter/PayHereLogo.png',
-    ],
-    'defaults without a gateway code when nothing exists' => [
-        [], null, 'public/gateways/default.png',
-    ],
+    'svg wins when every format exists' => [['svg', 'png', 'webp', 'avif', 'public'], 'PayHere', 'extensions/gateway/PayHere/icon.svg'],
+    'png wins when svg is missing' => [['png', 'webp', 'public'], 'PayHere', 'extensions/gateway/PayHere/icon.png'],
+    'public artwork wins when the bundle has no icon' => [['public'], 'PayHere', 'public/gateways/payhere.png'],
+    'defaults when nothing exists' => [[], 'PayHere', 'public/gateways/default.png'],
+    'defaults without a gateway code' => [[], null, 'public/gateways/default.png'],
 ]);
