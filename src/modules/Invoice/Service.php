@@ -1514,7 +1514,15 @@ class Service implements InjectionAwareInterface
     {
         $gatewayId = isset($data['gateway_id']) && !empty($data['gateway_id']) ? (int) $data['gateway_id'] : $invoice?->getGateway()?->getId() ?? 0;
         if ($gatewayId <= 0) {
-            throw new InformationException('Payment gateway is required when marking an invoice as paid.');
+            // Neither the request nor the invoice names a gateway. When
+            // exactly one gateway is enabled there is nothing to choose
+            // between, so use it instead of failing the request; with zero
+            // or several enabled gateways the choice stays explicit.
+            $enabledGateways = $this->di['em']->getRepository(PayGateway::class)->findEnabledOrderedByIdDesc();
+            if (count($enabledGateways) !== 1) {
+                throw new InformationException('Payment gateway is required when marking an invoice as paid.');
+            }
+            $gatewayId = (int) $enabledGateways[0]->getId();
         }
 
         $payGateway = $this->di['em']->getRepository(PayGateway::class)->find($gatewayId);
