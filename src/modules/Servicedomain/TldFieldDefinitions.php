@@ -15,7 +15,7 @@ use FOSSBilling\Core\Exception\InformationException;
 
 final class TldFieldDefinitions
 {
-    private const PATTERN_PREFIX = '~(*NO_JIT)(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=100)';
+    private const string PATTERN_PREFIX = '~(*NO_JIT)(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=100)';
 
     public static function normalize(mixed $definitions): array
     {
