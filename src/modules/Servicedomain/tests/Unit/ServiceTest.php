@@ -611,15 +611,15 @@ test('activates action', function (string $action, string $registerDomainCalled,
 
     $di = container();
     if ($retry) {
-        $client = (new \Box\Mod\Client\Entity\Client())
+        $client = (new Box\Mod\Client\Entity\Client())
             ->setAddress1('Corrected street')
             ->setCity('Corrected city')
             ->setEmail('corrected@example.test')
             ->setPhoneCc('353')
             ->setPhone('15550100');
-        $clientRepository = Mockery::mock(\Doctrine\ORM\EntityRepository::class);
+        $clientRepository = Mockery::mock(Doctrine\ORM\EntityRepository::class);
         $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
-        $di['em']->shouldReceive('getRepository')->with(\Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+        $di['em']->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
     }
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
     $serviceMock->setDi($di);
