@@ -138,12 +138,21 @@ class Registrar_Domain implements Stringable
      * never receive int/string; unrecognized values become null and
      * are skipped by callers. A plain (bool) cast would turn the
      * string 'false' into true, and filter_var alone maps null and
-     * '' to false, so those are handled first.
+     * '' to false, so those are handled first. Strings are trimmed
+     * so padded values like ' false ' still normalize correctly.
      */
     private static function normalizeBool(mixed $param): ?bool
     {
-        if ($param === null || $param === '') {
+        if ($param === null) {
             return null;
+        }
+
+        if (is_string($param)) {
+            $param = trim($param);
+
+            if ($param === '') {
+                return null;
+            }
         }
 
         return filter_var($param, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);

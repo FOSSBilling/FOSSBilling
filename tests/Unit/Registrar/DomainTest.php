@@ -18,6 +18,9 @@ dataset('boolean-ish values', [
     'null' => [null, null],
     'unrecognized string' => ['locked', null],
     'empty string' => ['', null],
+    'whitespace-only string' => ['   ', null],
+    "padded string ' true '" => [' true ', true],
+    "padded string ' false '" => [' false ', false],
 ]);
 
 test('setLocked normalizes adapter values to ?bool', function (mixed $input, ?bool $expected): void {
@@ -36,4 +39,8 @@ test('setPrivacyEnabled normalizes adapter values to ?bool', function (mixed $in
 
 test('getLocked returns null before setLocked is called', function (): void {
     expect((new Registrar_Domain())->getLocked())->toBeNull();
+});
+
+test('getPrivacyEnabled returns null before setPrivacyEnabled is called', function (): void {
+    expect((new Registrar_Domain())->getPrivacyEnabled())->toBeNull();
 });
