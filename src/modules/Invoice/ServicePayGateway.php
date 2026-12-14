@@ -752,13 +752,7 @@ class ServicePayGateway implements InjectionAwareInterface
         }
     }
 
-    /**
-     * Resolve the display logo for a payment gateway.
-     *
-     * Icons are detected, not configured: the bundle's own icon file wins,
-     * then the default image. Manifests no longer declare logo files and the
-     * legacy shared per-gateway artwork under public/gateways has been removed.
-     */
+    /** Bundle icons are detected, not configured; fall back to the default image. */
     public function resolveGatewayLogo(?string $gateway = null): string
     {
         if ($gateway !== null && $gateway !== '') {
