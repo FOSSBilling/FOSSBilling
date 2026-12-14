@@ -31,7 +31,7 @@
   ],
   "devDependencies": {
     "@playwright/test": "1.65.2",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "autoprefixer": "10.7.1",
     "ckeditor5": "49.2.1",
     "esbuild": "0.28.2",
