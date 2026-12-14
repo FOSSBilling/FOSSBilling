@@ -24,8 +24,7 @@ use Doctrine\DBAL\Platforms\SQLitePlatform;
  * compute the boundary in PHP and bind it as a parameter instead - that's simpler and doesn't need
  * this class.
  *
- * Both helpers here take raw SQL fragments (column names, prior GREATEST/MAX expressions),
- * *not* bind parameter values - they're building the query string, not filling it in.
+ * The helpers accept SQL expressions such as column names, placeholders, and GREATEST/MAX expressions.
  */
 final class SqlExpr
 {
@@ -58,7 +57,7 @@ final class SqlExpr
         return match (true) {
             $platform instanceof AbstractMySQLPlatform => "DATE_ADD({$dateExpr}, INTERVAL ({$daysExpr}) DAY)",
             $platform instanceof PostgreSQLPlatform => "({$dateExpr} + make_interval(days => ({$daysExpr})::int))",
-            $platform instanceof SQLitePlatform => "datetime({$dateExpr}, '+' || ({$daysExpr}) || ' days')",
+            $platform instanceof SQLitePlatform => "datetime({$dateExpr}, ({$daysExpr}) || ' days')",
             default => throw new \RuntimeException('Unsupported database platform: ' . $platform::class),
         };
     }
@@ -75,7 +74,7 @@ final class SqlExpr
         return match (true) {
             $platform instanceof AbstractMySQLPlatform => "DATE_ADD({$dateExpr}, INTERVAL ({$hoursExpr}) HOUR)",
             $platform instanceof PostgreSQLPlatform => "({$dateExpr} + make_interval(hours => ({$hoursExpr})::int))",
-            $platform instanceof SQLitePlatform => "datetime({$dateExpr}, '+' || ({$hoursExpr}) || ' hours')",
+            $platform instanceof SQLitePlatform => "datetime({$dateExpr}, ({$hoursExpr}) || ' hours')",
             default => throw new \RuntimeException('Unsupported database platform: ' . $platform::class),
         };
     }
@@ -95,25 +94,6 @@ final class SqlExpr
             $platform instanceof AbstractMySQLPlatform => "DATE({$dateExpr})",
             $platform instanceof PostgreSQLPlatform => "({$dateExpr})::date",
             $platform instanceof SQLitePlatform => "date({$dateExpr})",
-            default => throw new \RuntimeException('Unsupported database platform: ' . $platform::class),
-        };
-    }
-
-    /**
-     * Portable "whole calendar days between two datetime expressions" (a minus b, ignoring
-     * time-of-day) - a stand-in for MySQL's DATEDIFF(a, b) where the result itself is needed
-     * (e.g. returned to the caller), not just compared against a threshold. When you only need
-     * to compare against a fixed number of days, prefer computing that boundary once in PHP and
-     * binding it as a parameter instead - it's simpler and this isn't needed.
-     */
-    public static function dateDiffDays(Connection $connection, string $a, string $b): string
-    {
-        $platform = $connection->getDatabasePlatform();
-
-        return match (true) {
-            $platform instanceof AbstractMySQLPlatform => "DATEDIFF({$a}, {$b})",
-            $platform instanceof PostgreSQLPlatform => "(({$a})::date - ({$b})::date)",
-            $platform instanceof SQLitePlatform => "CAST(julianday(date({$a})) - julianday(date({$b})) AS INTEGER)",
             default => throw new \RuntimeException('Unsupported database platform: ' . $platform::class),
         };
     }

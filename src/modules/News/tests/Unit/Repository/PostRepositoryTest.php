@@ -36,8 +36,8 @@ test('get search query builder builds all supported filters', function (): void 
     expect($whereCalls)->toBe([
         'p.id = :id',
         'p.status = :status',
-        '(p.title LIKE :search OR p.slug LIKE :search OR COALESCE(p.description, \'\') LIKE :search OR COALESCE(p.section, \'\') LIKE :search OR COALESCE(p.content, \'\') LIKE :search)',
-        'p.section LIKE :section',
+        '(p.title LIKE :search ESCAPE \'!\' OR p.slug LIKE :search ESCAPE \'!\' OR COALESCE(p.description, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(p.section, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(p.content, \'\') LIKE :search ESCAPE \'!\')',
+        'p.section LIKE :section ESCAPE \'!\'',
     ]);
     expect($parameters)->toBe([
         'id' => 7,

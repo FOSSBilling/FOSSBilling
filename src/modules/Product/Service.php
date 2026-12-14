@@ -29,6 +29,7 @@ use Box\Mod\Product\Repository\PromoRepository;
 use Box\Mod\Servicedomain\Entity\Tld;
 use Box\Mod\Staff\Entity\Admin;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\Period;
@@ -194,7 +195,7 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'priority' => $model->getPriority(),
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
             'addons' => $addons,
 
             'price_starting_from' => $starting_from,
@@ -208,8 +209,8 @@ class Service implements InjectionAwareInterface
 
             // Exposed publicly so the XML sitemap can render accurate <lastmod>
             // values without falling back to the current date.
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
 
         if ($isAdmin) {
@@ -244,6 +245,15 @@ class Service implements InjectionAwareInterface
         ];
 
         return array_intersect_key($config, array_flip($publicConfigKeys));
+    }
+
+    /**
+     * Serializes a product config for API output, encoding an empty config
+     * as a JSON object (`{}`) instead of an array (`[]`).
+     */
+    private function formatConfigForApi(array $config): array|object
+    {
+        return $config === [] ? (object) $config : $config;
     }
 
     private function getPublicPricing(array $pricing): array
@@ -661,6 +671,17 @@ class Service implements InjectionAwareInterface
         return $this->getProductCategoryRepository()->getPairs();
     }
 
+    /**
+     * Category pairs for the public catalog: only categories that contain at
+     * least one enabled, visible, non-addon product.
+     *
+     * @return array<int, string|null>
+     */
+    public function getEnabledVisibleProductCategoryPairs(): array
+    {
+        return $this->getProductCategoryRepository()->getEnabledVisiblePairs();
+    }
+
     public function updateCategory(ProductCategory $productCategory, $title = null, $description = null, $icon_url = null, $priority = null): bool
     {
         $this->validateIconUrl($icon_url);
@@ -787,8 +808,8 @@ class Service implements InjectionAwareInterface
             'description' => $model->getDescription(),
             'icon_url' => $model->getIconUrl(),
             'priority' => $model->getPriority(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'price_starting_from' => $min_price,
             'type' => $type,
             'products' => $products,
@@ -1308,12 +1329,12 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'plugin' => $model->getPlugin(),
             'allow_quantity_select' => $model->isAllowQuantitySelect(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'icon_url' => $model->getIconUrl(),
 
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
         ];
 
         if (!$isAdmin) {
@@ -2041,8 +2062,7 @@ class Service implements InjectionAwareInterface
             // per-promo redemption amounts were recorded.
             $discountAmount ??= max(0.0, (float) ($order->getDiscount() ?? 0) - $stackedDiscount);
         } else {
-            $configValue = $order->getConfig();
-            $config = $configValue ?? [];
+            $config = $this->getDomainRenewalConfig($order);
             $discountAmount = $this->getRenewalProductDiscount($product, $promo, $config);
 
             $currencyService = $this->di['mod_service']('Currency');
@@ -2082,7 +2102,7 @@ class Service implements InjectionAwareInterface
         $currency = $order->getCurrency() ?? '';
 
         if ($product->getType() === self::DOMAIN) {
-            $config = $order->getConfig() ?? [];
+            $config = $this->getDomainRenewalConfig($order);
             $discountAmount = $this->getRenewalProductDiscount($product, $promo, $config);
 
             $currencyService = $this->di['mod_service']('Currency');
@@ -2650,15 +2670,6 @@ class Service implements InjectionAwareInterface
         ];
     }
 
-    private function formatDateTimeValue(mixed $value): ?string
-    {
-        if ($value instanceof \DateTimeInterface) {
-            return $value->format('Y-m-d H:i:s');
-        }
-
-        return $value !== null ? (string) $value : null;
-    }
-
     public function isPromoApplicableToProduct(Promo $promo, Product $product, ?array $config = null): bool
     {
         if (!$this->isPromoLinkedToProduct($promo, $product)) {
@@ -2894,6 +2905,52 @@ class Service implements InjectionAwareInterface
         return $this->getPromoRedemptionRepository()->countByPromoId($promoId);
     }
 
+    /**
+     * Years a domain order renews for: the order's own period.
+     *
+     * The order's expiry moves by this period on renewal, so the renewal
+     * invoice and the registrar must use it too, not the period saved in the
+     * order config at checkout or on the domain service, which an admin
+     * editing the order's period leaves unchanged. Null when the order has
+     * no period or it is not a whole number of years.
+     */
+    public function getDomainRenewalYears(Order $order): ?int
+    {
+        $code = $order->getPeriod();
+        if ($code === null || $code === '') {
+            return null;
+        }
+
+        try {
+            $period = $this->di['period']($code);
+        } catch (\FOSSBilling\Core\Exception\BaseException) {
+            return null;
+        }
+
+        return match ($period->getUnit()) {
+            Period::UNIT_YEAR => $period->getQty(),
+            Period::UNIT_MONTH => $period->getQty() % 12 === 0 ? intdiv($period->getQty(), 12) : null,
+            default => null,
+        };
+    }
+
+    /**
+     * The order config used to price a domain renewal, set to the order's years.
+     *
+     * Shared with the invoice service so billing and promo discounts price the
+     * same period the registrar is asked for.
+     */
+    public function getDomainRenewalConfig(Order $order): array
+    {
+        $config = $order->getConfig() ?? [];
+        $years = $this->getDomainRenewalYears($order);
+        if ($years !== null) {
+            $config['period'] = $years . 'Y';
+        }
+
+        return $config;
+    }
+
     private function getDomainRegistrationYears(array $config): int
     {
         if (isset($config['period']) && is_string($config['period']) && $config['period'] !== '') {
@@ -3003,13 +3060,17 @@ class Service implements InjectionAwareInterface
     private function getDomainRelatedDiscount(array $items, array $config): float
     {
         foreach ($items as $addon) {
+            $offerConfig = $this->getFreeDomainOfferConfig($addon);
+            if ($offerConfig === null) {
+                continue;
+            }
             if (
                 $this->isDomainActionNameSet($addon, 'register')
-                && $this->isFreeDomainEnabled($addon)
+                && $this->isFreeDomainEnabled($addon, $offerConfig)
                 && $this->registerDomainMatches($addon, $config)
             ) {
-                if ($this->hasFreeDomainPeriod($addon)) {
-                    $discountYears = $this->getFreeDomainDiscountYears($addon, (string) ($config['period'] ?? ''));
+                if ($this->hasFreeDomainPeriod($addon, $offerConfig)) {
+                    $discountYears = $this->getFreeDomainDiscountYears($addon, (string) ($config['period'] ?? ''), $offerConfig);
                     $tld = $this->getDomainTldModel($config);
 
                     return $this->getDomainRegistrationTotal($tld, $discountYears);
@@ -3020,7 +3081,7 @@ class Service implements InjectionAwareInterface
 
             if (
                 $this->isDomainActionNameSet($addon, 'transfer')
-                && $this->isFreeTransferEnabled($addon)
+                && $this->isFreeTransferEnabled($offerConfig)
                 && $this->transferDomainMatches($addon, $config)
             ) {
                 return $this->getDomainProductPrice($config);
@@ -3030,15 +3091,37 @@ class Service implements InjectionAwareInterface
         return 0.0;
     }
 
-    private function hasFreeDomainPeriod(array $addon): bool
+    /**
+     * Free-domain offer for a cart item, read from the hosting product
+     * entity. Cart-item config carries client input and is never trusted
+     * for the offer itself.
+     *
+     * @return array<string, mixed>|null null when the item cannot offer a free domain
+     */
+    private function getFreeDomainOfferConfig(array $item): ?array
     {
-        $freeDomainPeriods = $addon['config']['free_domain_periods'] ?? [];
+        $productId = (int) ($item['product_id'] ?? 0);
+        if ($productId <= 0) {
+            return null;
+        }
+
+        $product = $this->getProductRepository()->find($productId);
+        if (!$product instanceof Product || $product->getType() !== self::HOSTING) {
+            return null;
+        }
+
+        return $product->getConfig() ?? [];
+    }
+
+    private function hasFreeDomainPeriod(array $addon, array $offerConfig): bool
+    {
+        $freeDomainPeriods = $offerConfig['free_domain_periods'] ?? [];
         $addonPeriod = $addon['config']['period'] ?? null;
 
         return $addonPeriod !== null && in_array($addonPeriod, $freeDomainPeriods, true);
     }
 
-    private function getFreeDomainDiscountYears(array $addon, string $period): int
+    private function getFreeDomainDiscountYears(array $addon, string $period, array $offerConfig): int
     {
         $referencePeriod = $this->di['period']($period);
         $referenceQty = $referencePeriod->getQty();
@@ -3046,7 +3129,7 @@ class Service implements InjectionAwareInterface
         $addonPeriod = $addon['config']['period'];
         $addonQty = $this->di['period']($addonPeriod)->getQty();
 
-        $freeDomainPeriods = $addon['config']['free_domain_periods'] ?? [];
+        $freeDomainPeriods = $offerConfig['free_domain_periods'] ?? [];
         if (\FOSSBilling\Core\Utils\Arr::safeCount($freeDomainPeriods) > 0) {
             if ($addonPeriod === $period && in_array($addonPeriod, $freeDomainPeriods, true)) {
                 return $referenceQty;
@@ -3302,15 +3385,15 @@ class Service implements InjectionAwareInterface
         return isset($item['config']['domain']['action']) && $item['config']['domain']['action'] === $actionName;
     }
 
-    private function isFreeDomainEnabled(array $item): bool
+    private function isFreeDomainEnabled(array $item, array $offerConfig): bool
     {
-        $freeDomain = $item['config']['free_domain'] ?? false;
+        $freeDomain = $offerConfig['free_domain'] ?? false;
         if (!$freeDomain) {
             return false;
         }
 
         $tld = $item['config']['tld'] ?? null;
-        $freeTlds = $item['config']['free_tlds'] ?? [];
+        $freeTlds = $offerConfig['free_tlds'] ?? [];
         if ($freeTlds === []) {
             return true;
         }
@@ -3338,9 +3421,9 @@ class Service implements InjectionAwareInterface
             && ($item['config']['domain']['transfer_tld'] ?? null) === ($config['transfer_tld'] ?? null);
     }
 
-    private function isFreeTransferEnabled(array $item): bool
+    private function isFreeTransferEnabled(array $offerConfig): bool
     {
-        return !empty($item['config']['free_transfer']);
+        return !empty($offerConfig['free_transfer']);
     }
 
     /**

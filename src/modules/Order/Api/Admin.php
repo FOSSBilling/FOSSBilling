@@ -18,6 +18,7 @@ namespace Box\Mod\Order\Api;
 use Box\Mod\Client\Entity\Client as ClientEntity;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Repository\OrderRepository;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\Validation\Api\RequiredParams;
@@ -66,15 +67,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $orderConfig = $this->getDi()['mod']('order')->getConfig();
         $data['hide_addons'] = (isset($orderConfig['show_addons']) && $orderConfig['show_addons']) ? 0 : 1;
 
-        [$sql, $params] = $this->getService()->getSearchQuery($data);
-        $resultSet = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, Options::fromArray($data));
-
-        $resultSet['list'] = $this->getService()->getBatchForApi(
-            array_column($resultSet['list'], 'id'),
-            $this->getIdentity()
-        );
-
-        return $resultSet;
+        return $this->getService()->getPaginatedList($data, $this->getIdentity());
     }
 
     /**
@@ -160,6 +153,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * Activate order depending on current status.
      *
      * @optional bool $force - Skip order status checking. Force activate even active order
+     * @optional string $addon_activation_attempt - Attempt staff verified did not activate the add-on
+     * @optional string $provisioning_retry_token - Requeue a reviewed hosting setup after staff verify its outcome
      *
      * @return bool
      */
@@ -170,6 +165,14 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $order = $this->_getOrder($data);
 
         return $this->getService()->activateOrder($order, $data);
+    }
+
+    /** Confirm that the provider already activated an add-on whose outcome was uncertain. */
+    public function confirm_addon_activation($data): bool
+    {
+        $this->checkPermissions('order', 'manage');
+
+        return $this->getService()->confirmAddonActivation($this->_getOrder($data), $data['addon_activation_attempt'] ?? null);
     }
 
     /**
@@ -277,6 +280,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     /**
      * Uncancel canceled order.
      *
+     * @optional string $provisioning_retry_token - Approve the reviewed hosting setup from a previous uncancel attempt
+     *
      * @return bool
      */
     public function uncancel($data)
@@ -288,7 +293,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             throw new InformationException('Only canceled orders can be uncanceled');
         }
 
-        return $this->getService()->uncancelFromOrder($order);
+        return $this->getService()->uncancelFromOrder($order, $data['provisioning_retry_token'] ?? null);
     }
 
     /**
@@ -491,7 +496,13 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
         [$sql, $bindings] = $this->getService()->getOrderStatusSearchQuery($data);
 
-        return $this->getDi()['pager']->getPaginatedResultSet($sql, $bindings, Options::fromArray($data));
+        $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $bindings, Options::fromArray($data));
+        $pager['list'] = array_map(
+            static fn (array $row): array => DateTimeFormat::formatFields($row, 'created_at', 'updated_at'),
+            $pager['list'],
+        );
+
+        return $pager;
     }
 
     /**

@@ -14,6 +14,7 @@ namespace Box\Mod\Email\Entity;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Doctrine\TimestampInterface;
 use FOSSBilling\Core\Doctrine\TimestampTrait;
 
@@ -31,6 +32,21 @@ class QueuedEmail implements ArrayInterface, TimestampInterface
     public const STATUS_SENT = 'sent';
     public const STATUS_FAILED = 'failed';
     public const STATUS_UNSENT = 'unsent';
+    public const STATUS_SENDING = 'sending';
+
+    /**
+     * Every status a queued email row can hold.
+     *
+     * Used to allowlist the admin queue `status` filter so unknown values are
+     * ignored instead of constraining the query to rows that cannot exist.
+     */
+    public const array STATUSES = [
+        self::STATUS_PENDING,
+        self::STATUS_SENT,
+        self::STATUS_FAILED,
+        self::STATUS_UNSENT,
+        self::STATUS_SENDING,
+    ];
 
     #[ORM\Id]
     #[ORM\GeneratedValue]
@@ -91,8 +107,8 @@ class QueuedEmail implements ArrayInterface, TimestampInterface
             'status' => $this->status,
             'tries' => $this->tries,
             'has_attachment' => $this->attachmentName !== null,
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 

@@ -13,6 +13,7 @@ namespace Box\Mod\Support;
 
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Utils\Normalizer;
 
@@ -416,8 +417,8 @@ final class TicketEscalation
             'assign_to' => $row['assign_to'] === null ? null : (int) $row['assign_to'],
             'notify' => array_map(intval(...), $list($row['notify'])),
             'reply' => (string) $row['reply'],
-            'created_at' => (string) $row['created_at'],
-            'updated_at' => (string) $row['updated_at'],
+            'created_at' => DateTimeFormat::format((string) $row['created_at']),
+            'updated_at' => DateTimeFormat::format((string) $row['updated_at']),
         ];
     }
 

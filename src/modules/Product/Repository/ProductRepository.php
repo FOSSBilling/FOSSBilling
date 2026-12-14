@@ -15,6 +15,7 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\ProductCategory;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class ProductRepository extends EntityRepository
@@ -71,6 +72,16 @@ class ProductRepository extends EntityRepository
                 ->setParameter('type', $data['type']);
         }
 
+        if (!empty($data['status'])) {
+            $qb->andWhere('p.status = :status')
+                ->setParameter('status', $data['status']);
+        }
+
+        if (!($data['show_hidden'] ?? true)) {
+            $qb->andWhere('p.hidden = :hidden')
+                ->setParameter('hidden', false);
+        }
+
         $rows = $qb->orderBy('p.id', \SortDirection::Ascending)
             ->getQuery()
             ->getArrayResult();
@@ -106,9 +117,10 @@ class ProductRepository extends EntityRepository
                 ->setParameter('hidden', false);
         }
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('p.title LIKE :search')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('p.title LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         $sort = SortOptions::fromArray($data, [

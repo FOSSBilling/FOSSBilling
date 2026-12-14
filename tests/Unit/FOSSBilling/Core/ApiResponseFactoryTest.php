@@ -132,3 +132,11 @@ test('API response factory preserves the application code for colliding codes', 
             ],
         ]);
 });
+
+test('API errors preserve date-like text as part of the exception message', function (): void {
+    $exception = new RuntimeException('Temporarily unavailable until 2026-07-19T10:00:00Z.', 400);
+    $response = (new ApiResponseFactory())->error($exception);
+
+    expect(json_decode((string) $response->getContent(), true)['error'])
+        ->toBe(['message' => $exception->getMessage(), 'code' => 400]);
+});

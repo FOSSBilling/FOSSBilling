@@ -566,45 +566,16 @@ test('changePassword throws exception when passwords do not match', function ():
     $adminClient->change_password($data);
 })->throws(FOSSBilling\Core\Exception\BaseException::class, 'Passwords do not match');
 
-test('balanceGetList returns array', function (): void {
-    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
-    $simpleResultArr = [
-        'list' => [
-            [
-                'id' => 1,
-                'description' => 'Testing',
-                'amount' => '1.00',
-                'currency' => 'USD',
-                'created_at' => date('Y:m:d H:i:s'),
-            ],
-        ],
-    ];
-
-    $data = [];
-
-    $serviceMock = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
-    $serviceMock
-    ->shouldReceive('getSearchQuery')
-    ->atLeast()->once()
-    ->andReturn(['String', []]);
-
-    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
-
-    $pagerMock
-    ->shouldReceive('getPaginatedResultSet')
-    ->atLeast()->once()
-    ->andReturn($simpleResultArr);
-
-    $model = createEntity(Box\Mod\Client\Entity\ClientBalance::class);
-
+test('balanceGetList delegates to the shared balance list', function (): void {
+    $api = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $data = ['client_id' => 3];
+    $service = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $service->expects('getList')->with($data)->andReturn(['list' => [['id' => 7]]]);
     $di = container();
-    $di['mod_service'] = $di->protect(moduleService(['client:balance' => $serviceMock, 'client' => $serviceMock]));
-    $di['pager'] = $pagerMock;
+    $di['mod_service'] = $di->protect(moduleService(['client:balance' => $service]));
+    $api->setDi($di);
 
-    $adminClient->setDi($di);
-
-    $result = $adminClient->balance_get_list($data);
-    expect($result)->toBeArray();
+    expect($api->balance_get_list($data))->toBe(['list' => [['id' => 7]]]);
 });
 
 test('balanceDelete returns true', function (): void {

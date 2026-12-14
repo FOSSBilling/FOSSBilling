@@ -58,18 +58,17 @@ test('addHours uses make_interval on PostgreSQL', function (): void {
         ->toBe('(updated_at + make_interval(hours => (close_after)::int))');
 });
 
-test('addHours produces real, working SQLite syntax, including NULL propagation', function (): void {
+test('addHours accepts signed offsets and preserves NULL on SQLite', function (string $offset, ?string $expected): void {
     $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
 
-    $expr = SqlExpr::addHours($connection, "'2026-01-01 00:00:00'", '5');
-    expect($expr)->toBe("datetime('2026-01-01 00:00:00', '+' || (5) || ' hours')")
-        ->and($connection->fetchOne("SELECT {$expr}"))->toBe('2026-01-01 05:00:00');
-
-    // A NULL close_after (e.g. an unmatched LEFT JOIN) must propagate to NULL - never a fatal
-    // error and never a false match - matching MySQL's DATE_ADD(..., INTERVAL NULL HOUR).
-    $nullExpr = SqlExpr::addHours($connection, "'2026-01-01 00:00:00'", 'NULL');
-    expect($connection->fetchOne("SELECT {$nullExpr}"))->toBeNull();
-});
+    $expr = SqlExpr::addHours($connection, "'2026-01-01 00:00:00'", $offset);
+    expect($connection->fetchOne("SELECT {$expr}"))->toBe($expected);
+})->with([
+    ['5', '2026-01-01 05:00:00'],
+    ['-5', '2025-12-31 19:00:00'],
+    ['0', '2026-01-01 00:00:00'],
+    ['NULL', null],
+]);
 
 test('dateOnly uses DATE() on MySQL and MariaDB', function (string $platformClass): void {
     $connection = connectionMockedToPlatform($platformClass);
@@ -91,13 +90,6 @@ test('dateOnly produces real, working SQLite syntax', function (): void {
         ->and($connection->fetchOne("SELECT {$expr}"))->toBe('2026-01-31');
 });
 
-test('dateDiffDays produces real, working SQLite syntax', function (): void {
-    $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-
-    $expr = SqlExpr::dateDiffDays($connection, "'2026-01-05 23:59:59'", "'2026-01-01 00:00:01'");
-    expect((int) $connection->fetchOne("SELECT {$expr}"))->toBe(4);
-});
-
 test('greatestOfTwo and addDays produce real, working SQLite syntax', function (): void {
     // A real connection, not a mock: this is the regression test for portability - MySQL's
     // GREATEST()/DATE_ADD() would raise a syntax error on SQLite, so a plain pass here already
@@ -109,6 +101,8 @@ test('greatestOfTwo and addDays produce real, working SQLite syntax', function (
         ->and($connection->fetchOne("SELECT {$greatest}"))->toBe(7);
 
     $addDays = SqlExpr::addDays($connection, "'2026-01-31 10:00:00'", $greatest);
-    expect($addDays)->toBe("datetime('2026-01-31 10:00:00', '+' || (MAX(3, 7)) || ' days')")
-        ->and($connection->fetchOne("SELECT {$addDays}"))->toBe('2026-02-07 10:00:00');
+    expect($connection->fetchOne("SELECT {$addDays}"))->toBe('2026-02-07 10:00:00');
+
+    $subtractDays = SqlExpr::addDays($connection, "'2026-01-31 10:00:00'", '-3');
+    expect($connection->fetchOne("SELECT {$subtractDays}"))->toBe('2026-01-28 10:00:00');
 });

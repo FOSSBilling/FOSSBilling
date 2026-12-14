@@ -14,6 +14,7 @@ namespace Box\Mod\Servicecustom;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Servicecustom\Entity\ServiceCustom;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\System\Environment;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
@@ -205,8 +206,8 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $data['id'] = $model->getId();
         $data['client_id'] = $model->getClientId();
         $data['plugin'] = $model->getPlugin();
-        $data['updated_at'] = $model->getUpdatedAt()?->format('Y-m-d H:i:s');
-        $data['created_at'] = $model->getCreatedAt()?->format('Y-m-d H:i:s');
+        $data['updated_at'] = DateTimeFormat::format($model->getUpdatedAt());
+        $data['created_at'] = DateTimeFormat::format($model->getCreatedAt());
 
         return $data;
     }

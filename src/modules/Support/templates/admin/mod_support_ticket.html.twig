@@ -2,7 +2,7 @@
 
 {% import 'macro_functions.html.twig' as mf %}
 
-{% block meta_title %}{{ ticket.subject }} - {{ ticket.messages|length }} {{ 'message(s)'|trans }}{% endblock %}
+{% block meta_title %}{{ ticket.subject }} - {{ ticket.messages|default([])|length }} {{ 'message(s)'|trans }}{% endblock %}
 
 {% block breadcrumbs %}
     <ul class="breadcrumb">
@@ -158,7 +158,7 @@
                     </div>
                     <div class="card-body pt-0">
                         <div class="conversation">
-                            {% for i, message in ticket.messages %}
+                            {% for i, message in ticket.messages|default([]) %}
                             <div class="card {% if loop.first %}mt-2 {% endif %}mb-3 col-md-10 {% if ticket.first.author.email|default('') != message.author.email|default('') %}offset-md-2{% endif %} {{ loop.last ? 'last' : '' }}" id="{{ message.id == request_message ? 'direct-msg' : '' }}">
                                 <div class="card-header" style="cursor: pointer;">
                                     {{ avatar(message.author.email|default(''), 24, 'avatar avatar-xs me-2') }}
@@ -185,7 +185,7 @@
                                     {% endif %}
                                     <span class="ms-auto text-muted">{{ message.created_at|format_datetime }}</span>
                                 </div>
-                                <div class="card-body" style="display:{{ loop.last or loop.index + 1 == ticket.messages|length ? 'block' : 'none' }};">
+                                <div class="card-body" style="display:{{ loop.last or loop.index + 1 == ticket.messages|default([])|length ? 'block' : 'none' }};">
                                     <article class="markdown-body bg-transparent text-reset">
                                         {{ (message.content ?? '')|markdown_to_html }}
                                     </article>
@@ -259,7 +259,7 @@
                             <input type="hidden" name="id" value="{{ ticket.id }}">
                             <input type="submit" value="{{ 'Post'|trans }}" class="btn btn-primary ms-auto">
 
-                            {% if ticket.messages|length > 2 and ticket.status != 'closed' %}
+                            {% if ticket.messages|default([])|length > 2 and ticket.status != 'closed' %}
                             <a class="btn btn-warning" href="{{ 'support/ticket_close'|api_url(query: { 'id': ticket.id }) }}"
                                 {{ fb_api_link({ message: 'Are you sure?'|trans, modal: {type: 'confirm', title: 'Are you sure?'|trans}, redirect: 'support'|url(query: { status: 'open' }) }) }}>
                                 <svg class="icon">

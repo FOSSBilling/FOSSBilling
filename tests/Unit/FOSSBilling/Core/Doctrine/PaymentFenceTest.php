@@ -77,7 +77,7 @@ function paymentFenceWorker(array $config, string $action, string $charge = '', 
         'PAYMENT_FENCE_DB' => json_encode($config, JSON_THROW_ON_ERROR),
         'PAYMENT_FENCE_ACTION' => $action, 'PAYMENT_FENCE_CHARGE' => $charge, 'PAYMENT_FENCE_TX' => (string) $id,
     ]);
-    $process = proc_open([PHP_BINARY, PATH_TESTS . '/Support/PaymentFenceWorker.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
+    $process = proc_open([PHP_BINARY, PATH_TESTS . '/Support/PaymentFenceWorker.php', PATH_TEST_RUNTIME], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
     if (!is_resource($process)) {
         throw new RuntimeException('Could not start payment worker');
     }
@@ -192,7 +192,7 @@ test('ownership revocation is atomic with settlement commit or rollback', functi
     } finally {
         $cleanup();
     }
-})->with(['sqlite', 'mysql', 'pgsql'])->with([true, false]);
+})->with(['sqlite', 'mysql', 'pgsql'])->with([true, false])->group('database-concurrency');
 
 test('a stale recovery form cannot release the replacement processing claim', function (): void {
     [$db, $config, $service, $cleanup] = paymentFenceDatabase('sqlite');

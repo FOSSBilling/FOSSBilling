@@ -10,6 +10,15 @@
 
 declare(strict_types=1);
 
+test('the CLI logger does not open an HTTP session', function (): void {
+    $di = require PATH_ROOT . '/di.php';
+    $di['session'] = static function (): never {
+        throw new LogicException('The CLI logger tried to open an HTTP session.');
+    };
+
+    expect($di['logger'])->toBeInstanceOf(FOSSBilling\Core\Logging\Logger::class);
+});
+
 test('channel changes are scoped to the returned logger', function (): void {
     $writer = new class {
         public array $writes = [];

@@ -15,6 +15,7 @@ use Box\Mod\Extension\Entity\ExtensionMeta;
 use Box\Mod\Extension\Repository\ExtensionMetaRepository;
 use Box\Mod\Notification\Event\AfterAdminNotificationAddEvent;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class Service implements InjectionAwareInterface
@@ -76,19 +77,22 @@ class Service implements InjectionAwareInterface
                 ->setParameter('id', (int) $filter['id']);
         }
 
-        if (!empty($filter['search'])) {
-            $qb->andWhere('n.metaValue LIKE :search')
-                ->setParameter('search', '%' . $filter['search'] . '%');
+        $search = is_string($filter['search'] ?? null) ? trim($filter['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('n.metaValue LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
-        if (!empty($filter['date_from'])) {
+        $dateFrom = SearchQueryHelper::parseDate($filter['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('n.createdAt >= :date_from')
-                ->setParameter('date_from', new \DateTimeImmutable(date('Y-m-d 00:00:00', strtotime((string) $filter['date_from']))));
+                ->setParameter('date_from', $dateFrom);
         }
 
-        if (!empty($filter['date_to'])) {
+        $dateTo = SearchQueryHelper::parseDate($filter['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('n.createdAt <= :date_to')
-                ->setParameter('date_to', new \DateTimeImmutable(date('Y-m-d 23:59:59', strtotime((string) $filter['date_to']))));
+                ->setParameter('date_to', $dateTo);
         }
 
         $sort = SortOptions::fromArray($filter, [

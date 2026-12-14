@@ -14,6 +14,7 @@ namespace Box\Mod\Serviceapikey;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Serviceapikey\Entity\ServiceApiKey;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 
 class Service implements InjectionAwareInterface
@@ -123,8 +124,8 @@ class Service implements InjectionAwareInterface
     {
         return [
             'id' => $model->getId(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'api_key' => $model->getApiKey(),
             'config' => $model->getConfig(),
         ];

@@ -14,6 +14,7 @@ namespace Box\Mod\Massmailer\Repository;
 
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class MassmailerMessageRepository extends EntityRepository
@@ -34,10 +35,10 @@ class MassmailerMessageRepository extends EntityRepository
                 ->setParameter('status', $status);
         }
 
-        $search = $data['search'] ?? null;
-        if ($search !== null && $search !== '') {
-            $qb->andWhere('(m.subject LIKE :search OR m.content LIKE :search OR m.fromEmail LIKE :search OR m.fromName LIKE :search)')
-                ->setParameter('search', '%' . $search . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('(m.subject LIKE :search ESCAPE \'!\' OR m.content LIKE :search ESCAPE \'!\' OR m.fromEmail LIKE :search ESCAPE \'!\' OR m.fromName LIKE :search ESCAPE \'!\')')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         $sort = SortOptions::fromArray($data, [

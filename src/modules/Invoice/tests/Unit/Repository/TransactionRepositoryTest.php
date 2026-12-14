@@ -151,14 +151,22 @@ test('getSearchQueryBuilder applies date_from and date_to with end-of-day date_t
         ->and($query->getParameter('date_to')->getValue())->toBe('2026-01-15 23:59:59');
 });
 
+test('getSearchQueryBuilder ignores malformed dates', function (): void {
+    $query = transactionSearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    $dql = $query->getDQL();
+    expect($dql)->not->toContain(':date_from')
+        ->and($dql)->not->toContain(':date_to');
+});
+
 test('getSearchQueryBuilder applies the search filter on note, invoice id, txn id and ipn', function (): void {
     $query = transactionSearchQuery(['search' => 'keyword']);
 
     $dql = $query->getDQL();
-    expect($dql)->toContain('t.note LIKE :note')
-        ->and($dql)->toContain("CONCAT(IDENTITY(t.invoice), '') LIKE :search_invoice_id")
-        ->and($dql)->toContain('t.txnId LIKE :search_txn_id')
-        ->and($dql)->toContain("LOWER(CONCAT(t.ipn, '')) LIKE :ipn");
+    expect($dql)->toContain('t.note LIKE :note ESCAPE \'!\'')
+        ->and($dql)->toContain("CONCAT(IDENTITY(t.invoice), '') LIKE :search_invoice_id ESCAPE '!'")
+        ->and($dql)->toContain('t.txnId LIKE :search_txn_id ESCAPE \'!\'')
+        ->and($dql)->toContain("LOWER(CONCAT(t.ipn, '')) LIKE :ipn ESCAPE '!'");
 
     expect($query->getParameter('note')->getValue())->toBe('%keyword%')
         ->and($query->getParameter('search_invoice_id')->getValue())->toBe('%keyword%')
