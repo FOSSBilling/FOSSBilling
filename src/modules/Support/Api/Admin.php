@@ -226,49 +226,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     {
         $this->checkPermissions('support', 'manage_tickets');
 
-        // Auto close support tickets
-        $expiredArr = $this->getService()->getExpired();
-
-        foreach ($expiredArr as $ticketArr) {
-            try {
-                $ticketModel = $this->getService()->getTicketById((int) $ticketArr['id']);
-                if (!$this->getService()->autoClose($ticketModel)) {
-                    $this->getDi()['logger']->info('Ticket {ticket_id} was not closed', ['ticket_id' => $ticketModel->getId()]);
-                }
-            } catch (\Throwable $e) {
-                // One broken ticket must not stop the cron from closing the rest.
-                $this->getDi()['logger']->error('Support: auto-closing ticket {ticket_id} failed: {error}', ['ticket_id' => $ticketArr['id'] ?? '?', 'error' => $e->getMessage()]);
-            }
-        }
-
-        TicketBulk::sweep($this->getDi());
-        TicketAssign::sweep($this->getDi());
-        TicketFeedback::sweep($this->getDi());
-
-        try {
-            TicketMerge::sweep($this->getDi());
-        } catch (\Throwable $e) {
-            $this->getDi()['logger']->error('Support: moving replies of merged tickets failed: {error}', ['error' => $e->getMessage()]);
-        }
-
-        try {
-            TicketEscalation::run($this->getDi());
-        } catch (\Throwable $e) {
-            $this->getDi()['logger']->error('Support: escalation rules failed: {error}', ['error' => $e->getMessage()]);
-        }
-        TicketEscalation::sweep($this->getDi());
-
-        try {
-            TicketFiles::prune($this->getDi());
-        } catch (\Throwable $e) {
-            $this->getDi()['logger']->error('Support: removing old ticket files failed: {error}', ['error' => $e->getMessage()]);
-        }
-
-        try {
-            TicketSecrets::prune($this->getDi());
-        } catch (\Throwable $e) {
-            $this->getDi()['logger']->error('Support: expiring old ticket secrets failed: {error}', ['error' => $e->getMessage()]);
-        }
+        $this->getService()->closeExpiredTickets();
+        $this->getService()->runTicketMaintenance();
 
         return true;
     }

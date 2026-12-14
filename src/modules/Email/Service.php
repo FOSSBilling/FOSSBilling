@@ -1284,7 +1284,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         if ($extensionService->isExtensionActive(ExtensionType::Module->value, 'demo')) {
             return false;
         }
-        $queue->setStatus('sending');
+        $queue->setStatus(QueuedEmail::STATUS_SENDING);
         if (!$sensitiveDelivery) {
             $this->di['em']->flush();
         }

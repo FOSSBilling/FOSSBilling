@@ -10,6 +10,8 @@ declare(strict_types=1);
  */
 
 use Box\Mod\Email\Service;
+use FOSSBilling\Core\Doctrine\Driver;
+use FOSSBilling\Core\Doctrine\InstallDatabase;
 use FOSSBilling\Core\Http\RequestFactory;
 use FOSSBilling\Core\System\Environment;
 use Symfony\Component\Filesystem\Exception\IOException;
@@ -87,7 +89,6 @@ if (!Environment::isCLI()) {
 final class FOSSBilling_Installer
 {
     private readonly Session $session;
-    private PDO $pdo;
     private Doctrine\DBAL\Connection $connection;
     private bool $isDebug = false;
     private readonly Filesystem $filesystem;
@@ -280,150 +281,31 @@ final class FOSSBilling_Installer
         return $twig->render($name, $vars);
     }
 
-    /**
-     * Attempt to open the database connection.
-     */
     private function connectDatabase(): void
     {
-        match ((string) ($this->session->get('database_driver') ?: 'pdo_mysql')) {
-            'pdo_pgsql' => $this->connectPostgres(),
-            'pdo_sqlite' => $this->connectSqlite(),
-            default => $this->connectMysql(),
-        };
+        $this->connection = InstallDatabase::connect($this->getDatabaseConfig());
     }
 
-    /**
-     * MySQL/MariaDB connection. Opens the original raw PDO connection first - proven, unchanged
-     * from before PostgreSQL/SQLite support existed - to apply session settings and create the
-     * database itself (`DriverManagerFactory::getConnection()` below connects to a specific,
-     * already-existing `dbname`; it doesn't create one). Then opens the portable
-     * {@see FOSSBilling\Core\Doctrine\DriverManagerFactory} connection the other two drivers use,
-     * since {@see self::install()} now installs every driver, MySQL included, through the same
-     * entity-metadata-driven path (see {@see self::installPortable()}).
-     */
-    private function connectMysql(): void
+    /** @return array{driver: string, host: string, port: int, name: string, user: string, password: string}|array{driver: string, path: string} */
+    private function getDatabaseConfig(): array
     {
-        $databaseName = $this->quoteMysqlIdentifier((string) $this->session->get('database_name'));
-
-        // Open the connection
-        $databasePort = FOSSBilling\Core\Utils\Normalizer::normalizePort($this->session->get('database_port'), 3306);
-
-        $this->pdo = new PDO('mysql:host=' . $this->session->get('database_hostname') . ';port=' . $databasePort . ';charset=utf8mb4',
-            $this->session->get('database_username'),
-            $this->session->get('database_password'),
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]
-        );
-
-        // Set required MySQL environment settings
-        $this->pdo->exec('SET SESSION interactive_timeout = 28800');
-        $this->pdo->exec('SET SESSION wait_timeout = 28800');
-
-        // Attempt to create the database.
-        try {
-            $this->pdo->exec('CREATE DATABASE ' . $databaseName . ' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;');
-        } catch (PDOException) {
-            // Silently fail if the database already exists.
+        $driver = Driver::from((string) ($this->session->get('database_driver') ?: Driver::PdoMysql->value));
+        $defaultPort = $driver->defaultPort();
+        if ($defaultPort === null) {
+            return [
+                'driver' => $driver->value,
+                'path' => (string) $this->session->get('database_path'),
+            ];
         }
 
-        // Select the database as default for future queries
-        $this->pdo->query('USE ' . $databaseName . ';');
-
-        $this->connection = FOSSBilling\Core\Doctrine\DriverManagerFactory::getConnection([], [
-            'driver' => 'pdo_mysql',
+        return [
+            'driver' => $driver->value,
             'host' => (string) $this->session->get('database_hostname'),
-            'port' => $databasePort,
+            'port' => FOSSBilling\Core\Utils\Normalizer::normalizePort($this->session->get('database_port')) ?? $defaultPort,
             'name' => (string) $this->session->get('database_name'),
             'user' => (string) $this->session->get('database_username'),
             'password' => (string) $this->session->get('database_password'),
-        ]);
-        $this->connection->fetchOne('SELECT 1');
-    }
-
-    /**
-     * PostgreSQL connection. Unlike MySQL, PostgreSQL has no "CREATE DATABASE IF NOT EXISTS" and
-     * can't create a database from within the connection that will use it - so this connects to
-     * the always-present `postgres` maintenance database first to issue the CREATE DATABASE, then
-     * opens the real, portable connection to the target database.
-     */
-    private function connectPostgres(): void
-    {
-        $host = (string) $this->session->get('database_hostname');
-        $port = FOSSBilling\Core\Utils\Normalizer::normalizePort($this->session->get('database_port'), 5432);
-        $user = (string) $this->session->get('database_username');
-        $password = (string) $this->session->get('database_password');
-        $databaseName = (string) $this->session->get('database_name');
-
-        $adminPdo = new PDO(
-            "pgsql:host={$host};port={$port};dbname=postgres",
-            $user,
-            $password,
-            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
-        );
-
-        try {
-            $adminPdo->exec('CREATE DATABASE ' . $this->quotePostgresIdentifier($databaseName));
-        } catch (PDOException) {
-            // Silently fail if the database already exists, matching connectMysql()'s behavior.
-        }
-        unset($adminPdo);
-
-        $this->connection = FOSSBilling\Core\Doctrine\DriverManagerFactory::getConnection([], [
-            'driver' => 'pdo_pgsql',
-            'host' => $host,
-            'port' => $port,
-            'name' => $databaseName,
-            'user' => $user,
-            'password' => $password,
-        ]);
-        $this->connection->fetchOne('SELECT 1');
-    }
-
-    /**
-     * SQLite "connection" - there's no server to reach or database to pre-create; PDO creates the
-     * file lazily on first real use, so only the containing directory needs to exist.
-     */
-    private function connectSqlite(): void
-    {
-        $path = (string) $this->session->get('database_path');
-        if ($path === '') {
-            throw new Exception('The SQLite database file path is required.');
-        }
-
-        $directory = Path::getDirectory($path);
-        if ($directory !== '' && !$this->filesystem->exists($directory)) {
-            try {
-                $this->filesystem->mkdir($directory);
-            } catch (IOException) {
-                throw new Exception('Unable to create the SQLite database directory at ' . $directory . '. Check file and folder permissions.');
-            }
-        }
-
-        $this->connection = FOSSBilling\Core\Doctrine\DriverManagerFactory::getConnection([], [
-            'driver' => 'pdo_sqlite',
-            'path' => $path,
-        ]);
-        $this->connection->fetchOne('SELECT 1');
-    }
-
-    private function quoteMysqlIdentifier(string $identifier): string
-    {
-        if ($identifier === '' || str_contains($identifier, "\0")) {
-            throw new InvalidArgumentException('The database name is invalid.');
-        }
-
-        return '`' . str_replace('`', '``', $identifier) . '`';
-    }
-
-    private function quotePostgresIdentifier(string $identifier): string
-    {
-        if ($identifier === '' || str_contains($identifier, "\0")) {
-            throw new InvalidArgumentException('The database name is invalid.');
-        }
-
-        return '"' . str_replace('"', '""', $identifier) . '"';
+        ];
     }
 
     /**
@@ -664,20 +546,7 @@ final class FOSSBilling_Installer
         $data['info']['instance_id'] = Uuid::v4()->toString();
         $data['url'] = str_replace(['https://', 'http://'], '', $systemUrl);
         $data['path_data'] = PATH_DATA;
-        $driver = (string) ($this->session->get('database_driver') ?: 'pdo_mysql');
-        $data['db'] = $driver === 'pdo_sqlite'
-            ? [
-                'driver' => 'pdo_sqlite',
-                'path' => (string) $this->session->get('database_path'),
-            ]
-            : [
-                'driver' => $driver,
-                'host' => $this->session->get('database_hostname'),
-                'port' => FOSSBilling\Core\Utils\Normalizer::normalizePort($this->session->get('database_port'), $driver === 'pdo_pgsql' ? 5432 : 3306),
-                'name' => $this->session->get('database_name'),
-                'user' => $this->session->get('database_username'),
-                'password' => $this->session->get('database_password'),
-            ];
+        $data['db'] = $this->getDatabaseConfig();
         $data['twig']['cache'] = PATH_CACHE;
         $data['disable_auto_cron'] = !FOSSBilling\Core\System\Version::isPreviewVersion() && !Environment::isDevelopment();
 

@@ -13,6 +13,7 @@ namespace Box\Mod\Stats;
 
 use Box\Mod\Invoice\Entity\Invoice;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Doctrine\SqlExpr;
 
 class Service implements InjectionAwareInterface
@@ -359,16 +360,7 @@ class Service implements InjectionAwareInterface
 
     public function getRefunds($data)
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
-
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
         $dbal = $this->di['em']->getConnection();
 
@@ -397,16 +389,7 @@ class Service implements InjectionAwareInterface
 
     public function getIncome($data)
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
-
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
         $dbal = $this->di['em']->getConnection();
 
@@ -477,12 +460,16 @@ class Service implements InjectionAwareInterface
         $time_from = strtotime('-1 month');
         $time_to = strtotime('+1 day');
 
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
+        // Garbage input falls back to the defaults instead of collapsing to 1970.
+        // Impossible calendar dates are rejected by the parser; relative dates keep working.
+        $from = SearchQueryHelper::parseTimestamp($data['date_from'] ?? null);
+        if ($from !== null) {
+            $time_from = $from;
         }
 
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
+        $to = SearchQueryHelper::parseTimestamp($data['date_to'] ?? null);
+        if ($to !== null) {
+            $time_to = $to;
         }
 
         return [$time_from, $time_to];
@@ -494,16 +481,7 @@ class Service implements InjectionAwareInterface
         if (!in_array($table, $allowedTables, true)) {
             throw new \FOSSBilling\Core\Exception\BaseException('Invalid table name: :table', [':table' => $table]);
         }
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
-
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
         $dbal = $this->di['em']->getConnection();
 

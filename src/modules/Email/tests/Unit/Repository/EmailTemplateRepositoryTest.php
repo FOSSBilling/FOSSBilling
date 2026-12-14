@@ -47,3 +47,84 @@ test('sorts email template search query', function (array $data, string $expecte
     'invalid sort falls back to default' => [['sort' => 't.actionCode; DROP TABLE email_template'], 't.category', SortDirection::Ascending, ['t.actionCode', SortDirection::Ascending]],
     'invalid direction falls back to ascending' => [['sort' => 'code', 'direction' => 'sideways'], 't.actionCode', SortDirection::Ascending, ['t.id', SortDirection::Ascending]],
 ]);
+
+/**
+ * A query builder that records the conditions and parameters the repository adds.
+ *
+ * @return array{0: EmailTemplateRepository, 1: ArrayObject<int, string>, 2: ArrayObject<string, mixed>}
+ */
+function emailTemplateRepositoryRecordingFilters(): array
+{
+    $where = new ArrayObject();
+    $parameters = new ArrayObject();
+
+    $queryBuilder = Mockery::mock(QueryBuilder::class);
+    $queryBuilder->shouldReceive('andWhere')->andReturnUsing(function (string $condition) use ($where, $queryBuilder) {
+        $where->append($condition);
+
+        return $queryBuilder;
+    });
+    $queryBuilder->shouldReceive('setParameter')->andReturnUsing(function (string $name, mixed $value) use ($parameters, $queryBuilder) {
+        $parameters[$name] = $value;
+
+        return $queryBuilder;
+    });
+    $queryBuilder->shouldReceive('orderBy')->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('addOrderBy')->andReturn($queryBuilder);
+
+    $repository = Mockery::mock(EmailTemplateRepository::class)->makePartial();
+    $repository->shouldReceive('createQueryBuilder')->with('t')->andReturn($queryBuilder);
+
+    return [$repository, $where, $parameters];
+}
+
+test('applies every filter the email template search sends', function (): void {
+    [$repository, $where, $parameters] = emailTemplateRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder([
+        'id' => '42',
+        'code' => ' mod_client_signup ',
+        'category' => 'client',
+        'search' => 'welcome',
+    ]);
+
+    expect($where->getArrayCopy())->toBe([
+        't.id = :id',
+        't.actionCode LIKE :code ESCAPE \'!\'',
+        'COALESCE(t.category, \'\') LIKE :category ESCAPE \'!\'',
+        '(t.actionCode LIKE :search ESCAPE \'!\' OR COALESCE(t.subject, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.content, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.category, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.description, \'\') LIKE :search ESCAPE \'!\')',
+    ]);
+    expect($parameters['id'])->toBe(42);
+    expect($parameters['code'])->toBe('%mod!_client!_signup%');
+    expect($parameters['category'])->toBe('%client%');
+    expect($parameters['search'])->toBe('%welcome%');
+});
+
+test('ignores empty and malformed email template filters', function (array $data): void {
+    [$repository, $where] = emailTemplateRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder($data);
+
+    expect($where->getArrayCopy())->toBe([]);
+})->with([
+    'empty strings' => [['id' => '', 'code' => '  ', 'category' => '', 'search' => '']],
+    'non-numeric id' => [['id' => 'abc']],
+    'zero id' => [['id' => '0']],
+    'arrays instead of text' => [['code' => ['a'], 'category' => ['b'], 'search' => ['c']]],
+]);
+
+test('escapes LIKE wildcards in the email template search', function (): void {
+    [$repository, $where, $parameters] = emailTemplateRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder([
+        'code' => '100%_tpl!',
+        'search' => '50% off_sale!',
+    ]);
+
+    expect($where->getArrayCopy())->toBe([
+        't.actionCode LIKE :code ESCAPE \'!\'',
+        '(t.actionCode LIKE :search ESCAPE \'!\' OR COALESCE(t.subject, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.content, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.category, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(t.description, \'\') LIKE :search ESCAPE \'!\')',
+    ]);
+    expect($parameters['code'])->toBe('%100!%!_tpl!!%');
+    expect($parameters['search'])->toBe('%50!% off!_sale!!%');
+});

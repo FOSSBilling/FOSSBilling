@@ -49,6 +49,7 @@ test('dependency injection', function (): void {
 
 test('get search query', function (array $filterKey, string $search, bool $expected): void {
     $di = container();
+    $di['em']->getConnection()->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
     $service = new Box\Mod\Activity\Service();
     $service->setDi($di);
     $result = $service->getSearchQuery($filterKey);
@@ -59,6 +60,7 @@ test('get search query', function (array $filterKey, string $search, bool $expec
 
 test('get search query applies allowlisted sort', function (): void {
     $di = container();
+    $di['em']->getConnection()->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
     $service = new Box\Mod\Activity\Service();
     $service->setDi($di);
 
@@ -74,6 +76,20 @@ test('get search query applies allowlisted sort', function (): void {
 
     [$invalidQuery] = $service->getSearchQuery(['sort' => 'message']);
     expect($invalidQuery)->toContain('ORDER BY m.id desc');
+});
+
+test('get search query ignores malformed dates', function (): void {
+    $di = container();
+    $di['em']->getConnection()->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $service = new Box\Mod\Activity\Service();
+    $service->setDi($di);
+
+    [$query, $params] = $service->getSearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    expect($query)->not->toContain('m.created_at >=')
+        ->and($query)->not->toContain('m.created_at <=')
+        ->and($params)->not->toHaveKey('date_from')
+        ->and($params)->not->toHaveKey('date_to');
 });
 
 test('log event persists a system activity entity', function (): void {

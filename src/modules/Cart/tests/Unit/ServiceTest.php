@@ -84,28 +84,6 @@ test('gets dependency injection container', function (): void {
     expect($result)->toEqual($di);
 });
 
-test('gets search query', function (): void {
-    $service = new Service();
-    $result = $service->getSearchQuery([]);
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeArray();
-    expect(strpos((string) $result[0], 'SELECT cart.id FROM cart'))->not->toBeFalse();
-});
-
-test('gets search query applies allowlisted sort', function (): void {
-    $service = new Service();
-
-    [$query] = $service->getSearchQuery(['sort' => 'id', 'direction' => 'desc']);
-    expect($query)->toContain('ORDER BY cart.id DESC');
-    expect($query)->not->toContain('cart.id DESC, cart.id DESC');
-
-    [$defaultQuery] = $service->getSearchQuery([]);
-    expect($defaultQuery)->toContain('ORDER BY cart.id ASC');
-
-    [$invalidQuery] = $service->getSearchQuery(['sort' => 'session_id']);
-    expect($invalidQuery)->toContain('ORDER BY cart.id ASC');
-});
-
 test('getSessionCart returns existing cart', function (): void {
     $service = new Service();
 
@@ -368,7 +346,7 @@ test('removeProduct throws exception when cart product not found', function (): 
     expect(fn (): bool => $service->removeProduct($cart, 1))->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('removeProduct removes matching addons', function (): void {
+test('removeProduct removes matching addons', function (array $mainConfig, array $addonConfig, array $unrelatedConfig): void {
     $cartId = 10;
     $cart = new Cart();
     $cartReflection = new ReflectionProperty($cart, 'id');
@@ -377,13 +355,13 @@ test('removeProduct removes matching addons', function (): void {
     $mainProductId = 7;
     $main = new CartProduct();
     $main->setProductId($mainProductId);
-    $main->setConfig(['domain_name' => 'example.com']);
+    $main->setConfig($mainConfig);
 
     $addon = new CartProduct();
-    $addon->setConfig(['parent_id' => $mainProductId, 'domain_name' => 'example.com']);
+    $addon->setConfig(['parent_id' => $mainProductId] + $addonConfig);
 
     $unrelated = new CartProduct();
-    $unrelated->setConfig(['parent_id' => 999, 'domain_name' => 'other.com']);
+    $unrelated->setConfig(['parent_id' => $mainProductId] + $unrelatedConfig);
 
     $cartProductRepo = Mockery::mock(CartProductRepository::class);
     $cartProductRepo->shouldReceive('findOneByCartAndId')->once()->with($cartId, 1)->andReturn($main);
@@ -402,7 +380,10 @@ test('removeProduct removes matching addons', function (): void {
     $service->setDi($di);
 
     expect($service->removeProduct($cart, 1))->toBeTrue();
-});
+})->with([
+    'legacy domain matching' => [['domain_name' => 'example.com'], ['domain_name' => 'example.com'], ['domain_name' => 'other.com']],
+    'cart families without domains' => [[Service::CART_FAMILY_KEY => 'one'], [Service::CART_FAMILY_KEY => 'one'], [Service::CART_FAMILY_KEY => 'two']],
+]);
 
 test('changeCartCurrency returns true', function (): void {
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
@@ -928,11 +909,6 @@ test('createFromCart with promo entity uses product promo service', function ():
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')->once()->with(Mockery::type(Order::class), false, $client)->andReturn([
-        'product_id' => 5,
-        'total' => 0,
-        'discount' => 0,
-    ]);
 
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(fn (Closure $callback) => $callback());
@@ -1099,11 +1075,6 @@ test('createFromCart sets the unpaid invoice id on orders when checkout produces
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')->once()->with(Mockery::type(Order::class), false, $client)->andReturn([
-        'product_id' => 5,
-        'total' => 0,
-        'discount' => 0,
-    ]);
 
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(fn (Closure $callback) => $callback());
@@ -1228,14 +1199,6 @@ test('createFromCart keeps every non-addon order visible in legacy multi-item ca
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->times(3)->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')
-        ->times(3)
-        ->with(Mockery::type(Order::class), false, $client)
-        ->andReturnUsing(fn (Order $order): array => [
-            'product_id' => $order->getProductId(),
-            'total' => 0,
-            'discount' => 0,
-        ]);
 
     $createdOrders = [];
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
@@ -1363,14 +1326,6 @@ test('createFromCart groups stamped cart families under shared group ids', funct
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->times(3)->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')
-        ->times(3)
-        ->with(Mockery::type(Order::class), false, $client)
-        ->andReturnUsing(fn (Order $order): array => [
-            'product_id' => $order->getProductId(),
-            'total' => 0,
-            'discount' => 0,
-        ]);
 
     $createdOrders = [];
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
@@ -1673,11 +1628,6 @@ test('createFromCart does not roll back order creation when synchronous activati
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')->once()->with(Mockery::type(Order::class), false, $client)->andReturn([
-        'product_id' => 5,
-        'total' => 0,
-        'discount' => 0,
-    ]);
     // An \Error (not an \Exception) to prove the catch was widened to
     // \Throwable - a narrower catch (\Exception) would miss this and let it
     // escape wrapInTransaction(), rolling back the whole checkout.
@@ -2986,11 +2936,6 @@ test('checkout notifies after the credit attempt and transaction commit', functi
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')->once()->with(Mockery::type(Order::class), false, $client)->andReturn([
-        'product_id' => 5,
-        'total' => 0,
-        'discount' => 0,
-    ]);
 
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(function (Closure $callback) use (&$inTransaction) {

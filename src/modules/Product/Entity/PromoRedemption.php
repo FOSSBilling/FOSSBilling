@@ -13,6 +13,7 @@ namespace Box\Mod\Product\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
 use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Doctrine\TimestampInterface;
 use FOSSBilling\Core\Doctrine\TimestampTrait;
 
@@ -88,11 +89,11 @@ class PromoRedemption implements ArrayInterface, TimestampInterface
             'status' => $this->status,
             'discount_amount' => $this->discountAmount !== null ? (float) $this->discountAmount : null,
             'currency' => $this->currency,
-            'committed_at' => $this->committedAt?->format('Y-m-d H:i:s'),
-            'released_at' => $this->releasedAt?->format('Y-m-d H:i:s'),
+            'committed_at' => DateTimeFormat::format($this->committedAt),
+            'released_at' => DateTimeFormat::format($this->releasedAt),
             'release_reason' => $this->releaseReason,
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 

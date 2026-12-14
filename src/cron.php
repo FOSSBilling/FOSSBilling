@@ -14,37 +14,15 @@ if (php_sapi_name() !== 'cli') {
 
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'load.php';
 
-use FOSSBilling\Core\System\Environment;
+use Box\Mod\Cron\Commands\Run;
+use Symfony\Component\Console\Input\ArgvInput;
+use Symfony\Component\Console\Output\ConsoleOutput;
 use Symfony\Component\Filesystem\Path;
 
 $di = include Path::join(PATH_ROOT, 'di.php');
 
 $di['translate']();
 
-$success = false;
-
-try {
-    $interval = $argv[1] ?? null;
-    $service = $di['mod_service']('cron');
-
-    if (Environment::isCLI()) {
-        echo "\e[33m- Welcome to FOSSBilling.\n";
-        echo "\e[34mLast executed: {$service->getLastExecutionTime()}.\e[0m";
-    }
-
-    $success = $service->runCrons($interval);
-} catch (Exception $exception) {
-    throw new Exception($exception->getMessage(), $exception->getCode(), $exception);
-} finally {
-    if (Environment::isCLI()) {
-        echo $success
-            ? "\e[32mSuccessfully ran the cron jobs.\e[0m"
-            : "\e[31mCron jobs finished with failures. Check the logs for details.\e[0m" . PHP_EOL;
-    }
-}
-
-// Surface partial failures (e.g. an isolated cron task that threw) via a non-zero exit code so
-// system cron monitors relying on the process exit status can detect them.
-if (Environment::isCLI() && !$success) {
-    exit(1);
-}
+$command = new Run();
+$command->setDi($di);
+exit($command->run(new ArgvInput(), new ConsoleOutput()));

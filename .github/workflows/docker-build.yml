@@ -72,7 +72,9 @@ jobs:
       - name: 'Set Release Tree Artifact Output'
         id: release-tree-output
         if: inputs.extract-release-tree
-        run: echo "artifact-name=${{ inputs.release-tree-artifact-name }}" >> "${GITHUB_OUTPUT}"
+        env:
+          RELEASE_TREE_ARTIFACT_NAME: ${{ inputs.release-tree-artifact-name }}
+        run: echo "artifact-name=${RELEASE_TREE_ARTIFACT_NAME}" >> "${GITHUB_OUTPUT}"
 
       - name: 'Login to Docker Hub'
         uses: docker/login-action@v4.8.0
@@ -191,6 +193,8 @@ jobs:
 
       - name: 'Create Manifest List and Push'
         working-directory: /tmp/digests
+        env:
+          META_IMAGES: ${{ inputs.meta-images }}
         run: |
           mapfile -t metadata_tags < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
           tag_args=()
@@ -200,12 +204,15 @@ jobs:
 
           digest_args=()
           for digest in *; do
-            digest_args+=("docker.io/${{ inputs.meta-images }}@sha256:${digest}")
+            digest_args+=("docker.io/${META_IMAGES}@sha256:${digest}")
           done
 
           docker buildx imagetools create "${tag_args[@]}" "${digest_args[@]}"
 
       - name: 'Mirror Manifest List to GHCR'
+        env:
+          META_IMAGES: ${{ inputs.meta-images }}
+          META_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mapfile -t docker_tags < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
           ghcr_tag_args=()
@@ -215,14 +222,20 @@ jobs:
 
           docker buildx imagetools create \
             "${ghcr_tag_args[@]}" \
-            "docker.io/${{ inputs.meta-images }}:${{ steps.meta.outputs.version }}"
+            "docker.io/${META_IMAGES}:${META_VERSION}"
 
       - name: 'Inspect Image'
+        env:
+          META_IMAGES: ${{ inputs.meta-images }}
+          META_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           docker buildx imagetools inspect \
-            'docker.io/${{ inputs.meta-images }}:${{ steps.meta.outputs.version }}'
+            "docker.io/${META_IMAGES}:${META_VERSION}"
 
       - name: 'Inspect GHCR Image'
+        env:
+          META_IMAGES: ${{ inputs.meta-images }}
+          META_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           docker buildx imagetools inspect \
-            'ghcr.io/${{ inputs.meta-images }}:${{ steps.meta.outputs.version }}'
+            "ghcr.io/${META_IMAGES}:${META_VERSION}"

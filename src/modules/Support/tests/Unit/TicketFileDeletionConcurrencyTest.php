@@ -53,7 +53,7 @@ function attachmentRaceDatabase(string $driver): array
 function attachmentRaceWorker(array $params, string $dir, string $action): array
 {
     $env = array_merge(getenv(), ['ATTACHMENT_RACE_DB' => json_encode($params, JSON_THROW_ON_ERROR), 'ATTACHMENT_RACE_DIR' => $dir . '/files', 'ATTACHMENT_RACE_ACTION' => $action]);
-    $process = proc_open([PHP_BINARY, __DIR__ . '/../../../../../tests/Support/AttachmentRaceWorker.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
+    $process = proc_open([PHP_BINARY, PATH_TESTS . '/Support/AttachmentRaceWorker.php', PATH_TEST_RUNTIME], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
     if (!is_resource($process)) {
         throw new RuntimeException('Could not start attachment race worker');
     }

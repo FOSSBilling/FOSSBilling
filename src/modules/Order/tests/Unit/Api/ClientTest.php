@@ -18,55 +18,19 @@ use Box\Mod\Order\Service;
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
 
-test('gets list of orders', function (): void {
+test('scopes the shared order list to the client', function (array $data, bool $expiring): void {
     $api = apiEndpoint(new Client());
-
-    $orderArr = ['id' => 1];
-
-    $serviceMock = Mockery::mock(Service::class);
-    $serviceMock->shouldReceive('getSearchQuery')->atLeast()->once()->andReturn(['query', []]);
-    $serviceMock->shouldReceive('getBatchForApi')->atLeast()->once()->andReturn([$orderArr]);
-
-    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class);
-    $pagerMock->shouldReceive('getPaginatedResultSet')->atLeast()->once()->andReturn(['list' => [$orderArr]]);
-
     $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
-
-    $di = container();
-    $di['pager'] = $pagerMock;
-
-    $api->setDi($di);
+    $service = Mockery::mock(Service::class);
+    $service->expects('getPaginatedList')->with(['client_id' => 1] + $data, $client, $expiring)->andReturn(['list' => [['id' => 7]]]);
     $api->setIdentity($client);
-    $api->setService($serviceMock);
+    $api->setService($service);
 
-    $result = $api->get_list([]);
-
-    expect($result)->toBeArray();
-});
-
-test('gets list of expiring orders', function (): void {
-    $api = apiEndpoint(new Client());
-
-    $serviceMock = Mockery::mock(Service::class);
-    $serviceMock->shouldReceive('getSoonExpiringActiveOrdersQuery')->atLeast()->once()->andReturn(['query', []]);
-    $serviceMock->shouldReceive('getBatchForApi')->atLeast()->once()->andReturn([]);
-
-    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class);
-    $pagerMock->shouldReceive('getPaginatedResultSet')->atLeast()->once()->andReturn(['list' => []]);
-
-    $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
-
-    $di = container();
-    $di['pager'] = $pagerMock;
-
-    $api->setDi($di);
-    $api->setIdentity($client);
-    $api->setService($serviceMock);
-
-    $result = $api->get_list(['expiring' => true]);
-
-    expect($result)->toBeArray();
-});
+    expect($api->get_list(['client_id' => 123] + $data))->toBe(['list' => [['id' => 7]]]);
+})->with([
+    'standard' => [[], false],
+    'expiring' => [['expiring' => true], true],
+]);
 
 test('gets a single order', function (): void {
     $order = createEntity(Box\Mod\Order\Entity\Order::class);

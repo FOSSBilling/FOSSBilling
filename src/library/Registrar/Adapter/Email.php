@@ -69,7 +69,7 @@ class Registrar_Adapter_Email extends Registrar_AdapterAbstract
         }
 
         if ($this->getRdap()->isDomainAvailable($domain->getName()) ?? false) {
-            throw new Registrar_Exception('Domain :domain is not registered, so it cannot be transferred. You may be able to register it instead.', [':domain' => $domain->getName()]);
+            return false;
         }
 
         return true;

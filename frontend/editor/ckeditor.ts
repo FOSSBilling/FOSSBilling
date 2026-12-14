@@ -18,8 +18,11 @@ import { Markdown } from '@ckeditor/ckeditor5-markdown-gfm/dist/index.js';
 import { Paragraph } from '@ckeditor/ckeditor5-paragraph/dist/index.js';
 import { PasteFromOffice } from '@ckeditor/ckeditor5-paste-from-office/dist/index.js';
 import { SourceEditing } from '@ckeditor/ckeditor5-source-editing/dist/index.js';
-import { Table, TableToolbar } from '@ckeditor/ckeditor5-table/dist/index.js';
+import { Table, TableColumnResize, TableRowResize, TableToolbar } from '@ckeditor/ckeditor5-table/dist/index.js';
 import { TextTransformation } from '@ckeditor/ckeditor5-typing/dist/index.js';
+// Note: CKEditor 49.2.0 enables the `emoticons` TextTransformation group by
+// default (`:)` -> emoji etc.). Intentionally left enabled; add
+// `typing.transformations.remove: ['emoticons']` to defaultConfig to opt out.
 
 import '@ckeditor/ckeditor5-ui/dist/index.css';
 import '@ckeditor/ckeditor5-clipboard/dist/index.css';
@@ -70,6 +73,8 @@ class FOSSBillingCKEditor extends ClassicEditor {
     SourceEditing,
     Strikethrough,
     Table,
+    TableColumnResize,
+    TableRowResize,
     TableToolbar,
     TextTransformation,
     Underline,

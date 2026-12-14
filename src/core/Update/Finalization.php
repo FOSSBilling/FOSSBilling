@@ -393,6 +393,20 @@ class Finalization implements InjectionAwareInterface
         }
     }
 
+    public function withoutRuntimeLock(\Closure $callback): mixed
+    {
+        $held = is_resource($this->runtimeLock);
+        $this->releaseRuntimeLock();
+
+        try {
+            return $callback();
+        } finally {
+            if ($held) {
+                $this->acquireRuntimeLock();
+            }
+        }
+    }
+
     public function completeFinalization(): void
     {
         $this->withFinalizationLock(fn () => $this->completeFinalizationLocked());

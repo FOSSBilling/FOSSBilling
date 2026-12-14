@@ -837,14 +837,15 @@ test('returns zero when invoice item type is not order', function (): void {
     expect($result)->toBeInt()->toBe(0);
 });
 
-test('gets all not execute paid items excluding executed and failed', function (): void {
+test('gets unexecuted paid items excluding executed, failed and queued items', function (): void {
     $service = invoiceItemService();
 
     $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
     $connection->shouldReceive('fetchAllAssociative')
-        ->withArgs(fn (string $sql, array $bindings): bool => str_contains($sql, 'NOT IN (:status_executed, :status_failed)')
+        ->withArgs(fn (string $sql, array $bindings): bool => str_contains($sql, 'NOT IN (:status_executed, :status_failed, :status_queued)')
             && $bindings['status_executed'] === InvoiceItem::STATUS_EXECUTED
-            && $bindings['status_failed'] === InvoiceItem::STATUS_FAILED)
+            && $bindings['status_failed'] === InvoiceItem::STATUS_FAILED
+            && $bindings['status_queued'] === InvoiceItem::STATUS_QUEUED)
         ->atLeast()
         ->once()
         ->andReturn([]);
