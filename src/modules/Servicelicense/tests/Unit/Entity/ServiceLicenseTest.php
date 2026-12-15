@@ -30,14 +30,14 @@ test('maps service_license table without changing columns', function (): void {
             'versions', 'config', 'plugin', 'checked_at', 'pinged_at',
             'created_at', 'updated_at',
         ])
-        ->and($meta->getFieldMapping('licenseKey')['unique'])->toBeTrue()
-        ->and($meta->getFieldMapping('clientId')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('licenseKey')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('ips')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('hosts')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('paths')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('versions')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('plugin')['nullable'])->toBeTrue();
+        ->and($meta->getFieldMapping('licenseKey')->unique)->toBeTrue()
+        ->and($meta->getFieldMapping('clientId')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('licenseKey')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('ips')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('hosts')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('paths')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('versions')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('plugin')->nullable)->toBeTrue();
 });
 
 test('service license getters and setters round-trip values', function (): void {

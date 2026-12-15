@@ -33,6 +33,10 @@ test('cron settings renders when module config has not been saved', function ():
                 'cron_info' => [
                     'cron_path' => '/var/www/fossbilling/cron.php',
                     'last_cron_exec' => null,
+                    'worker' => [
+                        'last_run' => null,
+                        'queue' => ['ready' => 0, 'claimed' => 0, 'delayed' => 0],
+                    ],
                 ],
                 default => null,
             };
@@ -49,6 +53,7 @@ test('cron settings renders when module config has not been saved', function ():
     ]);
 
     expect($html)->toContain('Guest Cron Endpoint')
+        ->and($html)->toContain('No worker run recorded', 'Idle')
         ->and($html)->not->toContain('checked="checked"')
         ->and($html)->not->toContain('Guest Cron URL');
 });

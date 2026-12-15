@@ -318,7 +318,8 @@
                                         <label class="form-label text-muted small mb-1" for="queue-status">{{ 'Status'|trans }}</label>
                                         <select class="form-select" id="queue-status" name="status">
                                             <option value="">{{ 'All Statuses'|trans }}</option>
-                                            <option value="unsent"{% if request.status == 'unsent' %} selected{% endif %}>{{ 'Unsent'|trans }}</option>
+                                            <option value="pending"{% if request.status == 'pending' %} selected{% endif %}>{{ 'Pending'|trans }}</option>
+                                            <option value="failed"{% if request.status == 'failed' %} selected{% endif %}>{{ 'Failed'|trans }}</option>
                                             <option value="sending"{% if request.status == 'sending' %} selected{% endif %}>{{ 'Sending'|trans }}</option>
                                         </select>
                                     </div>
@@ -357,12 +358,13 @@
                     </section>
                     <div class="ms-1 mt-1 mb-1">
                         <p>{{ 'FOSSBilling queues emails to have them be sent via cron in the background. Here you may find the list of queued emails and how many times the system has tried to send them.'|trans }}</p>
-                        <p>{{ 'Emails that have been sent or that failed to be sent will not be listed here.'|trans }}</p>
+                        <p>{{ 'Sent emails are removed from this list. An email that fails to send stays here and is tried again, until its tries pass the "Cancel After Unsuccessful Tries" setting; then it is removed.'|trans }}</p>
                     </div>
                     <div class="table-responsive">
                         <table class="table card-table table-vcenter table-striped text-nowrap">
                             <thead>
                             <tr>
+                                {{ include('partial_sortable_th.html.twig', { 'label': 'ID'|trans, 'sort_key': 'id', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC', 'th_class': 'w-1' }) }}
                                 {{ include('partial_sortable_th.html.twig', { 'label': 'Subject'|trans, 'sort_key': 'subject', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC', 'th_class': 'w-1' }) }}
                                 {{ include('partial_sortable_th.html.twig', { 'label': 'To'|trans, 'sort_key': 'to_name', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC' }) }}
                                 {{ include('partial_sortable_th.html.twig', { 'label': 'To (Email)'|trans, 'sort_key': 'recipient', 'url': 'email/templates', 'hash': '#tab-queue', 'sort_param': 'queue_sort', 'direction_param': 'queue_direction', 'page_param': 'queue_page', 'default_sort': 'priority', 'default_direction': 'DESC' }) }}
@@ -379,6 +381,7 @@
                             {% set queue = admin.email_get_queue(request|merge({ 'page': queuePage, 'per_page': queuePerPage, 'sort': request.queue_sort|default(null), 'direction': request.queue_direction|default('ASC') })) %}
                             {% for i, queuedEmail in queue.list %}
                                 <tr>
+                                    <td class="text-muted">#{{ queuedEmail.id }}</td>
                                     <td>
                                         {{ queuedEmail.subject }}
                                     </td>
@@ -411,7 +414,7 @@
                                 </tr>
                             {% else %}
                                 <tr>
-                                    <td class="text-center text-muted py-3" colspan="8">{{ 'The list is empty.'|trans }}</td>
+                                    <td class="text-center text-muted py-3" colspan="9">{{ 'The list is empty.'|trans }}</td>
                                 </tr>
                             {% endfor %}
                             </tbody>

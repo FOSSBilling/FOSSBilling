@@ -18,8 +18,9 @@ namespace Box\Mod\Cron\Api;
 class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
-     * Returns cron job information. When it was last executed, where cron job
-     * file is located.
+     * Returns the cron path, last cron execution and current worker status.
+     * Worker timestamps are ISO 8601 in UTC. The last worker run is null before the
+     * first recorded run, and the queue summary is null if it cannot be read.
      *
      * @return array
      */

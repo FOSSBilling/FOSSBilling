@@ -28,12 +28,12 @@ test('maps service_custom table without changing columns', function (): void {
             'id', 'client_id', 'plugin', 'plugin_config', 'f1', 'f2', 'f3', 'f4', 'f5',
             'f6', 'f7', 'f8', 'f9', 'f10', 'config', 'created_at', 'updated_at',
         ])
-        ->and($meta->getFieldMapping('clientId')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('plugin')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('pluginConfig')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('f1')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('f10')['nullable'])->toBeTrue()
-        ->and($meta->getFieldMapping('config')['nullable'])->toBeTrue();
+        ->and($meta->getFieldMapping('clientId')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('plugin')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('pluginConfig')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('f1')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('f10')->nullable)->toBeTrue()
+        ->and($meta->getFieldMapping('config')->nullable)->toBeTrue();
 });
 
 test('service custom getters and setters round-trip values', function (): void {

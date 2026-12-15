@@ -28,11 +28,12 @@ final class DbCompat
 
     public static function tableHasColumn(Connection $connection, string $table, string $column): bool
     {
-        if (!self::tableExists($connection, $table)) {
+        $schemaManager = $connection->createSchemaManager();
+        if (!$schemaManager->tablesExist([$table])) {
             return false;
         }
 
-        foreach ($connection->createSchemaManager()->introspectTableColumnsByUnquotedName($table) as $col) {
+        foreach ($schemaManager->introspectTableColumnsByUnquotedName($table) as $col) {
             if (strtolower($col->getObjectName()->getIdentifier()->getValue()) === strtolower($column)) {
                 return true;
             }

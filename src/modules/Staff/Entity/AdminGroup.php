@@ -14,6 +14,7 @@ namespace Box\Mod\Staff\Entity;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Doctrine\TimestampInterface;
 use FOSSBilling\Core\Doctrine\TimestampTrait;
 
@@ -62,8 +63,8 @@ class AdminGroup implements ArrayInterface, TimestampInterface
             'depth' => max(count($pathNames) - 1, 0),
             'permissions' => $this->getPermissions(),
             'protected' => $this->isProtected(),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 

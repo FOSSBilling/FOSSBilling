@@ -646,14 +646,51 @@ test('renews action', function (): void {
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once();
 
+    $productServiceMock = Mockery::mock(Box\Mod\Product\Service::class);
+    $productServiceMock->shouldReceive('getDomainRenewalYears')->once()->andReturnNull();
+
     $di = container();
-    $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
+    $di['mod_service'] = $di->protect(fn ($name) => $name === 'Product' ? $productServiceMock : $orderServiceMock);
     $serviceMock->setDi($di);
 
     $order = createEntity(Order::class, ['client_id' => 1]);
     $result = $serviceMock->action_renew($order);
 
     expect($result)->toBeTrue();
+});
+
+test('renews a domain for the years of its order', function (): void {
+    $domainModel = new ServiceDomain();
+    $domainModel->setRegistrar(new TldRegistrar());
+    $domainModel->setAction('register');
+    $domainModel->setPeriod(1);
+
+    $orderServiceMock = Mockery::mock(OrderService::class);
+    $orderServiceMock->shouldReceive('getOrderService')->andReturn($domainModel);
+
+    $productServiceMock = Mockery::mock(Box\Mod\Product\Service::class);
+    $productServiceMock->shouldReceive('getDomainRenewalYears')->once()->andReturn(2);
+
+    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock->shouldReceive('renewDomain')->once();
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('_getD')->once()->andReturnUsing(function (ServiceDomain $model) use ($registrarAdapterMock): array {
+        expect($model->getPeriod())->toBe(2);
+
+        return [(new Registrar_Domain())->setRegistrationPeriod($model->getPeriod()), $registrarAdapterMock];
+    });
+    $serviceMock->shouldReceive('syncWhois')->once();
+
+    $di = container();
+    $di['em']->shouldReceive('flush')->once();
+    $di['mod_service'] = $di->protect(fn ($name) => $name === 'Product' ? $productServiceMock : $orderServiceMock);
+    $serviceMock->setDi($di);
+
+    $order = createEntity(Order::class, ['client_id' => 1, 'period' => '2Y']);
+
+    expect($serviceMock->action_renew($order))->toBeTrue()
+        ->and($domainModel->getPeriod())->toBe(2);
 });
 
 test('throws exception when renewing without order service', function (): void {
@@ -1006,7 +1043,9 @@ test('throws exception when checking transfer not allowed', function (): void {
     $tldModel->setAllowTransfer(false);
 
     expect(fn () => $service->canBeTransferred($tldModel, 'example'))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+        ->toThrow(function (FOSSBilling\Core\Exception\InformationException $e): void {
+            expect($e->getCode())->toBe(403);
+        });
 });
 
 test('throws registrar not found when checking transfer without registrar', function (): void {
@@ -1094,12 +1133,14 @@ test('throws exception when checking availability not allowed to register', func
     $model->setAllowRegister(false);
 
     expect(fn () => $service->isDomainAvailable($model, 'example'))
-        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+        ->toThrow(function (FOSSBilling\Core\Exception\InformationException $e): void {
+            expect($e->getCode())->toBe(403);
+        });
 });
 
-test('syncs expiration date from the registrar', function (): void {
+test('serializes the registrar expiration in the legacy format', function (int|string $timestamp): void {
     $whois = new Registrar_Domain();
-    $whois->setExpirationTime((new DateTimeImmutable('2030-06-15 00:00:00', new DateTimeZone('UTC')))->getTimestamp());
+    $whois->setExpirationTime($timestamp);
 
     $adapter = Mockery::mock(Registrar_Adapter_Custom::class);
     $adapter->shouldReceive('getDomainDetails')
@@ -1118,8 +1159,16 @@ test('syncs expiration date from the registrar', function (): void {
 
     $service->syncExpirationDate($model);
 
-    expect($model->getExpiresAt()?->format('Y-m-d H:i:s'))->toBe('2030-06-15 00:00:00');
-});
+    expect($model->getExpiresAt()?->getTimestamp())->toBe((int) $timestamp)
+        ->and($service->toApiArray($model))->toMatchArray([
+            'registered_at' => null,
+            'expires_at' => '2030-06-15 00:00:00',
+            'synced_at' => null,
+        ]);
+})->with([
+    'Unix seconds' => [(new DateTimeImmutable('2030-06-15T00:00:00Z'))->getTimestamp()],
+    'numeric string from registrar' => [(string) (new DateTimeImmutable('2030-06-15T00:00:00Z'))->getTimestamp()],
+]);
 
 test('preserves the existing expiration date when the registrar has none', function (): void {
     $whois = new Registrar_Domain();
@@ -2736,3 +2785,25 @@ test('deferred registrar retry stops cron after unexpected persistence or adapte
     'adapter contract' => [new TypeError('Broken adapter contract')],
     'closed entity manager' => [Doctrine\ORM\Exception\EntityManagerClosed::create()],
 ]);
+
+test('clientSettableConfigKeys allows domain fields but not free domain offer', function (): void {
+    $service = new Service();
+    $allowed = $service->clientSettableConfigKeys();
+
+    expect($allowed)->toContain('action');
+    expect($allowed)->toContain('register_sld');
+    expect($allowed)->toContain('register_tld');
+    expect($allowed)->toContain('register_years');
+    expect($allowed)->toContain('transfer_sld');
+    expect($allowed)->toContain('transfer_tld');
+    expect($allowed)->toContain('owndomain_sld');
+    expect($allowed)->toContain('owndomain_tld');
+    expect($allowed)->toContain('ns1');
+    expect($allowed)->toContain('ns2');
+    expect($allowed)->toContain('ns3');
+    expect($allowed)->toContain('ns4');
+    expect($allowed)->not->toContain('free_domain');
+    expect($allowed)->not->toContain('free_transfer');
+    expect($allowed)->not->toContain('free_tlds');
+    expect($allowed)->not->toContain('free_domain_periods');
+});

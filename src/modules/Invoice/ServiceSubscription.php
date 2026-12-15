@@ -21,6 +21,7 @@ use Box\Mod\Invoice\Repository\InvoiceItemRepository;
 use Box\Mod\Invoice\Repository\SubscriptionRepository;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Product\Entity\PromoRedemption;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
 
@@ -158,8 +159,8 @@ class ServiceSubscription implements InjectionAwareInterface
             'amount' => $model->getAmount(),
             'currency' => $model->getCurrency(),
             'status' => $model->getStatus(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId());
         if ($client instanceof Client) {

@@ -19,12 +19,12 @@ test('maps the existing cart tables without changing their columns', function ()
 
     expect($cart->getTableName())->toBe('cart')
         ->and($cart->getColumnNames())->toBe(['id', 'session_id', 'currency_id', 'promo_id', 'created_at', 'updated_at'])
-        ->and($cart->getFieldMapping('sessionId')['nullable'])->toBeTrue()
+        ->and($cart->getFieldMapping('sessionId')->nullable)->toBeTrue()
         ->and($cart->table['uniqueConstraints']['session_id_idx']['columns'])->toBe(['session_id'])
         ->and($cartProduct->getTableName())->toBe('cart_product')
         ->and($cartProduct->getColumnNames())->toBe(['id', 'product_id', 'config'])
         ->and($cartProduct->getAssociationMapping('cart')['joinColumns'][0]['name'])->toBe('cart_id')
-        ->and($cartProduct->getFieldMapping('config')['nullable'])->toBeTrue();
+        ->and($cartProduct->getFieldMapping('config')->nullable)->toBeTrue();
 });
 
 test('preserves explicitly supplied cart timestamps on persist', function (): void {

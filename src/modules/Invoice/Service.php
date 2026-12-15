@@ -57,11 +57,11 @@ use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Dompdf\Dompdf;
 use Dompdf\Options;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
-use FOSSBilling\Core\Doctrine\SqlExpr;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Http\ResponseFactory;
 use FOSSBilling\Core\I18n\I18n;
@@ -261,10 +261,10 @@ class Service implements InjectionAwareInterface
             'subtotal' => $subtotal,
             'total' => $subtotal + $tax,
             'status' => $invoice->getStatus(),
-            'due_at' => $invoice->getDueAt()?->format('Y-m-d H:i:s'),
-            'paid_at' => $invoice->getPaidAt()?->format('Y-m-d H:i:s'),
-            'created_at' => $invoice->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $invoice->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'due_at' => DateTimeFormat::format($invoice->getDueAt()),
+            'paid_at' => DateTimeFormat::format($invoice->getPaidAt()),
+            'created_at' => DateTimeFormat::format($invoice->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($invoice->getUpdatedAt()),
             'buyer' => [
                 'first_name' => $invoice->getBuyerFirstName(),
                 'last_name' => $invoice->getBuyerLastName(),
@@ -340,12 +340,12 @@ class Service implements InjectionAwareInterface
             'replaced_by_invoice_id' => $invoice->getReplacedByInvoiceId(),
             'taxname' => $invoice->getTaxname(),
             'taxrate' => $invoice->getTaxrate(),
-            'due_at' => $invoice->getDueAt()?->format('Y-m-d H:i:s'),
-            'reminded_at' => $invoice->getRemindedAt()?->format('Y-m-d H:i:s'),
-            'paid_at' => $invoice->getPaidAt()?->format('Y-m-d H:i:s'),
-            'created_at' => $invoice->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $invoice->getUpdatedAt()?->format('Y-m-d H:i:s'),
-            'hash_expires_at' => $invoice->getHashExpiresAt()?->format('Y-m-d H:i:s'),
+            'due_at' => DateTimeFormat::format($invoice->getDueAt()),
+            'reminded_at' => DateTimeFormat::format($invoice->getRemindedAt()),
+            'paid_at' => DateTimeFormat::format($invoice->getPaidAt()),
+            'created_at' => DateTimeFormat::format($invoice->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($invoice->getUpdatedAt()),
+            'hash_expires_at' => DateTimeFormat::format($invoice->getHashExpiresAt()),
         ];
 
         $items = $this->getInvoiceItemRepository()->findByInvoiceId((int) $row['id']);
@@ -575,7 +575,7 @@ class Service implements InjectionAwareInterface
                 $orderData = [
                     'id' => $order->getId(),
                     'title' => $order->getTitle(),
-                    'expires_at' => $expiresAt?->format('Y-m-d H:i:s'),
+                    'expires_at' => DateTimeFormat::format($expiresAt),
                 ];
 
                 if ($product) {
@@ -914,7 +914,7 @@ class Service implements InjectionAwareInterface
             'admin_id' => $event->getAdminId(),
             'client_id' => $event->getClientId(),
             'snapshot' => $event->getSnapshot(),
-            'created_at' => $event->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($event->getCreatedAt()),
         ], $events);
     }
 
@@ -1188,8 +1188,13 @@ class Service implements InjectionAwareInterface
     {
         /** @var InvoiceItem[] $invoiceItems */
         $invoiceItems = [];
-        $paid = $this->di['em']->wrapInTransaction(function () use (&$invoiceItems, $invoice, $charge, $paidAtOverride): bool {
-            return $this->markAsPaidInTransaction($invoice, $charge, $invoiceItems, $paidAtOverride);
+        $paid = $this->di['em']->wrapInTransaction(function () use (&$invoiceItems, $invoice, $charge, $execute, $paidAtOverride): bool {
+            $paid = $this->markAsPaidInTransaction($invoice, $charge, $invoiceItems, $paidAtOverride);
+            if ($paid && $execute) {
+                $this->queuePaidHostingActivations($invoice, $invoiceItems);
+            }
+
+            return $paid;
         });
         $actuallyPaid = $paid;
 
@@ -1307,8 +1312,8 @@ class Service implements InjectionAwareInterface
 
         if ($payGateway->getGateway() === 'Custom') {
             $actuallyPaid = null;
-            $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
-                return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
+            $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
+                return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
                     // Re-validate under the invoice lock: the invoice may have
                     // been canceled or replaced after the preflight check above.
                     // Creating the transaction record in this transaction means a
@@ -1370,6 +1375,9 @@ class Service implements InjectionAwareInterface
                         $this->creditDepositBalanceIfNeeded($invoice, $payGateway, $transactionId);
                         $this->consumeInvoiceWalletFunds($invoice);
                     }
+                    if ($execute && $actuallyPaid === true) {
+                        $this->queuePaidHostingActivations($invoice);
+                    }
                     if ($result && $transaction instanceof Transaction) {
                         $transaction->setAmount((string) $invoiceTotal);
                         $transaction->setCurrency($invoice->getCurrency());
@@ -1412,8 +1420,8 @@ class Service implements InjectionAwareInterface
         // Notifications follow. Gated on the payment having happened
         // in this call, as above.
         $actuallyPaid = null;
-        $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
-            return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, &$actuallyPaid): bool {
+        $paid = $this->withCreditLock((int) $invoice->getClientId(), function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
+            return $this->di['em']->wrapInTransaction(function () use ($invoice, $payGateway, $transactionId, $paidAt, $execute, &$actuallyPaid): bool {
                 $state = $this->lockAndRefreshInvoice($invoice);
                 if ($state['status'] === Invoice::STATUS_PAID) {
                     return false;
@@ -1430,6 +1438,9 @@ class Service implements InjectionAwareInterface
                     $this->creditDepositBalanceIfNeeded($invoice, $payGateway, $transactionId);
                     $this->consumeInvoiceWalletFunds($invoice);
                 }
+                if ($execute && $actuallyPaid === true) {
+                    $this->queuePaidHostingActivations($invoice);
+                }
 
                 return $result;
             });
@@ -1445,6 +1456,15 @@ class Service implements InjectionAwareInterface
         }
 
         return $paid;
+    }
+
+    /** @param InvoiceItem[]|null $invoiceItems */
+    private function queuePaidHostingActivations(Invoice $invoice, ?array $invoiceItems = null): void
+    {
+        $items = $this->di['mod_service']('Invoice', 'InvoiceItem');
+        foreach ($invoiceItems ?? $this->getInvoiceItemRepository()->findByInvoiceId((int) $invoice->getId()) as $item) {
+            $items->queuePaidHostingActivation($item);
+        }
     }
 
     /** Settle an existing manually approved transaction without crediting its
@@ -1469,6 +1489,7 @@ class Service implements InjectionAwareInterface
             }
             $this->creditDepositBalanceIfNeeded($invoice, $gateway, $transaction->getTxnId());
             $this->consumeInvoiceWalletFunds($invoice);
+            $this->queuePaidHostingActivations($invoice);
             $gatewayName = $gateway->getName() ?: $gateway->getGateway();
             $transaction->setStatus(Transaction::STATUS_PROCESSED);
             $transaction->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
@@ -2398,6 +2419,9 @@ class Service implements InjectionAwareInterface
         // transaction, so it commits atomically with the payment; a
         // journal failure still cannot fail the payment itself.
         $this->markAsPaid($invoice, false, false, true);
+        if ($invoice->getStatus() === Invoice::STATUS_PAID) {
+            $this->queuePaidHostingActivations($invoice);
+        }
 
         return true;
     }
@@ -2678,6 +2702,9 @@ class Service implements InjectionAwareInterface
                     ->setAmount((string) $adjustment);
                 $this->di['em']->persist($entry);
                 $this->di['em']->flush();
+            }
+            if ($paid && $invoice->getStatus() === Invoice::STATUS_PAID) {
+                $this->queuePaidHostingActivations($invoice);
             }
 
             return;
@@ -3147,7 +3174,7 @@ class Service implements InjectionAwareInterface
     {
         $row = GatewayRefundAttempt::pending($this->di['em']->getConnection(), (int) $invoice->getId());
 
-        return $row === null ? null : ['id' => $row['id'], 'created_at' => $row['created_at']];
+        return $row === null ? null : ['id' => $row['id'], 'created_at' => DateTimeFormat::format($row['created_at'])];
     }
 
     /** Staff confirmed in PayPal that no money was returned. */
@@ -3199,7 +3226,7 @@ class Service implements InjectionAwareInterface
      * moved. Split out so tests can simulate a busy lock without a real
      * database lock manager.
      */
-    protected function withInvoiceRefundLock(Invoice $invoice, callable $callback): Invoice
+    public function withInvoiceRefundLock(Invoice $invoice, callable $callback): mixed
     {
         $lockName = 'fb:invoice-refund:' . (int) $invoice->getId();
         if (!NamedLock::acquire($this->di['em']->getConnection(), $lockName, 30)) {
@@ -5576,7 +5603,8 @@ class Service implements InjectionAwareInterface
             $product = $productService->findProductById((int) $order->getProductId());
 
             if ($productService instanceof \Box\Mod\Product\Service && $product->getType() === \Box\Mod\Product\Service::DOMAIN) {
-                $config = $order->getConfig() ?? [];
+                // Renew for the order's period, which moves its expiry.
+                $config = $productService->getDomainRenewalConfig($order);
                 $currencyService = $this->di['mod_service']('Currency');
                 $currencyRepository = $currencyService->getCurrencyRepository();
                 $rate = $currencyRepository->getRateByCode($order->getCurrency());
@@ -6205,39 +6233,54 @@ class Service implements InjectionAwareInterface
         $connection = $this->di['em']->getConnection();
         foreach ($invoiceItems as $item) {
             try {
+                $itemId = (int) ($item['id'] ?? 0);
+                $model = $this->getInvoiceItemRepository()->find($itemId);
+                if (!$model instanceof InvoiceItem) {
+                    continue;
+                }
+
                 // Renewal owns its order transaction and cancellation lock;
                 // free domain renewals also commit a claim before provider I/O.
                 // The shared executor owns the item lock for callbacks and cron.
-                if (($item['type'] ?? null) === InvoiceItem::TYPE_ORDER
-                    && ($item['task'] ?? null) === InvoiceItem::TASK_RENEW) {
+                if ($model->getType() === InvoiceItem::TYPE_ORDER && $model->getTask() === InvoiceItem::TASK_RENEW) {
                     if ($connection->isTransactionActive()) {
                         throw new InformationException('Renewal recovery requires a committed transaction before external actions.');
                     }
-                    $model = $this->getInvoiceItemRepository()->find((int) ($item['id'] ?? 0));
-                    if ($model instanceof InvoiceItem) {
-                        $invoiceItemService->executeTask($model);
-                    }
+                    $invoiceItemService->executeTask($model);
 
                     continue;
                 }
-                $model = $this->getInvoiceItemRepository()->find((int) ($item['id'] ?? 0));
-                $process = fn () => $connection->transactional(function () use ($connection, $item, $invoiceItemService, $model): void {
-                    // Claim the row so concurrent cron processes cannot execute the same item twice.
+                $process = fn () => $connection->transactional(function () use ($connection, $itemId, $invoiceItemService, $model): void {
+                    // Claim the item after waiting for the order lock.
                     $status = $connection->fetchOne(
                         'SELECT status FROM invoice_item WHERE id = :id' . RowLock::suffix($connection),
-                        ['id' => (int) ($item['id'] ?? 0)]
+                        ['id' => $itemId]
                     );
-                    if (in_array($status, [InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_FAILED], true)) {
+                    if ($status === false || in_array($status, [InvoiceItem::STATUS_EXECUTED, InvoiceItem::STATUS_FAILED, InvoiceItem::STATUS_QUEUED], true)) {
                         return;
                     }
 
-                    if (!$model instanceof InvoiceItem) {
-                        throw new InformationException('Invoice item was not found');
+                    if ($model->getType() === InvoiceItem::TYPE_ORDER && $model->getTask() === InvoiceItem::TASK_ACTIVATE) {
+                        $em = $this->di['em'];
+                        $em->refresh($model);
+                        $invoice = $model->getInvoice();
+                        if (!$invoice instanceof Invoice) {
+                            return;
+                        }
+                        $em->refresh($invoice);
+                        if ($invoice->getStatus() !== Invoice::STATUS_PAID) {
+                            return;
+                        }
+                        if ($invoiceItemService->queuePaidHostingActivation($model)) {
+                            $em->flush();
+
+                            return;
+                        }
                     }
                     $invoiceItemService->executeTask($model);
                 });
-                $order = $model instanceof InvoiceItem && $model->getType() === InvoiceItem::TYPE_ORDER
-                    ? $this->di['em']->getRepository(Order::class)->find((int) $model->getRelId()) : null;
+                $order = $model->getType() === InvoiceItem::TYPE_ORDER
+                    ? $this->di['em']->getRepository(Order::class)->find($invoiceItemService->getOrderId($model)) : null;
                 if ($order instanceof Order) {
                     // Keep provisioning and its outer commit under one lifecycle lock.
                     $this->di['mod_service']('Order')->withLifecycleLock($order, $process);
@@ -6279,21 +6322,22 @@ class Service implements InjectionAwareInterface
         return $result;
     }
 
-    public function doBatchInvokeDueEvent(array $data): bool
+    public function doBatchInvokeDueEvent(array $data, ?\DateTimeImmutable $now = null): bool
     {
+        $now ??= new \DateTimeImmutable();
         $once_per_day = isset($data['once_per_day']) ? (bool) $data['once_per_day'] : true;
         $key = 'invoice_overdue_invoked';
 
         // Read the setting directly to avoid dispatching system module events.
         $ss = $this->di['mod_service']('System');
         $last_time = $ss->getParamValue($key);
-        if ($once_per_day && $last_time && (time() - strtotime((string) $last_time)) < 86400) {
+        if ($once_per_day && $last_time && ($now->getTimestamp() - strtotime((string) $last_time)) < 86400) {
             return false;
         }
 
-        $this->fireDueReminderEvents();
+        $this->fireDueReminderEvents($now);
 
-        $ss->setParamValue($key, date('Y-m-d H:i:s'));
+        $ss->setParamValue($key, $now->format('Y-m-d H:i:s'));
         $this->di['logger']->info('Executed action to invoke invoice due event');
 
         return true;
@@ -6301,7 +6345,7 @@ class Service implements InjectionAwareInterface
 
     protected function doBatchInvokePendingReminderEvents(): bool
     {
-        $this->fireDueReminderEvents();
+        $this->fireDueReminderEvents(new \DateTimeImmutable());
 
         return true;
     }
@@ -6316,20 +6360,19 @@ class Service implements InjectionAwareInterface
      * via reminded_at before actually sending anything, which is what keeps overlapping cron
      * runs and repeated dispatch of this same event from sending duplicate reminders.
      */
-    private function fireDueReminderEvents(): void
+    private function fireDueReminderEvents(\DateTimeImmutable $now): void
     {
         $ss = $this->di['mod_service']('System');
         $beforeDueReminderIntervals = $this->parseInvoiceReminderIntervals($ss->getParamValue('invoice_reminder_before_due_days', ''));
         $afterDueReminderIntervals = $this->parseInvoiceReminderIntervals($ss->getParamValue('invoice_reminder_after_due_days', '5'));
 
         $connection = $this->di['em']->getConnection();
-        $now = new \DateTimeImmutable();
         $tomorrowStart = $now->modify('today')->modify('+1 day')->format('Y-m-d H:i:s');
         $nowFormatted = $now->format('Y-m-d H:i:s');
 
-        $daysLeft = SqlExpr::dateDiffDays($connection, 'due_at', ':now');
+        $daysFromNow = $connection->getDatabasePlatform()->getDateDiffExpression('due_at', ':now');
         $beforeDueList = $connection->fetchAllAssociative(
-            "SELECT id, {$daysLeft} as days_left FROM invoice WHERE status = 'unpaid' AND issued = true AND due_at > :now",
+            "SELECT id, {$daysFromNow} as days_left FROM invoice WHERE status = 'unpaid' AND issued = true AND due_at > :now",
             ['now' => $nowFormatted]
         );
         foreach ($beforeDueList as $params) {
@@ -6343,9 +6386,8 @@ class Service implements InjectionAwareInterface
         // due_at < :tomorrow_start is a portable stand-in for MySQL's
         // (due_at < NOW()) OR (ABS(DATEDIFF(due_at, NOW())) = 0): "already overdue, or due
         // sometime today" is exactly "due before the start of tomorrow".
-        $daysPassed = SqlExpr::dateDiffDays($connection, 'due_at', ':now');
         $afterDueList = $connection->fetchAllAssociative(
-            "SELECT id, ABS({$daysPassed}) as days_passed FROM invoice WHERE status = 'unpaid' AND issued = true AND due_at < :tomorrow_start",
+            "SELECT id, ABS({$daysFromNow}) as days_passed FROM invoice WHERE status = 'unpaid' AND issued = true AND due_at < :tomorrow_start",
             ['now' => $nowFormatted, 'tomorrow_start' => $tomorrowStart]
         );
         foreach ($afterDueList as $params) {

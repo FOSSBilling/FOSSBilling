@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Box\Mod\Servicelicense;
 
 use Box\Mod\Servicelicense\Entity\ServiceLicense;
+use FOSSBilling\Core\Api\DateTimeFormat;
 
 class Server implements \FOSSBilling\Core\Container\InjectionAwareInterface
 {
@@ -94,7 +95,7 @@ class Server implements \FOSSBilling\Core\Container\InjectionAwareInterface
         }
 
         $this->_result['licensed_to'] = $service->getOwnerName($model);
-        $this->_result['created_at'] = $model->getCreatedAt()?->format('Y-m-d H:i:s');
+        $this->_result['created_at'] = DateTimeFormat::format($model->getCreatedAt());
         $this->_result['expires_at'] = $service->getExpirationDate($model);
         $this->_result['valid'] = true;
 

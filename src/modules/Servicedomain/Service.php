@@ -22,6 +22,7 @@ use Box\Mod\Servicedomain\Repository\DomainRepository;
 use Box\Mod\Servicedomain\Repository\TldRegistrarRepository;
 use Box\Mod\Servicedomain\Repository\TldRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\SortOptions;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Filesystem;
@@ -56,6 +57,35 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
     public function getDi(): ?\Pimple\Container
     {
         return $this->di;
+    }
+
+    /**
+     * Top-level cart-config keys a client is authorized to set when ordering
+     * a domain product. Admin-controlled free-domain offer fields
+     * (free_domain, free_transfer, free_tlds, free_domain_periods) are
+     * stripped from client input before the merge.
+     *
+     * @return list<string>
+     */
+    public function clientSettableConfigKeys(): array
+    {
+        return [
+            'action',
+            'register_sld',
+            'register_tld',
+            'register_years',
+            'transfer_sld',
+            'transfer_tld',
+            'transfer_code',
+            'owndomain_sld',
+            'owndomain_tld',
+            'ns1',
+            'ns2',
+            'ns3',
+            'ns4',
+            'period',
+            'quantity',
+        ];
     }
 
     public function getModulePermissions(): array
@@ -351,6 +381,16 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
     public function action_renew(Order $order): bool
     {
         $model = $this->_getOrderService($order);
+
+        // Ask the registrar for the years the renewal invoice billed.
+        // The flush is intentionally unscoped: ORM 3 removed single-entity
+        // flush, so persisting the period change means flushing everything.
+        $years = $this->di['mod_service']('Product')->getDomainRenewalYears($order);
+        if ($years !== null && $model->getPeriod() !== $years) {
+            $model->setPeriod($years);
+            $this->di['em']->flush();
+        }
+
         // @adapterAction
         [$domain, $adapter] = $this->_getD($model);
         $adapter->renewDomain($domain);
@@ -714,9 +754,9 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             'period' => $model->getPeriod(),
             'privacy' => $model->getPrivacy(),
             'locked' => $model->isLocked(),
-            'registered_at' => $this->formatDateTime($model->getRegisteredAt()),
-            'expires_at' => $this->formatDateTime($model->getExpiresAt()),
-            'synced_at' => $this->formatDateTime($model->getSyncedAt()),
+            'registered_at' => DateTimeFormat::format($model->getRegisteredAt()),
+            'expires_at' => DateTimeFormat::format($model->getExpiresAt()),
+            'synced_at' => DateTimeFormat::format($model->getSyncedAt()),
             'contact' => [
                 'first_name' => $model->getContactFirstName(),
                 'last_name' => $model->getContactLastName(),
@@ -1567,11 +1607,6 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         }
 
         return new \DateTimeImmutable('@' . (int) $timestamp);
-    }
-
-    private function formatDateTime(?\DateTimeInterface $dateTime): ?string
-    {
-        return $dateTime?->format('Y-m-d H:i:s');
     }
 
     private function getExistingRegistrar(?TldRegistrar $registrar): TldRegistrar

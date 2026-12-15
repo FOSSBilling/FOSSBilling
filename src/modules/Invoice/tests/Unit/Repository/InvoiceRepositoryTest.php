@@ -119,7 +119,7 @@ test('getSearchQueryBuilder uses Client subquery for client-name filter', functi
         ->getQuery();
 
     $dql = $query->getDQL();
-    expect($dql)->toContain('SELECT c.id FROM ' . Box\Mod\Client\Entity\Client::class . ' c WHERE c.firstName LIKE :client_search OR c.lastName LIKE :client_search OR c.id = :client OR c.email = :client');
+    expect($dql)->toContain('SELECT c.id FROM ' . Box\Mod\Client\Entity\Client::class . ' c WHERE c.firstName LIKE :client_search ESCAPE \'!\' OR c.lastName LIKE :client_search ESCAPE \'!\' OR c.id = :client OR c.email = :client');
 
     expect($query->getParameter('client_search')->getValue())->toBe('alice%')
         ->and($query->getParameter('client')->getValue())->toBe('alice');
@@ -164,6 +164,18 @@ test('getSearchQueryBuilder applies paid_at as a day range on paidAt', function 
         ->and($query->getParameter('paid_at_end')->getValue())->toBe('2026-08-13 00:00:00');
 });
 
+test('getSearchQueryBuilder ignores malformed dates', function (): void {
+    $query = invoiceEntityManager()->getRepository(Invoice::class)
+        ->getSearchQueryBuilder(['created_at' => '2026-02-30', 'date_from' => 'garbage', 'date_to' => ['2026-01-15'], 'paid_at' => 'not-a-date'])
+        ->getQuery();
+
+    $dql = $query->getDQL();
+    expect($dql)->not->toContain(':created_at_start')
+        ->and($dql)->not->toContain(':date_from')
+        ->and($dql)->not->toContain(':date_to')
+        ->and($dql)->not->toContain(':paid_at_start');
+});
+
 test('getSearchQueryBuilder applies search filter with id, nr, title subquery and bindings', function (): void {
     $query = invoiceEntityManager()->getRepository(Invoice::class)
         ->getSearchQueryBuilder(['search' => 'Hosting 42'])
@@ -171,9 +183,9 @@ test('getSearchQueryBuilder applies search filter with id, nr, title subquery an
 
     $dql = $query->getDQL();
     expect($dql)->toContain('i.id = :search_numeric_id')
-        ->and($dql)->toContain('i.nr LIKE :search_like')
-        ->and($dql)->toContain('i.id LIKE :search')
-        ->and($dql)->toContain('SELECT IDENTITY(ii.invoice) FROM ' . InvoiceItem::class . ' ii WHERE ii.title LIKE :search_like');
+        ->and($dql)->toContain('i.nr LIKE :search_like ESCAPE \'!\'')
+        ->and($dql)->toContain('i.id LIKE :search ESCAPE \'!\'')
+        ->and($dql)->toContain('SELECT IDENTITY(ii.invoice) FROM ' . InvoiceItem::class . ' ii WHERE ii.title LIKE :search_like ESCAPE \'!\'');
 
     expect($query->getParameter('search_numeric_id')->getValue())->toBe(42)
         ->and($query->getParameter('search_like')->getValue())->toBe('%Hosting 42%')

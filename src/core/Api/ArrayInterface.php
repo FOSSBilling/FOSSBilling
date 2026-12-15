@@ -15,6 +15,7 @@ interface ArrayInterface
 {
     /**
      * Convert the entity to an array suitable for API output.
+     * Use {@see DateTimeFormat} for date-time fields.
      *
      * Implementations may declare additional optional parameters (e.g. an identity
      * model) to tailor output based on who is calling. PHP allows implementations
