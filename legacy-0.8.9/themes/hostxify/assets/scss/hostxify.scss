@@ -1,0 +1,892 @@
+@use "flags";
+
+html {
+    font-size: 1rem;
+}
+
+html,
+body {
+    width: 100%;
+    height: 100%;
+}
+
+body {
+    font-family: var(--bs-body-font-family, system-ui, -apple-system, sans-serif);
+    font-size: 1rem;
+    line-height: 1.42857143;
+}
+
+.modal-dialog {
+    margin-right: auto;
+    margin-left: auto;
+}
+
+.fs-7 {
+    font-size: .875rem;
+}
+
+.offcanvas-item {
+    border-bottom: 1px solid var(--bs-border-color);
+
+    &:first-child {
+        border-top: 1px solid var(--bs-border-color);
+    }
+
+    &:hover {
+        background: var(--bs-tertiary-bg);
+    }
+
+    >a {
+        color: var(--bs-secondary);
+    }
+}
+
+.card-header h1, .page-password-reset .card h1, .page-login .card h1, .page-signup .card h1 {
+    font-size: 1.25rem;
+}
+
+.card-body {
+    @at-root table {
+        >thead {
+            >tr {
+                >th {
+                    font-size: 0.765625rem;
+                    color: var(--bs-secondary);
+                    font-weight: 600;
+                    text-transform: uppercase;
+                }
+            }
+        }
+
+        >tbody {
+            >tr {
+                >td {
+                    vertical-align: middle;
+                }
+            }
+        }
+    }
+}
+
+.icon {
+    height: 20px;
+    width: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+// Order management accordion
+#orderManager {
+    --bs-accordion-btn-icon: none;
+    --bs-accordion-btn-active-icon: none;
+}
+
+// TomSelect dropdown
+.ts-input {
+    color: inherit;
+}
+
+.ts-wrapper {
+    &.form-select {
+        background-color: inherit;
+    }
+
+    .ts-control {
+        font-size: 14px;
+        width: 100%;
+        color: inherit;
+
+        &.locale {
+            width: 205px;
+        }
+
+        .dropdown-menu {
+            width: 100%;
+            height: auto;
+        }
+    }
+
+    .ts-dropdown {
+        font-size: 14px;
+
+        .active {
+            background-color: rgba(var(--bs-secondary-rgb), 0.06);
+            color: inherit;
+        }
+
+        .selected {
+            background-color: rgba(var(--bs-secondary-rgb), 0.1);
+        }
+    }
+}
+
+@media (max-width: 768px) {
+    .ts-wrapper.js-locale-selector {
+        width: 180px
+    }
+}
+
+.invoice-gateway {
+    border: 1px solid var(--bs-border-color);
+
+    &:hover,
+    &:has(.btn-check:checked) {
+        border: 1px solid var(--bs-primary);
+    }
+
+    // Bootstrap's .btn-check:checked + .btn draws its own border using
+    // --bs-btn-active-border-color, which is never set on a bare .btn (no
+    // color variant). That leaves the browser to fall back to the inherited
+    // text color, drawing a stray dark border tight around the logo. The
+    // highlight above on the container is enough, so suppress it here.
+    .btn-check:checked + .btn {
+        border-color: transparent;
+    }
+}
+
+.fb-phone-country-code {
+    width: 5.5rem;
+    flex: 0 0 5.5rem;
+    max-width: 5.5rem;
+}
+
+.iti {
+    --iti-border-color: var(--bs-border-color);
+    --iti-country-selector-bg: var(--bs-body-bg);
+    --iti-hover-color: rgba(var(--bs-primary-rgb), 0.08);
+    --iti-icon-color: var(--bs-secondary-color);
+
+    width: 100%;
+}
+
+.iti__country-selector,
+.iti__search-input {
+    color: var(--bs-body-color);
+}
+
+.iti__search-input {
+    background-color: var(--bs-body-bg);
+}
+
+.email-list {
+    border-radius: 0;
+
+    .list-group-item {
+        border: 0;
+        border-bottom: 1px solid var(--bs-border-color);
+        border-left: 2px solid transparent;
+
+        &.active {
+            border-left: 2px solid var(--bs-primary);
+            background: rgba(var(--bs-primary-rgb), 0.1);
+            color: var(--bs-dark);
+        }
+    }
+}
+
+// Badge text contrast fix - ensure white text on colored badges
+.badge[class*="bg-"],
+.badge[class*="text-bg-"] {
+    color: #ffffff !important;
+    font-weight: 600;
+}
+
+// Hide empty badges to prevent grey circle from showing
+.badge:empty {
+    display: none;
+}
+
+.card-header {
+    padding: 0.75rem 1.25rem;
+    background-color: var(--bs-tertiary-bg);
+}
+
+// Navbar and logo styling
+.navbar {
+    background-color: var(--bs-body-bg);
+    box-shadow: none;
+}
+
+.navbar-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 45px;
+}
+
+.navbar-brand img {
+    display: block;
+    height: 45px;
+    width: auto;
+}
+
+.locale-selector-dropdown {
+    background-color: var(--bs-body-bg);
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--bs-border-radius);
+    box-shadow: var(--bs-box-shadow);
+
+    .dropdown-item {
+        display: flex;
+        align-items: center;
+        padding: 0.5rem 1rem;
+
+        .locale-flag {
+            flex: 0 0 1.25em;
+        }
+    }
+}
+
+.fi {
+    border-radius: 4px;
+    vertical-align: middle;
+}
+
+.locale-flag {
+    display: inline-block;
+    width: 1.25em;
+    height: 1em;
+    line-height: 1em;
+    margin-right: 0.5rem;
+    vertical-align: middle;
+}
+
+.breadcrumb {
+    margin-bottom: 1.25rem;
+}
+
+.nav-link {
+    color: var(--bs-body-color);
+}
+
+.nav-link:hover {
+    color: var(--bs-primary) !important;
+}
+
+.nav-link.active,
+.offcanvas-item.active > .nav-link {
+    color: var(--bs-primary) !important;
+    font-weight: 600;
+}
+
+.nav-pills .nav-link.active {
+    color: var(--bs-nav-pills-link-active-color) !important;
+}
+
+.offcanvas-item.active {
+    background: rgba(var(--bs-primary-rgb), 0.08);
+}
+
+// Client profile dropdown - inline with nav items, transparent background
+.client-dropdown {
+    .nav-link.dropdown-toggle {
+        color: var(--bs-body-color);
+        background-color: transparent;
+        border: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        padding: 0.5rem 0.75rem;
+
+        &:hover {
+            color: var(--bs-primary);
+        }
+
+        &::after {
+            margin-left: 0.25rem;
+        }
+    }
+
+    .dropdown-menu {
+        background-color: var(--bs-body-bg);
+        border: 1px solid var(--bs-border-color);
+        box-shadow: var(--bs-box-shadow);
+    }
+
+    .dropdown-item {
+        padding: 0.5rem 1rem;
+    }
+}
+
+// Alert styling - use Bootstrap's native alert colors
+.alert-danger {
+    --bs-alert-bg: rgba(var(--bs-danger-rgb), 0.15);
+    --bs-alert-border-color: rgba(var(--bs-danger-rgb), 0.3);
+    --bs-alert-color: var(--bs-danger);
+}
+
+.alert-warning {
+    --bs-alert-bg: rgba(var(--bs-warning-rgb), 0.15);
+    --bs-alert-border-color: rgba(var(--bs-warning-rgb), 0.3);
+    --bs-alert-color: var(--bs-warning);
+}
+
+.alert-info {
+    --bs-alert-bg: rgba(var(--bs-primary-rgb), 0.1);
+    --bs-alert-border-color: rgba(var(--bs-primary-rgb), 0.2);
+    --bs-alert-color: var(--bs-primary);
+}
+
+// Order page text sizing
+.mod_orderbutton {
+    .accordion-body {
+        span:not(.badge) {
+            font-size: 0.875rem;
+        }
+    }
+}
+
+// Dashboard and client area styling
+.dashboard,
+.mod_client {
+    // Card header h6 styling - larger and more prominent
+    .card-header {
+        h6 {
+            font-size: 1rem;
+            font-weight: 600;
+            margin: 0;
+            color: var(--bs-body-color);
+        }
+    }
+}
+
+// Language selector vertical alignment in navbar
+.nav-item {
+    display: flex;
+    align-items: center;
+
+    .form-select.js-locale-selector {
+        color: var(--bs-body-color);
+        padding: 0.5rem 2rem 0.5rem 0.75rem;
+        font-size: 0.875rem;
+        line-height: 1.5;
+        min-height: auto;
+        height: auto;
+        background-position: right 0.5rem center;
+    }
+}
+
+// Alert vertical centering and layout
+.alert {
+    align-items: center;
+    flex-direction: column !important;
+}
+
+.alert p {
+    margin-bottom: 0;
+}
+
+// Nav-link vertical alignment with language selector
+.navbar-nav {
+    align-items: center;
+    gap: 0.25rem;
+
+    .nav-link {
+        padding-top: 0.5rem;
+        padding-bottom: 0.5rem;
+    }
+
+    > .btn {
+        margin-top: 0;
+        margin-bottom: 0;
+        display: inline-flex;
+        align-items: center;
+    }
+}
+
+// Dark mode support uses Bootstrap's native color mode system via data-bs-theme attribute in HTML tag.
+// Bootstrap 5.3+ automatically handles dark mode colors through CSS variables.
+
+// Dual logo: show only the logo matching the current color mode.
+[data-bs-theme="light"] .hide-theme-light,
+[data-bs-theme="dark"]  .hide-theme-dark { display: none !important; }
+
+// Theme toggler links share the navbar's icon style.
+.js-theme-toggler {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.5rem 0.75rem;
+}
+
+.db-avatar {
+    display: inline-block;
+    flex-shrink: 0;
+    vertical-align: middle;
+    background-color: var(--bs-secondary-bg);
+    background-size: 100% 100%;
+    background-position: center;
+    background-repeat: no-repeat;
+    border-radius: 50%;
+    overflow: hidden;
+}
+
+// ============================================================
+// HostXify design system
+// ============================================================
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap");
+
+:root,
+[data-bs-theme="light"] {
+    --hx-bg: #EFECF8;
+    --hx-bg2: #F3F1FA;
+    --hx-section: #F7F6FC;
+    --hx-surface: #FFFFFF;
+    --hx-text: #15122E;
+    --hx-muted: #5C5977;
+    --hx-border: #DDD9EE;
+    --hx-accent: #4C2FF0;
+    --hx-soft: #ECE8FF;
+    --hx-soft-ink: #3A20C8;
+    --hx-link: #4326D8;
+    --hx-dark: #1B1832;
+    --hx-ok-bg: #DDF3E8;
+    --hx-ok-ink: #0A5F3A;
+    --hx-warn-bg: #FFEFCC;
+    --hx-warn-ink: #7A4600;
+    --hx-shadow: 0 1px 2px rgba(21, 18, 46, .04), 0 10px 28px rgba(76, 47, 240, .07);
+
+    --bs-body-bg: var(--hx-bg);
+    --bs-body-color: var(--hx-text);
+    --bs-secondary-color: var(--hx-muted);
+    --bs-secondary: var(--hx-muted);
+    --bs-border-color: var(--hx-border);
+    --bs-tertiary-bg: var(--hx-section);
+    --bs-secondary-bg: var(--hx-bg2);
+    --bs-primary: var(--hx-accent);
+    --bs-primary-rgb: 76, 47, 240;
+    --bs-link-color: var(--hx-link);
+    --bs-link-hover-color: var(--hx-accent);
+    --bs-link-color-rgb: 67, 38, 216;
+    --bs-border-radius: 14px;
+    --bs-border-radius-lg: 24px;
+    --bs-border-radius-xl: 28px;
+    --bs-card-bg: var(--hx-surface);
+    --bs-body-font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+[data-bs-theme="dark"] {
+    --hx-bg: #0E0D16;
+    --hx-bg2: #232036;
+    --hx-section: #14131D;
+    --hx-surface: #1A1926;
+    --hx-text: #F3F2FB;
+    --hx-muted: #A9A6C6;
+    --hx-border: #2E2C42;
+    --hx-accent: #6A50FF;
+    --hx-soft: #26224F;
+    --hx-soft-ink: #C5BCFF;
+    --hx-link: #B5A9FF;
+    --hx-dark: #2B2942;
+    --hx-ok-bg: #123626;
+    --hx-ok-ink: #7FE0AE;
+    --hx-warn-bg: #3B2A0A;
+    --hx-warn-ink: #F5C877;
+    --hx-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .35);
+
+    --bs-primary-rgb: 106, 80, 255;
+    --bs-link-color-rgb: 181, 169, 255;
+}
+
+body {
+    background: var(--hx-bg);
+    color: var(--hx-text);
+}
+
+h1, h2, h3, h4, h5, h6, .h1, .h2, .h3, .h4, .h5, .h6 {
+    font-family: "Plus Jakarta Sans", var(--bs-body-font-family);
+    font-weight: 700;
+    letter-spacing: -.01em;
+}
+
+// Bootstrap component restyle ---------------------------------
+.btn {
+    border-radius: 999px;
+    font-weight: 600;
+    padding: .55rem 1.25rem;
+}
+
+.btn-primary {
+    --bs-btn-bg: var(--hx-accent);
+    --bs-btn-border-color: var(--hx-accent);
+    --bs-btn-hover-bg: var(--hx-soft-ink);
+    --bs-btn-hover-border-color: var(--hx-soft-ink);
+    --bs-btn-active-bg: var(--hx-soft-ink);
+    --bs-btn-active-border-color: var(--hx-soft-ink);
+    --bs-btn-color: #fff;
+    --bs-btn-hover-color: #fff;
+}
+
+.btn-outline-primary {
+    --bs-btn-color: var(--hx-link);
+    --bs-btn-border-color: var(--hx-border);
+    --bs-btn-hover-bg: var(--hx-soft);
+    --bs-btn-hover-color: var(--hx-soft-ink);
+    --bs-btn-hover-border-color: var(--hx-border);
+    --bs-btn-active-bg: var(--hx-soft);
+    --bs-btn-active-color: var(--hx-soft-ink);
+}
+
+.card {
+    background: var(--hx-surface);
+    border: 1px solid var(--hx-border);
+    border-radius: 24px;
+    box-shadow: var(--hx-shadow);
+    overflow: hidden;
+}
+
+.card-header {
+    background: transparent;
+    border-bottom: 1px solid var(--hx-border);
+    padding: 1rem 1.5rem;
+}
+
+.card-body { padding: 1.5rem; }
+
+.form-control,
+.form-select {
+    border-radius: 14px;
+    background-color: var(--hx-surface);
+    border-color: var(--hx-border);
+    padding: .65rem .9rem;
+
+    &:focus {
+        border-color: var(--hx-accent);
+        box-shadow: 0 0 0 .2rem rgba(var(--bs-primary-rgb), .18);
+    }
+}
+
+.table {
+    --bs-table-bg: transparent;
+    --bs-table-border-color: var(--hx-border);
+}
+
+.badge[class*="bg-success"] { background: var(--hx-ok-bg) !important; color: var(--hx-ok-ink) !important; }
+.badge[class*="bg-warning"] { background: var(--hx-warn-bg) !important; color: var(--hx-warn-ink) !important; }
+.badge[class*="bg-primary"],
+.badge[class*="bg-info"] { background: var(--hx-soft) !important; color: var(--hx-soft-ink) !important; }
+.badge { border-radius: 999px; padding: .4em .8em; }
+
+.breadcrumb { font-size: .875rem; }
+.dropdown-menu { border-radius: 16px; border-color: var(--hx-border); box-shadow: var(--hx-shadow); background: var(--hx-surface); padding: .5rem; }
+.dropdown-item { border-radius: 10px; }
+
+// App shell ---------------------------------------------------
+$hx-sidebar-w: 264px;
+
+.hx-app {
+    display: flex;
+    min-height: 100vh;
+    background: var(--hx-bg);
+}
+
+.hx-sidebar {
+    flex: 0 0 $hx-sidebar-w;
+    width: $hx-sidebar-w;
+    flex-direction: column;
+    gap: 1rem;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    padding: 1.5rem 1rem;
+    background: var(--hx-surface);
+    border-right: 1px solid var(--hx-border);
+    overflow-y: auto;
+}
+
+.hx-sidebar-brand { padding: 0 .75rem .75rem; }
+
+.hx-brand {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+    color: var(--hx-text);
+    font-family: "Plus Jakarta Sans", sans-serif;
+    font-weight: 800;
+}
+
+[data-bs-theme="dark"] .hx-sidebar-brand img,
+[data-bs-theme="dark"] .hx-topbar-brand img {
+    background: #fff;
+    border-radius: 10px;
+    padding: 4px 8px;
+}
+
+.hx-nav .nav { gap: .25rem; }
+
+.hx-nav .nav-link {
+    color: var(--hx-muted);
+    font-weight: 500;
+    border-radius: 14px;
+    padding: .7rem .9rem;
+
+    &:hover { background: var(--hx-bg2); color: var(--hx-text); }
+
+    &.active {
+        background: var(--hx-soft);
+        color: var(--hx-soft-ink);
+        font-weight: 600;
+    }
+}
+
+.hx-sidebar-cta { margin-top: auto; padding: 1rem .5rem 0; }
+
+.hx-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.hx-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    padding: .85rem 1.5rem;
+    background: color-mix(in srgb, var(--hx-bg) 88%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--hx-border);
+}
+
+.hx-topbar-actions { display: flex; align-items: center; gap: .5rem; }
+
+.hx-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    border: 1px solid var(--hx-border);
+    background: var(--hx-surface);
+    color: var(--hx-text);
+    text-decoration: none;
+
+    &:hover { background: var(--hx-soft); color: var(--hx-soft-ink); }
+}
+
+.hx-user {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .25rem .75rem .25rem .25rem;
+    border: 1px solid var(--hx-border);
+    border-radius: 999px;
+    background: var(--hx-surface);
+    color: var(--hx-text);
+    font-weight: 600;
+}
+
+.hx-content {
+    flex: 1;
+    width: 100%;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 1.75rem 1.5rem 1rem;
+}
+
+.hx-footer-wrap { margin-top: 2rem; }
+.hx-nosidebar .hx-content { max-width: 1040px; }
+
+.hx-drawer {
+    background: var(--hx-surface);
+    color: var(--hx-text);
+    max-width: 85vw;
+}
+
+@media (max-width: 575.98px) {
+    .hx-topbar { padding: .65rem 1rem; }
+    .hx-content { padding: 1.25rem 1rem .5rem; }
+    .card-body { padding: 1.15rem; }
+}
+
+// Auth pages (login / signup / password reset)
+.page-login,
+.page-signup,
+.page-password-reset {
+    .card { border-radius: 28px; }
+}
+
+// Auth split screen --------------------------------------------
+.hx-auth {
+    display: flex;
+    min-height: 100vh;
+    background: var(--hx-bg);
+}
+
+.hx-auth-art {
+    flex: 1 1 46%;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 2rem;
+    padding: 3rem;
+    color: #fff;
+    background: linear-gradient(155deg, var(--hx-accent) 0%, #2A1A9C 70%, var(--hx-dark) 100%);
+
+    h2 { color: #fff; font-size: 2.25rem; line-height: 1.15; max-width: 14ch; }
+    p { color: rgba(255, 255, 255, .8); max-width: 38ch; }
+}
+
+.hx-auth-logo { background: #fff; border-radius: 14px; padding: 8px 14px; }
+
+.hx-auth-points {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: .75rem;
+
+    li { display: flex; align-items: center; gap: .6rem; color: rgba(255, 255, 255, .9); }
+}
+
+.hx-auth-form {
+    flex: 1 1 54%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem 1.25rem;
+}
+
+.hx-auth-box {
+    width: 100%;
+    max-width: 460px;
+
+    > .d-flex:first-child { display: none !important; }
+    .card { box-shadow: var(--hx-shadow); }
+}
+
+@media (max-width: 991.98px) {
+    .hx-auth-box > .d-flex:first-child { display: flex !important; }
+}
+
+// Dashboard ------------------------------------------------------
+.hx-hero {
+    background: linear-gradient(135deg, var(--hx-accent), #2A1A9C);
+    color: #fff;
+    border-radius: 28px;
+    padding: 2rem;
+    margin-bottom: 1.5rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    align-items: center;
+    justify-content: space-between;
+
+    h1 { color: #fff; font-size: 1.75rem; margin: 0 0 .25rem; }
+    p { margin: 0; color: rgba(255, 255, 255, .8); }
+    .btn-light { color: var(--hx-soft-ink); }
+}
+
+.hx-stat {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+    height: 100%;
+
+    .hx-stat-icon {
+        width: 44px;
+        height: 44px;
+        border-radius: 14px;
+        display: grid;
+        place-items: center;
+        background: var(--hx-soft);
+        color: var(--hx-soft-ink);
+    }
+
+    .hx-stat-num { font: 800 1.9rem/1 "Plus Jakarta Sans", sans-serif; }
+    .hx-stat-label { color: var(--hx-muted); font-size: .875rem; }
+    .hx-stat-meta { display: flex; gap: .75rem; flex-wrap: wrap; font-size: .8rem; color: var(--hx-muted); }
+    .hx-stat-meta strong { color: var(--hx-text); }
+}
+
+// Order flow (JS-driven accordion) & shared component polish ---------
+#orderManager {
+    display: grid;
+    gap: .85rem;
+
+    .accordion-item {
+        border: 1px solid var(--hx-border);
+        border-radius: 20px !important;
+        background: var(--hx-surface);
+        overflow: hidden;
+    }
+
+    .accordion-button {
+        background: var(--hx-surface);
+        color: var(--hx-text);
+        font-family: "Plus Jakarta Sans", sans-serif;
+        font-weight: 700;
+        padding: 1.1rem 1.4rem;
+        box-shadow: none;
+
+        &:not(.collapsed) { background: var(--hx-soft); color: var(--hx-soft-ink); }
+    }
+
+    .accordion-body { padding: 1.4rem; }
+}
+
+#orderbutton.card { box-shadow: none; border: 0; background: transparent; }
+
+.list-group-item {
+    background: transparent;
+    border-color: var(--hx-border);
+    color: var(--hx-text);
+}
+
+.list-group-item-action:hover { background: var(--hx-bg2); }
+
+.nav-tabs { border-color: var(--hx-border); }
+.nav-tabs .nav-link { border-radius: 12px 12px 0 0; color: var(--hx-muted); }
+.nav-tabs .nav-link.active { background: var(--hx-surface); color: var(--hx-soft-ink); border-color: var(--hx-border) var(--hx-border) var(--hx-surface); }
+
+.nav-pills .nav-link { border-radius: 999px; color: var(--hx-muted); }
+.nav-pills .nav-link.active { background: var(--hx-soft); color: var(--hx-soft-ink); }
+
+.alert { border-radius: 16px; border: 0; }
+.alert-info { background: var(--hx-soft); color: var(--hx-soft-ink); }
+.alert-success { background: var(--hx-ok-bg); color: var(--hx-ok-ink); }
+.alert-warning { background: var(--hx-warn-bg); color: var(--hx-warn-ink); }
+
+.page-link { border-radius: 10px; margin: 0 2px; border-color: var(--hx-border); background: var(--hx-surface); color: var(--hx-link); }
+.page-item.active .page-link { background: var(--hx-accent); border-color: var(--hx-accent); color: #fff; }
+
+.modal-content { border-radius: 24px; background: var(--hx-surface); border-color: var(--hx-border); }
+
+.table > thead > tr > th { background: var(--hx-section); border-bottom-color: var(--hx-border); }
+.table-hover > tbody > tr:hover > * { --bs-table-bg-state: var(--hx-bg2); }
+
+.invoice-gateway { border-radius: 18px; background: var(--hx-surface); }
+
+.hx-footer-wrap #footer a { color: var(--hx-link); }
+
+// Services, invoices, support & profile pages -----------------------
+.order-manage, .order-service, .invoice-index, .support-index, .client-profile {
+    .card-header h1, .card-header h2 { font-size: 1.15rem; margin: 0; }
+}
+
+.card-header.d-flex { gap: .75rem; flex-wrap: wrap; }
+
+.card .list-group-flush > .list-group-item { padding: 1rem 1.5rem; }
+.card .list-group-flush > .list-group-item:last-child { border-bottom: 0; }
+
+dl.row dt { color: var(--hx-muted); font-weight: 500; }
+
+.table-responsive { border-radius: 16px; }
+.table > :not(caption) > * > * { padding: .9rem 1rem; }
+
+.progress { background: var(--hx-bg2); border-radius: 999px; }
+.progress-bar { background: var(--hx-accent); }
+
+.btn-dark { --bs-btn-bg: var(--hx-dark); --bs-btn-border-color: var(--hx-dark); --bs-btn-hover-bg: var(--hx-accent); --bs-btn-hover-border-color: var(--hx-accent); }
+.btn-sm { padding: .35rem .9rem; }
+
+.invoice-wrap, .invoice { background: var(--hx-surface); border-radius: 24px; }
+
+textarea.form-control { border-radius: 18px; }
+.form-check-input:checked { background-color: var(--hx-accent); border-color: var(--hx-accent); }
+.input-group > .form-control:not(:last-child), .input-group > .form-select:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
