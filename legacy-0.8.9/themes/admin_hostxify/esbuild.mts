@@ -72,10 +72,10 @@ async function build() {
     });
 
     await writeAssetManifest(paths.buildDir, {
-      'build/fossbilling.js': '/themes/hostxify_admin/assets/build/js/fossbilling.js',
-      'build/vendor.css': '/themes/hostxify_admin/assets/build/css/vendor.css',
-      'build/fossbilling.css': '/themes/hostxify_admin/assets/build/css/fossbilling.css',
-      'build/symbol/icons-sprite.svg': '/themes/hostxify_admin/assets/build/symbol/icons-sprite.svg',
+      'build/fossbilling.js': '/themes/admin_hostxify/assets/build/js/fossbilling.js',
+      'build/vendor.css': '/themes/admin_hostxify/assets/build/css/vendor.css',
+      'build/fossbilling.css': '/themes/admin_hostxify/assets/build/css/fossbilling.css',
+      'build/symbol/icons-sprite.svg': '/themes/admin_hostxify/assets/build/symbol/icons-sprite.svg',
     });
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(2);

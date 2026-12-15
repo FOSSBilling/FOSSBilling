@@ -1,4 +1,5 @@
 HostXify theme for FOSSBilling 0.8.9
-1. Upload folders `hostxify` and `hostxify_admin` into <fossbilling>/themes/ (next to huraga and admin_default).
-2. Admin -> Settings -> Theme: set `hostxify` as Client Area default and `hostxify_admin` as Admin default.
-3. Clear cache (Settings -> System -> Clear cache). To roll back, set huraga / admin_default again.
+1. Upload folders `hostxify` (client area) and `admin_hostxify` (admin) into <fossbilling>/themes/ next to huraga and admin_default.
+   NOTE: FOSSBilling only treats a theme as an admin theme if its folder name contains "admin_".
+2. Admin -> Settings -> Theme: set `hostxify` as Client Area default and `admin_hostxify` as Admin default.
+3. Clear cache. Roll back: set huraga / admin_default again.
