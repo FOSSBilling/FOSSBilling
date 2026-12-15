@@ -26,6 +26,7 @@ use Box\Mod\Client\Event\AfterAdminClientUpdateEvent;
 use Box\Mod\Client\Event\BeforeAdminClientDeleteEvent;
 use Box\Mod\Client\Event\BeforeAdminClientPasswordChangeEvent;
 use Box\Mod\Client\Event\BeforeAdminClientUpdateEvent;
+use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Pagination\Options;
 use FOSSBilling\Core\Validation\Api\RequiredParams;
@@ -525,20 +526,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $this->checkPermissions('client', 'manage_balance');
 
         $service = $this->getDi()['mod_service']('Client', 'Balance');
-        [$q, $params] = $service->getSearchQuery($data);
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($q, $params, Options::fromArray($data));
 
-        foreach ($pager['list'] as $key => $item) {
-            $pager['list'][$key] = [
-                'id' => $item['id'],
-                'description' => $item['description'],
-                'amount' => $item['amount'],
-                'currency' => $item['currency'],
-                'created_at' => $item['created_at'],
-            ];
-        }
-
-        return $pager;
+        return $service->getList($data);
     }
 
     /**
@@ -587,7 +576,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     }
 
     /**
-     * Remove password reminders which were not confirmed in 2 hours.
+     * Remove password reminders which were not confirmed within the configured lifetime.
      */
     public function batch_expire_password_reminders(): bool
     {
@@ -625,7 +614,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             $pager['list'][$key] = [
                 'id' => $item['id'],
                 'ip' => $item['ip'],
-                'created_at' => $item['created_at'],
+                'created_at' => DateTimeFormat::format($item['created_at']),
                 'client' => [
                     'id' => $item['client_id'],
                     'first_name' => $item['first_name'],
@@ -732,8 +721,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         return [
             'id' => $model->getId(),
             'title' => $model->getTitle(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
     }
 

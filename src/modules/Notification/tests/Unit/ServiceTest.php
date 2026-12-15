@@ -48,7 +48,7 @@ test('get search query builder applies supported filters', function (): void {
     expect($whereCalls)->toBe([
         'n.metaKey = :metaKey',
         'n.id = :id',
-        'n.metaValue LIKE :search',
+        'n.metaValue LIKE :search ESCAPE \'!\'',
         'n.createdAt >= :date_from',
         'n.createdAt <= :date_to',
     ]);
@@ -59,6 +59,28 @@ test('get search query builder applies supported filters', function (): void {
     expect($parameters['date_to'])->toBeInstanceOf(DateTimeImmutable::class);
     expect($parameters['date_from']->format('Y-m-d H:i:s'))->toBe('2026-02-10 00:00:00');
     expect($parameters['date_to']->format('Y-m-d H:i:s'))->toBe('2026-02-11 23:59:59');
+});
+
+test('get search query builder ignores malformed dates', function (): void {
+    $queryBuilder = Mockery::mock(QueryBuilder::class);
+    $queryBuilder->shouldReceive('andWhere')->once()->with('n.metaKey = :metaKey')->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('setParameter')->once()->with('metaKey', 'message')->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('orderBy')->once()->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('addOrderBy')->andReturn($queryBuilder);
+
+    $repository = Mockery::mock(ExtensionMetaRepository::class)->makePartial()->shouldIgnoreMissing();
+    $repository->shouldReceive('createQueryBuilderForExtension')->with('mod_notification', 'n')->once()->andReturn($queryBuilder);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->with(ExtensionMeta::class)->once()->andReturn($repository);
+
+    $di = new Pimple\Container();
+    $di['em'] = $em;
+
+    $service = new Box\Mod\Notification\Service();
+    $service->setDi($di);
+
+    expect($service->getSearchQueryBuilder(['date_from' => '2026-02-30', 'date_to' => ['2026-02-11']]))->toBe($queryBuilder);
 });
 
 test('sorts notification search query', function (array $filter, string $expectedOrder, SortDirection $expectedDirection, ?SortDirection $expectedTieBreakerDirection): void {

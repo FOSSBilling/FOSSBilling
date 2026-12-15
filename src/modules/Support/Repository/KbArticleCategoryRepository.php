@@ -15,6 +15,7 @@ use Box\Mod\Support\Entity\KbArticleCategory;
 use Box\Mod\Support\KbSearch;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class KbArticleCategoryRepository extends EntityRepository
@@ -42,16 +43,17 @@ class KbArticleCategoryRepository extends EntityRepository
                 ->addSelect('a');
         }
 
-        if (isset($data['q']) && trim((string) $data['q']) !== '') {
-            foreach (KbSearch::terms((string) $data['q']) as $index => $term) {
+        $query = is_string($data['q'] ?? null) ? $data['q'] : null;
+        if ($query !== null && trim($query) !== '') {
+            foreach (KbSearch::terms($query) as $index => $term) {
                 $qb->andWhere(sprintf(
-                    '(LOWER(c.title) LIKE :searchTerm%s OR LOWER(c.description) LIKE :searchTerm%s OR LOWER(a.title) LIKE :searchTerm%s OR LOWER(a.content) LIKE :searchTerm%s)',
+                    '(LOWER(c.title) LIKE :searchTerm%s ESCAPE \'!\' OR LOWER(c.description) LIKE :searchTerm%s ESCAPE \'!\' OR LOWER(a.title) LIKE :searchTerm%s ESCAPE \'!\' OR LOWER(a.content) LIKE :searchTerm%s ESCAPE \'!\')',
                     $index,
                     $index,
                     $index,
                     $index
                 ))
-                    ->setParameter('searchTerm' . $index, '%' . $term . '%');
+                    ->setParameter('searchTerm' . $index, SearchQueryHelper::likeContains($term));
             }
         }
 

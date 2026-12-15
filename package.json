@@ -33,15 +33,15 @@
     "src/themes/hostxify/admin"
   ],
   "devDependencies": {
-    "@playwright/test": "1.65.0",
-    "@types/node": "26.6.6",
-    "autoprefixer": "10.6.2",
-    "ckeditor5": "49.1.0",
+    "@playwright/test": "1.66.0",
+    "@types/node": "26.6.12",
+    "autoprefixer": "10.7.1",
+    "ckeditor5": "49.2.1",
     "esbuild": "0.28.2",
     "github-markdown-css": "5.9.0",
-    "postcss": "8.5.32",
+    "postcss": "8.5.34",
     "purgecss": "9.1.0",
-    "sass": "1.108.2",
+    "sass": "1.109.0",
     "svg-sprite": "2.0.4",
     "typescript": "7.0.2"
   },

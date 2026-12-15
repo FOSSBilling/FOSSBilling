@@ -14,6 +14,7 @@ namespace Box\Mod\News\Repository;
 use Box\Mod\News\Entity\Post;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class PostRepository extends EntityRepository
@@ -52,15 +53,17 @@ class PostRepository extends EntityRepository
         }
 
         // Apply search filter (title OR content)
-        if (!empty($data['search'])) {
-            $qb->andWhere('(p.title LIKE :search OR p.slug LIKE :search OR COALESCE(p.description, \'\') LIKE :search OR COALESCE(p.section, \'\') LIKE :search OR COALESCE(p.content, \'\') LIKE :search)')
-               ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('(p.title LIKE :search ESCAPE \'!\' OR p.slug LIKE :search ESCAPE \'!\' OR COALESCE(p.description, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(p.section, \'\') LIKE :search ESCAPE \'!\' OR COALESCE(p.content, \'\') LIKE :search ESCAPE \'!\')')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         // Apply section filter
-        if (!empty($data['section'])) {
-            $qb->andWhere('p.section LIKE :section')
-               ->setParameter('section', '%' . $data['section'] . '%');
+        $section = is_string($data['section'] ?? null) ? trim($data['section']) : '';
+        if ($section !== '') {
+            $qb->andWhere('p.section LIKE :section ESCAPE \'!\'')
+                ->setParameter('section', SearchQueryHelper::likeContains($section));
         }
 
         $sort = SortOptions::fromArray($data, [

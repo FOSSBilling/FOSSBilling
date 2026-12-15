@@ -15,7 +15,6 @@ use Box\Mod\Client\Event\AfterClientSignUpEvent;
 use Box\Mod\Client\Event\BeforeAdminClientCreateEvent;
 use Box\Mod\Client\Event\BeforeClientPasswordResetEvent;
 use Box\Mod\Client\Event\BeforeClientSignUpEvent;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
@@ -27,25 +26,6 @@ test('getDi returns dependency injection container', function (): void {
     $service->setDi($di);
     $getDi = $service->getDi();
     expect($getDi)->toEqual($di);
-});
-
-test('removes expired password reset requests on typed before cron event', function (): void {
-    $query = Mockery::mock(Doctrine\ORM\Query::class)->shouldIgnoreMissing();
-    $query->shouldReceive('execute')->once()->andReturn(1);
-
-    $queryBuilder = Mockery::mock(Doctrine\ORM\QueryBuilder::class)->shouldIgnoreMissing();
-    $queryBuilder->shouldReceive('delete')->once()->andReturnSelf();
-    $queryBuilder->shouldReceive('where')->once()->with('r.createdAt < :cutoff')->andReturnSelf();
-    $queryBuilder->shouldReceive('setParameter')->once()->with('cutoff', Mockery::type(DateTimeImmutable::class))->andReturnSelf();
-    $queryBuilder->shouldReceive('getQuery')->once()->andReturn($query);
-
-    $di = container();
-    $passwordResetRepository = $di['em']->getRepository(Box\Mod\Client\Entity\ClientPasswordReset::class);
-    $passwordResetRepository->shouldReceive('createQueryBuilder')->once()->with('r')->andReturn($queryBuilder);
-
-    $service = new Box\Mod\Client\Service();
-    $service->setDi($di);
-    $service->removeExpiredPasswordResetRequests(new BeforeAdminCronRunEvent());
 });
 
 test('password_reset_valid dispatches a safe event without exposing the reset hash', function (): void {
@@ -137,119 +117,6 @@ test('sendSignupEmail handles email exceptions gracefully', function (): void {
 
     $service->setDi($di);
     $service->sendSignupEmail(new AfterClientSignUpEvent(1));
-});
-
-dataset('searchQueryData', [
-    [[], 'SELECT c.id, c.aid', []],
-    [
-        ['id' => 1],
-        '(c.id = :client_id OR c.aid = :alt_client_id)',
-        ['client_id' => 1, 'alt_client_id' => 1],
-    ],
-    [
-        ['name' => 'test'],
-        '(c.first_name LIKE :first_name or c.last_name LIKE :last_name )',
-        ['first_name' => '%test%', 'last_name' => '%test%'],
-    ],
-    [
-        ['email' => 'test@example.com'],
-        'c.email LIKE :email',
-        ['email' => '%test@example.com%'],
-    ],
-    [
-        ['company' => 'LTD company'],
-        'c.company LIKE :company',
-        ['company' => '%LTD company%'],
-    ],
-    [
-        ['status' => 'TEST status'],
-        'c.status = :status',
-        ['status' => 'TEST status'],
-    ],
-    [
-        ['group_id' => '1'],
-        'EXISTS (SELECT 1 FROM client_group_members cgm WHERE cgm.client_id = c.id AND cgm.client_group_id = :group_id)',
-        ['group_id' => '1'],
-    ],
-    [
-        ['created_at' => '2012-12-12'],
-        'c.created_at >= :created_at_start AND c.created_at < :created_at_end',
-        ['created_at_start' => '2012-12-12 00:00:00', 'created_at_end' => '2012-12-13 00:00:00'],
-    ],
-    [
-        ['date_from' => '2012-12-10'],
-        'c.created_at >= :date_from',
-        ['date_from' => date('Y-m-d H:i:s', 1355097600)],
-    ],
-    [
-        ['date_to' => '2012-12-11'],
-        'c.created_at <= :date_to',
-        ['date_to' => date('Y-m-d H:i:s', 1355184000)],
-    ],
-    [
-        ['search' => '2'],
-        '(c.id = :cid OR c.aid = :caid)',
-        ['cid' => '2', 'caid' => '2'],
-    ],
-    [
-        ['search' => 'Keyword'],
-        "(c.company LIKE :s_company OR c.first_name LIKE :s_first_name OR c.last_name LIKE :s_last_name OR c.email LIKE :s_email OR CONCAT(c.first_name,  ' ', c.last_name ) LIKE  :full_name)",
-        ['s_company' => '%Keyword%',
-            's_first_name' => '%Keyword%',
-            's_last_name' => '%Keyword%',
-            's_email' => '%Keyword%',
-            'full_name' => '%Keyword%',
-        ],
-    ],
-]);
-
-test('getSearchQuery returns correct query and params', function ($data, $expectedStr, $expectedParams): void {
-    $service = new Box\Mod\Client\Service();
-    $result = $service->getSearchQuery($data);
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeArray();
-
-    expect(str_contains((string) $result[0], (string) $expectedStr))->toBeTrue($result[0]);
-    expect($result[1])->toEqual($expectedParams);
-})->with('searchQueryData');
-
-test('getSearchQuery with custom select statement', function (): void {
-    $service = new Box\Mod\Client\Service();
-    $data = [];
-    $selectStmt = 'c.id, CONCAT(c.first_name, c.last_name) as full_name';
-    $result = $service->getSearchQuery($data, $selectStmt);
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeArray();
-
-    expect(str_contains((string) $result[0], $selectStmt))->toBeTrue($result[0]);
-});
-
-test('getSearchQuery never selects sensitive client columns', function (): void {
-    $service = new Box\Mod\Client\Service();
-    [$query] = $service->getSearchQuery([]);
-
-    expect(str_contains((string) $query, '*'))->toBeFalse($query);
-    foreach (['pass', 'salt', 'api_token', 'hash', 'config'] as $sensitiveColumn) {
-        expect(preg_match('/\b' . preg_quote($sensitiveColumn, '/') . '\b/', (string) $query))->toBe(0, "Query unexpectedly selects '$sensitiveColumn': $query");
-    }
-});
-
-test('getSearchQuery applies allowlisted sort', function (): void {
-    $service = new Box\Mod\Client\Service();
-
-    [$query] = $service->getSearchQuery(['sort' => 'email', 'direction' => 'asc']);
-    expect($query)->toContain('ORDER BY c.email ASC, c.id ASC');
-
-    [$pkQuery] = $service->getSearchQuery(['sort' => 'id', 'direction' => 'asc']);
-    expect($pkQuery)->toContain('ORDER BY c.id ASC');
-    expect($pkQuery)->not->toContain('c.id ASC, c.id ASC');
-
-    [$defaultQuery] = $service->getSearchQuery([]);
-    expect($defaultQuery)->toContain('ORDER BY c.created_at desc');
-
-    [$invalidQuery] = $service->getSearchQuery(['sort' => 'pass', 'direction' => 'desc']);
-    expect($invalidQuery)->toContain('ORDER BY c.created_at desc');
-    expect($invalidQuery)->not->toContain('c.pass');
 });
 
 test('getPairs returns array', function (): void {
@@ -373,66 +240,6 @@ test('canChangeCurrency throws exception when client has invoices', function ():
     $service->canChangeCurrency($model, $currency);
 })->throws(FOSSBilling\Core\Exception\InformationException::class, 'Currency cannot be changed. Client already has invoices issued.');
 
-dataset('searchBalanceQueryData', [
-    [[], 'FROM client_balance as m', []],
-    [
-        ['id' => 1],
-        'm.id = :id',
-        ['id' => 1],
-    ],
-    [
-        ['client_id' => 1],
-        'm.client_id = :client_id',
-        ['client_id' => 1],
-    ],
-    [
-        ['date_from' => '2012-12-10'],
-        'm.created_at >= :date_from',
-        ['date_from' => 1355097600],
-    ],
-    [
-        ['date_to' => '2012-12-11'],
-        'm.created_at <= :date_to',
-        ['date_to' => 1355184000],
-    ],
-]);
-
-test('getBalanceSearchQuery returns correct query and params', function ($data, $expectedStr, $expectedParams): void {
-    $service = new Box\Mod\Client\Service();
-    $di = container();
-
-    $clientBalanceService = new Box\Mod\Client\ServiceBalance();
-    $clientBalanceService->setDi($di);
-    [$sql, $params] = $clientBalanceService->getSearchQuery($data);
-    expect($sql)->not->toBeEmpty();
-    expect($sql)->toBeString();
-    expect($params)->toBeArray();
-
-    expect(str_contains((string) $sql, (string) $expectedStr))->toBeTrue($sql);
-    expect(array_diff_key($params, $expectedParams))->toEqual([]);
-})->with('searchBalanceQueryData');
-
-test('getBalanceSearchQuery applies allowlisted sort', function (): void {
-    $di = container();
-
-    $clientBalanceService = new Box\Mod\Client\ServiceBalance();
-    $clientBalanceService->setDi($di);
-
-    [$sql] = $clientBalanceService->getSearchQuery(['sort' => 'amount', 'direction' => 'desc']);
-    expect($sql)->toContain('ORDER BY m.amount DESC, m.id DESC');
-
-    [$pkSql] = $clientBalanceService->getSearchQuery(['sort' => 'id', 'direction' => 'desc']);
-    expect($pkSql)->toContain('ORDER BY m.id DESC');
-    expect($pkSql)->not->toContain('m.id DESC, m.id DESC');
-
-    [$defaultSql] = $clientBalanceService->getSearchQuery([]);
-    expect($defaultSql)->toContain('ORDER BY m.id DESC');
-
-    [$invalidSql] = $clientBalanceService->getSearchQuery(['sort' => 'client_id; DROP TABLE client_balance']);
-    expect($invalidSql)->toContain('ORDER BY m.id DESC');
-    expect($invalidSql)->not->toContain('DROP TABLE');
-});
-
 test('addFunds returns true', function (): void {
     $service = new Box\Mod\Client\Service();
     $modelClient = createEntity(Box\Mod\Client\Entity\Client::class, ['currency' => 'USD']);
@@ -495,7 +302,7 @@ dataset('searchHistoryQueryData', [
     [[], 'SELECT ach.*, c.first_name, c.last_name, c.email', []],
     [
         ['search' => 'sameValue'],
-        '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR c.email LIKE :email OR c.id LIKE :id)',
+        '(c.first_name LIKE :first_name ESCAPE \'!\' OR c.last_name LIKE :last_name ESCAPE \'!\' OR c.email LIKE :email ESCAPE \'!\' OR c.id LIKE :id ESCAPE \'!\')',
         [
             'first_name' => '%sameValue%',
             'last_name' => '%sameValue%',
@@ -541,6 +348,20 @@ test('getHistorySearchQuery applies allowlisted sort', function (): void {
 
     [$invalidSql] = $service->getHistorySearchQuery(['sort' => 'client_id']);
     expect($invalidSql)->toContain('ORDER BY ach.id desc');
+});
+
+test('getHistorySearchQuery ignores malformed dates', function (): void {
+    $service = new Box\Mod\Client\Service();
+    $di = container();
+
+    $service->setDi($di);
+
+    [$sql, $params] = $service->getHistorySearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    expect($sql)->not->toContain('ach.created_at >=')
+        ->and($sql)->not->toContain('ach.created_at <=')
+        ->and($params)->not->toHaveKey('date_from')
+        ->and($params)->not->toHaveKey('date_to');
 });
 
 test('counter returns array', function (): void {

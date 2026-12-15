@@ -1079,6 +1079,7 @@ test('marks invoice as paid', function (): void {
     $itemInvoiceServiceMock = Mockery::mock(ServiceInvoiceItem::class);
     $itemInvoiceServiceMock->shouldReceive('markAsPaid')
         ->atLeast()->once();
+    $itemInvoiceServiceMock->shouldReceive('queuePaidHostingActivation')->once()->with($invoiceItemModel)->andReturnFalse();
     $itemInvoiceServiceMock->shouldReceive('executeTask')
         ->atLeast()->once();
 
@@ -4231,6 +4232,10 @@ test('generates domain renewal invoice with renewal title containing the domain'
         ->with(5)
         ->once()
         ->andReturn($product);
+    $productService->shouldReceive('getDomainRenewalConfig')
+        ->with($orderModel)
+        ->once()
+        ->andReturn($orderConfig);
     $productService->shouldReceive('getProductRenewalLineConfig')
         ->with($product, $orderConfig)
         ->once()
@@ -4252,6 +4257,88 @@ test('generates domain renewal invoice with renewal title containing the domain'
     $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
     $invoiceItemServiceMock->shouldReceive('generateFromOrder')
         ->with(Mockery::type(Invoice::class), $orderModel, InvoiceItem::TASK_RENEW, 12.0, Mockery::on(fn ($line): bool => ($line['title'] ?? null) === 'Domain renewal (example.com)'), true)
+        ->once();
+
+    $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
+    $di['em']->shouldReceive('persist')->atLeast()->once();
+    $di['em']->shouldReceive('flush')->atLeast()->once();
+    $di['mod_service'] = $di->protect(function (string $module, ?string $sub = null) use ($productService, $currencyServiceMock, $invoiceItemServiceMock): Mockery\MockInterface {
+        if ($module === 'Product') {
+            return $productService;
+        }
+
+        if ($module === 'Currency') {
+            return $currencyServiceMock;
+        }
+
+        return $invoiceItemServiceMock;
+    });
+
+    $serviceMock->setDi($di);
+    $result = $serviceMock->generateForOrder($orderModel);
+    expect($result)->toBeInstanceOf(Invoice::class);
+});
+
+test('bills a domain renewal for the order period, not the period in its config', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('setInvoiceDefaults')
+        ->once();
+
+    $orderConfig = ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com', 'period' => '1Y'];
+    $orderModel = createEntity(Order::class, [
+        'client_id' => 1,
+        'status' => Order::STATUS_ACTIVE,
+        'productId' => 5,
+        'currency' => 'USD',
+        'price' => 25,
+        'quantity' => 1,
+        'period' => '2Y',
+        'title' => 'Domain registration (example.com)',
+        'config' => $orderConfig,
+    ]);
+
+    $product = Mockery::mock(Product::class)->makePartial();
+    $product->shouldReceive('getType')->andReturn(ProductService::DOMAIN);
+
+    $domainService = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $domainService->shouldReceive('getRenewalTitle')
+        ->with(Mockery::type('array'))
+        ->once()
+        ->andReturn('Domain renewal (example.com)');
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('hasFreeDomainRenewal')->byDefault()->andReturnFalse();
+    $productService->shouldReceive('findProductById')
+        ->with(5)
+        ->once()
+        ->andReturn($product);
+    $renewalConfig = ['period' => '2Y'] + $orderConfig;
+    $productService->shouldReceive('getDomainRenewalConfig')
+        ->with($orderModel)
+        ->once()
+        ->andReturn($renewalConfig);
+    $productService->shouldReceive('getProductRenewalLineConfig')
+        ->with($product, $renewalConfig)
+        ->once()
+        ->andReturn(['price' => 12.0, 'quantity' => 2]);
+    $productService->shouldReceive('getProductModuleService')
+        ->with($product)
+        ->once()
+        ->andReturn($domainService);
+    $productService->shouldReceive('hasFreeDomainRenewal')
+        ->once()
+        ->andReturn(false);
+    $productService->shouldReceive('isFreeDomainRenewalOffered')->once()->andReturn(false);
+
+    $currencyServiceMock = Mockery::mock(CurrencyService::class);
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('getRateByCode')->with('USD')->andReturn(1.0);
+    $currencyServiceMock->shouldReceive('getCurrencyRepository')->andReturn($currencyRepository);
+
+    $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
+    $invoiceItemServiceMock->shouldReceive('generateFromOrder')
+        ->with(Mockery::type(Invoice::class), $orderModel, InvoiceItem::TASK_RENEW, 12.0, Mockery::on(fn ($line): bool => ($line['quantity'] ?? null) === 2), true)
         ->once();
 
     $di = container();
@@ -5105,7 +5192,7 @@ test('fires due events via the pending reminder fallback when the primary batch 
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 2, 'days_left' => 7]], []);
@@ -5154,7 +5241,7 @@ test('guards the primary reminder batch throttle while the fallback still dispat
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->times(4)
         ->andReturn([['id' => 1, 'days_left' => 7]], [], [], []);
@@ -5205,7 +5292,7 @@ test('invokes due event in batch', function (): void {
 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 1, 'days_left' => 7]], [['id' => 2, 'days_passed' => 5]]);

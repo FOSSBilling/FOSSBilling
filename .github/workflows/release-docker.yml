@@ -29,8 +29,11 @@ jobs:
 
       - name: 'Check if Current Release Version is Latest'
         id: compare-latest
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          LATEST_RELEASE: ${{ steps.get-latest.outputs.release }}
         run: |
-          if [ "${{ github.ref_name }}" = "${{ steps.get-latest.outputs.release }}" ]; then
+          if [ "${REF_NAME}" = "${LATEST_RELEASE}" ]; then
             echo "is_latest=true" >> "${GITHUB_OUTPUT}"
           else
             echo "is_latest=false" >> "${GITHUB_OUTPUT}"

@@ -60,3 +60,59 @@ test('ordinary API forms still submit JSON', () => {
   api._apiForm();
   submit!({ preventDefault() {} });
 });
+
+test('API forms forward data-fb-api timeoutMs and timeoutMessage', () => {
+  let submit: (event: any) => void;
+  forms.length = 0;
+  forms.push({
+    dataset: { fbApi: JSON.stringify({ reload: true, timeoutMs: 120000, timeoutMessage: 'Slow provisioning' }) },
+    enctype: 'application/x-www-form-urlencoded',
+    fields: [['id', '7']],
+    addEventListener(_event: string, handler: any) { submit = handler; },
+    getAttribute(name: string) { return name === 'method' ? 'post' : '/api/admin/invoice/mark_as_paid'; },
+    querySelectorAll() { return []; },
+  });
+  const api = testGlobal.window.FOSSBilling.api;
+  let seen: any[] = [];
+  api.makeRequest = (...args: any[]) => { seen = args; };
+  api._apiForm();
+  submit!({ preventDefault() {} });
+
+  assert.equal(seen[0], 'post');
+  assert.equal(seen[1], 'https://billing.example/api/admin/invoice/mark_as_paid');
+  assert.equal(seen[6], 120000);
+  assert.equal(seen[7], 'Slow provisioning');
+});
+
+test('API forms default to a 30s timeout without data-fb-api options', () => {
+  let submit: (event: any) => void;
+  forms.length = 0;
+  forms.push({
+    dataset: {},
+    enctype: 'application/x-www-form-urlencoded',
+    fields: [['id', '7']],
+    addEventListener(_event: string, handler: any) { submit = handler; },
+    getAttribute(name: string) { return name === 'method' ? 'post' : '/api/admin/invoice/update'; },
+    querySelectorAll() { return []; },
+  });
+  const api = testGlobal.window.FOSSBilling.api;
+  let seen: any[] = [];
+  api.makeRequest = (...args: any[]) => { seen = args; };
+  api._apiForm();
+  submit!({ preventDefault() {} });
+
+  assert.equal(seen[6], 30000);
+  assert.equal(seen[7], null);
+});
+
+test('role API methods forward custom timeouts to makeRequest', () => {
+  const api = testGlobal.window.FOSSBilling.api;
+  let seen: any[] = [];
+  api.makeRequest = (...args: any[]) => { seen = args; };
+
+  api.admin.post('https://billing.example/api/admin/order/activate', { id: 1 }, () => {}, () => {}, true, 120000, 'Slow provisioning');
+
+  assert.equal(seen[0], 'POST');
+  assert.equal(seen[6], 120000);
+  assert.equal(seen[7], 'Slow provisioning');
+});

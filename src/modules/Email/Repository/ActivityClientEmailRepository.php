@@ -14,6 +14,7 @@ namespace Box\Mod\Email\Repository;
 use Box\Mod\Email\Entity\ActivityClientEmail;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class ActivityClientEmailRepository extends EntityRepository
@@ -24,12 +25,16 @@ class ActivityClientEmailRepository extends EntityRepository
      * Accepted keys in `$data`:
      *  - `id`        (int)     exact id match
      *  - `client_id` (int)     filter to one client
-     *  - `sender`    (string)  LIKE on sender
-     *  - `recipient` (string)  LIKE on recipients
-     *  - `subject`   (string)  LIKE on subject
+     *  - `sender`    (string)  LIKE on sender (`%`, `_` and the escape
+     *    character are matched literally)
+     *  - `recipient` (string)  LIKE on recipients (same escaping as `sender`)
+     *  - `subject`   (string)  LIKE on subject (same escaping as `sender`)
      *  - `search`    (string)  LIKE on subject, sender, recipients, or content
-     *  - `date_from` (string)  created_at lower bound
-     *  - `date_to`   (string)  created_at upper bound
+     *    (same escaping as `sender`)
+     *  - `date_from` (string)  Y-m-d, created_at lower bound
+     *  - `date_to`   (string)  Y-m-d, created_at upper bound
+     *
+     * Empty and malformed values are ignored.
      */
     public function getSearchQueryBuilder(array $data = []): QueryBuilder
     {
@@ -40,43 +45,55 @@ class ActivityClientEmailRepository extends EntityRepository
             ->select('partial e.{id, clientId, sender, recipients, subject, contentHtml, contentText, attachmentName, attachmentMime, createdAt, updatedAt}');
 
         if (!empty($data['id'])) {
-            $qb->andWhere('e.id = :id')
-                ->setParameter('id', (int) $data['id']);
+            $id = filter_var($data['id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id !== false) {
+                $qb->andWhere('e.id = :id')
+                    ->setParameter('id', $id);
+            }
         }
 
         if (!empty($data['client_id'])) {
-            $qb->andWhere('e.clientId = :client_id')
-                ->setParameter('client_id', (int) $data['client_id']);
+            $clientId = filter_var($data['client_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($clientId !== false) {
+                $qb->andWhere('e.clientId = :client_id')
+                    ->setParameter('client_id', $clientId);
+            }
         }
 
-        if (!empty($data['sender'])) {
-            $qb->andWhere('e.sender LIKE :sender')
-                ->setParameter('sender', '%' . $data['sender'] . '%');
+        $sender = is_string($data['sender'] ?? null) ? trim($data['sender']) : '';
+        if ($sender !== '') {
+            $qb->andWhere('e.sender LIKE :sender ESCAPE \'!\'')
+                ->setParameter('sender', SearchQueryHelper::likeContains($sender));
         }
 
-        if (!empty($data['recipient'])) {
-            $qb->andWhere('e.recipients LIKE :recipient')
-                ->setParameter('recipient', '%' . $data['recipient'] . '%');
+        $recipient = is_string($data['recipient'] ?? null) ? trim($data['recipient']) : '';
+        if ($recipient !== '') {
+            $qb->andWhere('e.recipients LIKE :recipient ESCAPE \'!\'')
+                ->setParameter('recipient', SearchQueryHelper::likeContains($recipient));
         }
 
-        if (!empty($data['subject'])) {
-            $qb->andWhere('e.subject LIKE :subject')
-                ->setParameter('subject', '%' . $data['subject'] . '%');
+        $subject = is_string($data['subject'] ?? null) ? trim($data['subject']) : '';
+        if ($subject !== '') {
+            $qb->andWhere('e.subject LIKE :subject ESCAPE \'!\'')
+                ->setParameter('subject', SearchQueryHelper::likeContains($subject));
         }
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('(e.subject LIKE :search OR e.sender LIKE :search OR e.recipients LIKE :search OR e.contentText LIKE :search OR e.contentHtml LIKE :search)')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('(e.subject LIKE :search ESCAPE \'!\' OR e.sender LIKE :search ESCAPE \'!\' OR e.recipients LIKE :search ESCAPE \'!\' OR e.contentText LIKE :search ESCAPE \'!\' OR e.contentHtml LIKE :search ESCAPE \'!\')')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
-        if (!empty($data['date_from'])) {
+        $dateFrom = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('e.createdAt >= :date_from')
-                ->setParameter('date_from', new \DateTimeImmutable($data['date_from'] . ' 00:00:00'));
+                ->setParameter('date_from', $dateFrom);
         }
 
-        if (!empty($data['date_to'])) {
+        $dateTo = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('e.createdAt <= :date_to')
-                ->setParameter('date_to', new \DateTimeImmutable($data['date_to'] . ' 23:59:59'));
+                ->setParameter('date_to', $dateTo);
         }
 
         $sort = SortOptions::fromArray($data, [

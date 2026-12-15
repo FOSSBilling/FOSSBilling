@@ -5,6 +5,8 @@ declare(strict_types=1);
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Entity\OrderMeta;
 use Box\Mod\Order\Service;
+use Doctrine\DBAL\DriverManager;
+use FOSSBilling\Core\Doctrine\NamedLock;
 
 use function Tests\Helpers\container;
 
@@ -512,6 +514,44 @@ test('scheduled cancellation recovery accepts failed-renew orders', function (st
     $service->setDi($di);
     expect($service->$entry($order))->toBeTrue();
 })->with(['processScheduledCancellation', 'finalizeCancellationFromGateway']);
+
+test('hosting cancellation excludes provisioning until local completion', function (string $entry): void {
+    [$em, $order] = cancellationRegressionContext();
+    $order->setServiceType(Box\Mod\Product\Service::HOSTING)->setGroupMaster(true);
+    $em->flush();
+    $observer = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $lockName = 'order_lifecycle_' . $order->getId();
+    $assertLocked = static function () use ($observer, $lockName): void {
+        $acquired = NamedLock::acquire($observer, $lockName, 0);
+        if ($acquired) {
+            NamedLock::release($observer, $lockName);
+        }
+        expect($acquired)->toBeFalse();
+    };
+
+    $events = new Symfony\Component\EventDispatcher\EventDispatcher();
+    $events->addListener(Box\Mod\Order\Event\BeforeAdminOrderCancelEvent::class, $assertLocked);
+    $events->addListener(Box\Mod\Order\Event\AfterAdminOrderCancelEvent::class, $assertLocked);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('_callOnService')->once()->with($order, Order::ACTION_CANCEL);
+    $service->shouldReceive('saveStatusChange')->once();
+    $subscriptions = Mockery::mock(Box\Mod\Invoice\ServiceSubscription::class);
+    $subscriptions->shouldReceive('assertNoSharedSubscriptionForOrder')->byDefault();
+    if ($entry !== 'finalizeCancellationFromGateway') {
+        $subscriptions->shouldReceive('cancelForOrder')->once()->with($order)->andReturn(1);
+    }
+    $product = Mockery::mock(Box\Mod\Product\Service::class);
+    $product->shouldReceive('releaseReservedPromoRedemptionsForOrder')->once();
+    $product->shouldReceive('releaseReservedStockForOrder')->once();
+    $di = container();
+    $di['em'] = $em;
+    $di['event_dispatcher'] = $events;
+    $di['mod_service'] = $di->protect(static fn (string $name): object => $name === 'Invoice' ? $subscriptions : $product);
+    $service->setDi($di);
+
+    expect($service->$entry($order))->toBeTrue()
+        ->and($em->getConnection()->fetchOne('SELECT status FROM client_order WHERE id = ?', [$order->getId()]))->toBe(Order::STATUS_CANCELED);
+})->with(['cancelFromOrder', 'processScheduledCancellation', 'finalizeCancellationFromGateway']);
 
 test('standalone unsuspend respects fresh cancellation recovery holds', function (string $claim): void {
     [$em, $order] = cancellationRegressionContext();

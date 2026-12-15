@@ -56,7 +56,7 @@ abstract class Registrar_AdapterAbstract
      *
      * @param Registrar_Domain $domain domain object containing the details of the domain to check
      *
-     * @return bool True if the domain is available, otherwise the adapter should throw an exception
+     * @return bool True if the domain is available, false if it is already registered
      *
      * @throws Registrar_Exception if there was an error while checking the domain availability
      */
@@ -67,7 +67,7 @@ abstract class Registrar_AdapterAbstract
      *
      * @param Registrar_Domain $domain domain object containing the details of the domain to check
      *
-     * @return bool True if the domain can be transferred, otherwise the adapter should throw an exception
+     * @return bool True if the domain can be transferred, false if it cannot
      *
      * @throws Registrar_Exception if there was an error while checking the domain transferability
      */

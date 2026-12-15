@@ -353,7 +353,15 @@ test('cancellation list dates match the fields consumed by the admin template', 
     $twig = new Twig\Environment(new Twig\Loader\ArrayLoader([
         'dates' => '{{ request.created_at|date("Y-m-d") }} {{ request.expires_at|date("Y-m-d") }}',
     ]), ['strict_variables' => true]);
-    expect($twig->render('dates', ['request' => $row]))->toBe('2020-01-02 2030-06-07');
+    expect($row)->toMatchArray([
+        'created_at' => '2020-01-02 03:04:05',
+        'expires_at' => '2030-06-07 08:09:10',
+    ])->and($row['created_at'])->toBe($requests->toApiArray($request)['created_at'])
+        ->and($twig->render('dates', ['request' => $row]))->toBe('2020-01-02 2030-06-07');
+
+    $order->setExpiresAt(null);
+    $em->flush();
+    expect($requests->pendingList()[0])->toMatchArray(['expires_at' => null]);
 });
 
 test('new requests cannot hide an already scheduled or held cancellation', function (string $key, string $value): void {

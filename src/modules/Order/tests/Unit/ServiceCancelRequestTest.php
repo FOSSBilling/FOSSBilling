@@ -30,7 +30,8 @@ function cancelRequestService(?object $em = null, ?object $email = null): Servic
     $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
     $connection->shouldReceive('isTransactionActive')->andReturn(false);
     $connection->shouldReceive('fetchOne')->byDefault()->andReturn(Order::STATUS_ACTIVE);
-    $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $sqlite = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $connection->shouldReceive('getDatabasePlatform')->andReturn($sqlite->getDatabasePlatform());
     $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
     $em->shouldReceive('refresh')->byDefault();
     $di['em'] = $em;
@@ -236,6 +237,13 @@ test('automatic cancellation recovers a failed manager before later requests and
     $subscriptions->shouldReceive('hasUncanceledSubscriptionForOrder')->andReturnFalse();
     $defaults = Tests\Helpers\moduleService(['invoice:subscription' => $subscriptions]);
     $di['mod_service'] = $di->protect(function (string $module, string $sub = '') use ($di, $defaults): object {
+        if ($module === 'Cron' && $sub === 'Schedule') {
+            $schedule = new Box\Mod\Cron\ServiceSchedule();
+            $schedule->setDi($di);
+
+            return $schedule;
+        }
+
         if ($sub === '' && in_array(strtolower($module), ['order', 'system'], true)) {
             $service = strtolower($module) === 'order' ? new Box\Mod\Order\Service() : new Box\Mod\System\Service();
             $service->setDi($di);
@@ -283,6 +291,11 @@ test('automatic cancellation recovers a failed manager before later requests and
     $finalization->shouldReceive('isRequired')->andReturnFalse();
     $finalization->shouldReceive('healSchemaDrift')->andReturnNull();
     $di['update_finalization'] = $finalization;
+    $api = $di['api_system'];
+    $di['job_handlers'] = [
+        Box\Mod\Cart\Job\ExpireAbandonedCarts::class => ['handle' => static fn () => $api->cart_batch_expire([])],
+        Box\Mod\Client\Job\ExpirePasswordReminders::class => ['handle' => static fn () => $api->client_batch_expire_password_reminders([])],
+    ];
     $cron = new Box\Mod\Cron\Service();
     $cron->setDi($di);
     ob_start();

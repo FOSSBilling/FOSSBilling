@@ -16,6 +16,7 @@ use Box\Mod\Invoice\Entity\PayGateway;
 use Box\Mod\Invoice\Entity\Transaction;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class TransactionRepository extends EntityRepository
@@ -157,26 +158,26 @@ class TransactionRepository extends EntityRepository
             $qb->andWhere('t.txnId = :txn_id')->setParameter('txn_id', $txnId);
         }
 
-        $dateFrom = $data['date_from'] ?? null;
-        if ($dateFrom) {
+        $dateFrom = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('t.createdAt >= :date_from')
-                ->setParameter('date_from', date('Y-m-d H:i:s', (int) strtotime((string) $dateFrom)));
+                ->setParameter('date_from', $dateFrom->format('Y-m-d H:i:s'));
         }
 
-        $dateTo = $data['date_to'] ?? null;
-        if ($dateTo) {
+        $dateTo = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('t.createdAt <= :date_to')
-                ->setParameter('date_to', date('Y-m-d H:i:s', (int) strtotime($dateTo . ' 23:59:59')));
+                ->setParameter('date_to', $dateTo->format('Y-m-d H:i:s'));
         }
 
-        $search = $data['search'] ?? null;
-        if ($search) {
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
             // CONCAT coerces native JSON and numeric IDs to text for portable LIKE searches.
-            $qb->andWhere("(t.note LIKE :note OR CONCAT(IDENTITY(t.invoice), '') LIKE :search_invoice_id OR t.txnId LIKE :search_txn_id OR LOWER(CONCAT(t.ipn, '')) LIKE :ipn)")
-                ->setParameter('note', "%$search%")
-                ->setParameter('search_invoice_id', "%$search%")
-                ->setParameter('search_txn_id', "%$search%")
-                ->setParameter('ipn', '%' . mb_strtolower($search) . '%');
+            $qb->andWhere("(t.note LIKE :note ESCAPE '!' OR CONCAT(IDENTITY(t.invoice), '') LIKE :search_invoice_id ESCAPE '!' OR t.txnId LIKE :search_txn_id ESCAPE '!' OR LOWER(CONCAT(t.ipn, '')) LIKE :ipn ESCAPE '!')")
+                ->setParameter('note', SearchQueryHelper::likeContains($search))
+                ->setParameter('search_invoice_id', SearchQueryHelper::likeContains($search))
+                ->setParameter('search_txn_id', SearchQueryHelper::likeContains($search))
+                ->setParameter('ipn', SearchQueryHelper::likeContains(mb_strtolower($search)));
         }
 
         $sort = SortOptions::fromArray($data, [

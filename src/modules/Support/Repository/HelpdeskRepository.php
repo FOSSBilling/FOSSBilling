@@ -14,6 +14,7 @@ namespace Box\Mod\Support\Repository;
 use Box\Mod\Support\Entity\Helpdesk;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\SortOptions;
 
 class HelpdeskRepository extends EntityRepository
@@ -22,9 +23,10 @@ class HelpdeskRepository extends EntityRepository
     {
         $qb = $this->createQueryBuilder('h');
 
-        if (isset($data['search']) && trim((string) $data['search']) !== '') {
-            $search = '%' . mb_strtolower(trim((string) $data['search'])) . '%';
-            $qb->andWhere('(LOWER(h.name) LIKE :search OR LOWER(h.email) LIKE :search OR LOWER(h.signature) LIKE :search)')
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $search = '%' . mb_strtolower(SearchQueryHelper::escapeLike($search)) . '%';
+            $qb->andWhere('(LOWER(h.name) LIKE :search ESCAPE \'!\' OR LOWER(h.email) LIKE :search ESCAPE \'!\' OR LOWER(h.signature) LIKE :search ESCAPE \'!\')')
                 ->setParameter('search', $search);
         }
 
