@@ -35,7 +35,7 @@
 
     {{ 'js/fossbilling.js' | public_asset_url | script_tag }}
     {{ 'js/api.js' | public_asset_url | script_tag }}
-    <script type="mod" src="{{ 'build/js/hostxify.js' | asset_url }}"></script>
+    <script type="module" src="{{ 'build/js/hostxify.js' | asset_url }}"></script>
 
     {{ debug_bar_render_head() }}
 
@@ -81,7 +81,7 @@
 {% set guest_support_url = guest.support_guest_tickets_enabled() ? 'support/contact-us'|url : 'login'|url %}
 {% set support_url = client ? 'support'|url : guest_support_url %}
 
-{% set show_sidebar = client or not settings.hide_menu %}
+{% set show_sidebar = true %}
 <div class="hx-app{% if not show_sidebar %} hx-nosidebar{% endif %}">
     {% if show_sidebar %}
     <aside class="hx-sidebar d-none d-lg-flex" aria-label="{{ 'Main navigation'|trans }}">

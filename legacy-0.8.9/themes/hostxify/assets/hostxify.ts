@@ -1,10 +1,10 @@
 // @ts-nocheck -- Runtime DOM/widget integration; converted to TS without changing behavior.
-import { Tooltip, Toast, Modal, Collapse, Tab } from 'bootstrap/dist/js/bootstrap.esm.js';
+import { Tooltip, Toast, Modal, Collapse, Tab, Offcanvas, Dropdown } from 'bootstrap/dist/js/bootstrap.esm.js';
 import './js/utils.ts';
 import initTheme from './js/ui/theme.ts';
 import initPhoneInput from './js/phone-input.ts';
 
-globalThis.bootstrap = { Tooltip, Toast, Modal, Collapse, Tab };
+globalThis.bootstrap = { Tooltip, Toast, Modal, Collapse, Tab, Offcanvas, Dropdown };
 
 document.addEventListener('DOMContentLoaded', () => {
   /**
