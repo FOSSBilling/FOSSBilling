@@ -94,7 +94,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * previous month statistics.
      *
      * @optional string $date_from - day since refunds are counted
-     * @optional string $date_to - day until refunds are counted
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -110,7 +110,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * previous month statistics.
      *
      * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -125,7 +125,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * Return statistics for orders.
      *
      * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -141,7 +141,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * previous month statistics.
      *
      * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -181,7 +181,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * previous month statistics.
      *
      * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -197,7 +197,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
      * previous month statistics.
      *
      * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
