@@ -561,3 +561,14 @@ h1, h2, h3, h4, h5, h6, .page-title, .card-title {
 
 .table { --tblr-table-bg: transparent; --tblr-table-border-color: var(--hx-border); }
 .page-body { margin-top: 1.25rem; }
+
+// Admin dashboard & lists polish
+.card-title { font-size: 1.05rem; }
+.page-header .page-title { font-size: 1.6rem; }
+.table > thead > tr > th { background: var(--hx-section); color: var(--hx-muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; }
+.list-group-item { background: transparent; border-color: var(--hx-border); }
+.nav-tabs .nav-link.active { background: var(--hx-surface); color: var(--hx-soft-ink); border-color: var(--hx-border) var(--hx-border) var(--hx-surface); }
+.avatar { border-radius: 999px; }
+.alert { border-radius: 16px; border: 0; }
+.modal-content { border-radius: 24px; background: var(--hx-surface); }
+.page-link { border-radius: 10px; }

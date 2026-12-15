@@ -850,3 +850,30 @@ $hx-sidebar-w: 264px;
 .invoice-gateway { border-radius: 18px; background: var(--hx-surface); }
 
 .hx-footer-wrap #footer a { color: var(--hx-link); }
+
+// Services, invoices, support & profile pages -----------------------
+.order-manage, .order-service, .invoice-index, .support-index, .client-profile {
+    .card-header h1, .card-header h2 { font-size: 1.15rem; margin: 0; }
+}
+
+.card-header.d-flex { gap: .75rem; flex-wrap: wrap; }
+
+.card .list-group-flush > .list-group-item { padding: 1rem 1.5rem; }
+.card .list-group-flush > .list-group-item:last-child { border-bottom: 0; }
+
+dl.row dt { color: var(--hx-muted); font-weight: 500; }
+
+.table-responsive { border-radius: 16px; }
+.table > :not(caption) > * > * { padding: .9rem 1rem; }
+
+.progress { background: var(--hx-bg2); border-radius: 999px; }
+.progress-bar { background: var(--hx-accent); }
+
+.btn-dark { --bs-btn-bg: var(--hx-dark); --bs-btn-border-color: var(--hx-dark); --bs-btn-hover-bg: var(--hx-accent); --bs-btn-hover-border-color: var(--hx-accent); }
+.btn-sm { padding: .35rem .9rem; }
+
+.invoice-wrap, .invoice { background: var(--hx-surface); border-radius: 24px; }
+
+textarea.form-control { border-radius: 18px; }
+.form-check-input:checked { background-color: var(--hx-accent); border-color: var(--hx-accent); }
+.input-group > .form-control:not(:last-child), .input-group > .form-select:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
