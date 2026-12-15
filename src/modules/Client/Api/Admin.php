@@ -576,7 +576,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     }
 
     /**
-     * Remove password reminders which were not confirmed in 2 hours.
+     * Remove password reminders which were not confirmed within the configured lifetime.
      */
     public function batch_expire_password_reminders(): bool
     {

@@ -368,8 +368,7 @@ class Service implements InjectionAwareInterface
 
     public function getExpiredPasswordReminders()
     {
-        $expireAfterHours = 2;
-        $cutoff = new \DateTimeImmutable("-{$expireAfterHours} hours");
+        $cutoff = new \DateTimeImmutable(sprintf('-%d seconds', PasswordResetLifetime::secondsFromDi($this->di)));
 
         return $this->clientPasswordResetRepository->findExpiredBefore($cutoff);
     }
@@ -792,6 +791,7 @@ class Service implements InjectionAwareInterface
             'to_client' => $clientId,
             'code' => 'mod_client_password_reset_request',
             'hash' => $hash,
+            'password_reset_lifetime_minutes' => PasswordResetLifetime::minutesFromDi($this->di),
             'send_now' => $sendNow,
         ];
 
@@ -808,6 +808,7 @@ class Service implements InjectionAwareInterface
             $email['to_client'] = $clientId;
             $email['code'] = 'mod_client_signup_admin';
             $email['hash'] = $this->createPasswordResetRequestForClient($client);
+            $email['password_reset_lifetime_minutes'] = PasswordResetLifetime::minutesFromDi($this->di);
             $email['send_now'] = true;
             $email['require_email_confirmation'] = false;
 
@@ -1064,21 +1065,21 @@ class Service implements InjectionAwareInterface
             throw new InformationException('The link has expired or you have already reset your password.');
         }
 
-        if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + 900 < 0) {
+        if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + PasswordResetLifetime::secondsFromDi($this->di) < 0) {
             return false;
         }
 
         return $client->getId();
     }
 
-    /** Prune stored reset requests after their 15-minute lifetime. */
+    /** Prune stored reset requests after their configured lifetime. */
     public function expirePasswordReminders(): void
     {
         $this->clientPasswordResetRepository
             ->createQueryBuilder('r')
             ->delete()
             ->where('r.createdAt < :cutoff')
-            ->setParameter('cutoff', new \DateTimeImmutable('-15 minutes'))
+            ->setParameter('cutoff', new \DateTimeImmutable(sprintf('-%d seconds', PasswordResetLifetime::secondsFromDi($this->di))))
             ->getQuery()
             ->execute();
     }

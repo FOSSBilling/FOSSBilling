@@ -27,9 +27,9 @@ test('maps the existing order tables without changing their columns', function (
             'reason', 'notes', 'config', 'suspension_grace_days', 'referred_by', 'expires_at', 'activated_at', 'suspended_at',
             'unsuspended_at', 'canceled_at', 'created_at', 'updated_at',
         ])
-        ->and($order->getFieldMapping('groupMaster')['nullable'])->toBeTrue()
-        ->and($order->getFieldMapping('quantity')['nullable'])->toBeTrue()
-        ->and($order->getFieldMapping('quantity')['options']['default'])->toBe(1)
+        ->and($order->getFieldMapping('groupMaster')->nullable)->toBeTrue()
+        ->and($order->getFieldMapping('quantity')->nullable)->toBeTrue()
+        ->and($order->getFieldMapping('quantity')->options['default'])->toBe(1)
         ->and($meta->getTableName())->toBe('client_order_meta')
         ->and($meta->getColumnNames())->toBe(['id', 'name', 'value', 'created_at', 'updated_at'])
         ->and($status->getTableName())->toBe('client_order_status')

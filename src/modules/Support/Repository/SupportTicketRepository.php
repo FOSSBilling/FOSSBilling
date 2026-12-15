@@ -164,7 +164,7 @@ class SupportTicketRepository extends EntityRepository
             $assignments = $this->getEntityManager()->createQueryBuilder()
                 ->select('a.ticketId')
                 ->from(SupportTicketAssignment::class, 'a')
-                ->innerJoin(Admin::class, 'ad', 'WITH', 'ad.id = a.adminId')
+                ->innerJoin(Admin::class, 'ad', 'ON', 'ad.id = a.adminId')
                 ->where("ad.status = 'active'")
                 ->andWhere('ad.systemName IS NULL');
             if (is_int($assigned)) {
@@ -188,8 +188,8 @@ class SupportTicketRepository extends EntityRepository
         } elseif ($pinned !== []) {
             $qb->addSelect('(CASE WHEN t.id IN (:pinned_ids) THEN 0 ELSE 1 END) AS HIDDEN pin_first')
                 ->setParameter('pinned_ids', $pinned)
-                ->orderBy('pin_first', 'ASC')
-                ->addOrderBy('t.id', 'DESC');
+                ->orderBy('pin_first', \SortDirection::Ascending)
+                ->addOrderBy('t.id', \SortDirection::Descending);
         } else {
             $qb->orderBy('t.id', \SortDirection::Descending);
         }
