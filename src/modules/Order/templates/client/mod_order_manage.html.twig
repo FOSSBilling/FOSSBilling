@@ -96,13 +96,6 @@
                             </tr>
                         {% endif %}
 
-                        {% if order.notes %}
-                            <tr>
-                                <td><label>{{ 'Order Notes'|trans }}</label></td>
-                                <td>{{ (order.notes ?? '')|markdown_to_html }}</td>
-                            </tr>
-                        {% endif %}
-
                         {% if order.active_tickets > 0 %}
                             <tr>
                                 <td><label>{{ 'Active Support Tickets'|trans }}</label></td>
