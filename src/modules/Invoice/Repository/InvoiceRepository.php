@@ -16,6 +16,7 @@ use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityRepository;
+use Doctrine\ORM\Query\Expr\Join;
 use Doctrine\ORM\QueryBuilder;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Doctrine\SearchQueryHelper;
@@ -203,6 +204,35 @@ class InvoiceRepository extends EntityRepository
         }
 
         return $rows;
+    }
+
+    /**
+     * Issued invoices still waiting for payment, with the client they belong to.
+     *
+     * Invoices holding only deposit (Add funds) lines are left out: an unpaid
+     * top-up request is not owed by the client. An issued subscription renewal
+     * keeps its `subscriptionPaymentDraft` flag but is owed like any other.
+     *
+     * @return list<array{id: int, client_id: int|null, currency: string|null, taxrate: string|null, due_at: \DateTimeImmutable|null, first_name: string|null, last_name: string|null, company: string|null}>
+     */
+    public function findReceivableRows(): array
+    {
+        $item = 'SELECT 1 FROM ' . InvoiceItem::class;
+
+        return $this->createQueryBuilder('i')
+            ->select('i.id AS id, i.clientId AS client_id, i.currency AS currency, i.taxrate AS taxrate, i.dueAt AS due_at')
+            ->addSelect('c.firstName AS first_name, c.lastName AS last_name, c.company AS company')
+            ->leftJoin(Client::class, 'c', Join::ON, 'c.id = i.clientId')
+            ->where('i.status = :unpaid')
+            ->andWhere('i.issued = true')
+            ->andWhere('i.creditNoteForInvoiceId IS NULL')
+            ->andWhere('i.replacedByInvoiceId IS NULL')
+            ->andWhere("(NOT EXISTS ({$item} di WHERE di.invoice = i AND di.type = :deposit) OR EXISTS ({$item} si WHERE si.invoice = i AND (si.type <> :deposit OR si.type IS NULL)))")
+            ->setParameter('unpaid', Invoice::STATUS_UNPAID)
+            ->setParameter('deposit', InvoiceItem::TYPE_DEPOSIT)
+            ->orderBy('i.id', \SortDirection::Ascending)
+            ->getQuery()
+            ->getArrayResult();
     }
 
     /**
