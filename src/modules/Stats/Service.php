@@ -15,6 +15,7 @@ use Box\Mod\Invoice\Entity\Invoice;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 use FOSSBilling\Core\Doctrine\SqlExpr;
+use Symfony\Component\Clock\Clock;
 
 class Service implements InjectionAwareInterface
 {
@@ -315,14 +316,14 @@ class Service implements InjectionAwareInterface
         $query = 'SELECT title, COUNT(product_id) as sales
                 FROM client_order
                 WHERE status = :status
-                AND created_at BETWEEN :date_from AND :date_to
+                AND created_at >= :date_from AND created_at < :date_to
                 GROUP BY product_id
                 ';
 
         $result = $dbal->executeQuery($query, [
             'status' => 'active',
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         return $result->fetchAllKeyValue();
@@ -370,7 +371,7 @@ class Service implements InjectionAwareInterface
         $refund = $this->serviceRefundExpr(false);
         $query = "SELECT {$date} AS date, COALESCE(SUM({$refund}), 0) AS refund
                 FROM invoice
-                WHERE created_at BETWEEN :date_from AND :date_to
+                WHERE created_at >= :date_from AND created_at < :date_to
                 AND issued = true
                 AND (status = :refunded OR (status = :paid AND base_refund > 0))
                 GROUP BY date";
@@ -378,8 +379,8 @@ class Service implements InjectionAwareInterface
         $result = $dbal->executeQuery($query, [
             'refunded' => Invoice::STATUS_REFUNDED,
             'paid' => Invoice::STATUS_PAID,
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         $results = $result->fetchAllKeyValue();
@@ -400,7 +401,7 @@ class Service implements InjectionAwareInterface
         $refund = $this->serviceRefundExpr(false);
         $query = "SELECT {$date} AS date, (COALESCE(SUM({$income}), 0) - COALESCE(SUM({$refund}), 0)) AS income
                 FROM invoice
-                WHERE paid_at BETWEEN :date_from AND :date_to
+                WHERE paid_at >= :date_from AND paid_at < :date_to
                 AND issued = true
                 AND (status = :paid OR status = :refunded)
                 GROUP BY date";
@@ -408,8 +409,8 @@ class Service implements InjectionAwareInterface
         $result = $dbal->executeQuery($query, [
             'paid' => Invoice::STATUS_PAID,
             'refunded' => Invoice::STATUS_REFUNDED,
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         $results = $result->fetchAllKeyValue();
@@ -455,10 +456,16 @@ class Service implements InjectionAwareInterface
         return $result->fetchAllKeyValue();
     }
 
+    /**
+     * Resolves the `date_from`/`date_to` filters, both counted in full, to [first day, day after the last day].
+     *
+     * @return array{0:int, 1:int}
+     */
     private function _getDateInterval($data): array
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
+        $now = Clock::get()->now()->getTimestamp();
+        $time_from = strtotime('-1 month', $now);
+        $time_to = strtotime('+1 day', $now);
 
         // Garbage input falls back to the defaults instead of collapsing to 1970.
         // Impossible calendar dates are rejected by the parser; relative dates keep working.
@@ -469,7 +476,7 @@ class Service implements InjectionAwareInterface
 
         $to = SearchQueryHelper::parseTimestamp($data['date_to'] ?? null);
         if ($to !== null) {
-            $time_to = $to;
+            $time_to = strtotime('+1 day', $to);
         }
 
         return [$time_from, $time_to];
@@ -491,12 +498,12 @@ class Service implements InjectionAwareInterface
         $date = SqlExpr::dateOnly($dbal, 'created_at');
         $query = "SELECT {$date} AS date, COUNT(1) AS count
                 FROM $table
-                WHERE created_at BETWEEN :date_from AND :date_to
+                WHERE created_at >= :date_from AND created_at < :date_to
                 GROUP BY date";
 
         $result = $dbal->executeQuery($query, [
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         $results = $result->fetchAllKeyValue();
@@ -510,12 +517,11 @@ class Service implements InjectionAwareInterface
     private function _genFlotArrayInt(array $results, int $time_from, int $time_to): array
     {
         $data = [];
-        do {
-            $time_from = strtotime('+1 day', $time_from);
-            $dom = date('Y-m-d', $time_from);
+        $end = date('Y-m-d', $time_to);
+        while (($dom = date('Y-m-d', $time_from)) < $end) {
             $data[] = [$time_from * 1000, (int) ($results[$dom] ?? 0)];
-        } while ($time_to > $time_from);
-        array_pop($data);
+            $time_from = strtotime('+1 day', $time_from);
+        }
 
         return $data;
     }
@@ -526,12 +532,11 @@ class Service implements InjectionAwareInterface
     private function _genFlotArrayFloat(array $results, int $time_from, int $time_to): array
     {
         $data = [];
-        do {
-            $time_from = strtotime('+1 day', $time_from);
-            $dom = date('Y-m-d', $time_from);
+        $end = date('Y-m-d', $time_to);
+        while (($dom = date('Y-m-d', $time_from)) < $end) {
             $data[] = [$time_from * 1000, round((float) ($results[$dom] ?? 0), 2)];
-        } while ($time_to > $time_from);
-        array_pop($data);
+            $time_from = strtotime('+1 day', $time_from);
+        }
 
         return $data;
     }
