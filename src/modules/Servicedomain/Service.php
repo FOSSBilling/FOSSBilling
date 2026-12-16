@@ -364,6 +364,8 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
                 ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
             $this->copyRegistrantContact($model, $client);
+            // Flush now so corrected details persist even if the registrar call below throws.
+            $this->di['em']->flush();
         }
 
         // @adapterAction

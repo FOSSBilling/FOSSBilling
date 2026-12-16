@@ -576,9 +576,16 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $domainModel->setRegistrar(new TldRegistrar());
     $domainModel->setAction($action);
     $domainModel->setClientId(1);
-    $domainModel->setContactAddress1('Old street');
-    $domainModel->setContactCity('Old city');
+    $domainModel->setContactFirstName('Old');
+    $domainModel->setContactLastName('Contact');
     $domainModel->setContactEmail('old@example.test');
+    $domainModel->setContactCompany('Old Co');
+    $domainModel->setContactAddress1('Old street');
+    $domainModel->setContactAddress2('Suite 1');
+    $domainModel->setContactCountry('US');
+    $domainModel->setContactCity('Old city');
+    $domainModel->setContactState('Old state');
+    $domainModel->setContactPostcode('10001');
     $domainModel->setContactPhoneCc('44');
     $domainModel->setContactPhone('02079460000');
 
@@ -597,9 +604,16 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
         ->andReturnUsing(function (ServiceDomain $domain) use ($registrarAdapterMock, $retry): array {
-            expect($domain->getContactAddress1())->toBe($retry ? 'Corrected street' : 'Old street')
-                ->and($domain->getContactCity())->toBe($retry ? 'Corrected city' : 'Old city')
+            expect($domain->getContactFirstName())->toBe($retry ? 'Corrected' : 'Old')
+                ->and($domain->getContactLastName())->toBe($retry ? 'Person' : 'Contact')
                 ->and($domain->getContactEmail())->toBe($retry ? 'corrected@example.test' : 'old@example.test')
+                ->and($domain->getContactCompany())->toBe($retry ? 'Corrected Co' : 'Old Co')
+                ->and($domain->getContactAddress1())->toBe($retry ? 'Corrected street' : 'Old street')
+                ->and($domain->getContactAddress2())->toBe($retry ? 'Suite 2' : 'Suite 1')
+                ->and($domain->getContactCountry())->toBe($retry ? 'IE' : 'US')
+                ->and($domain->getContactCity())->toBe($retry ? 'Corrected city' : 'Old city')
+                ->and($domain->getContactState())->toBe($retry ? 'Corrected state' : 'Old state')
+                ->and($domain->getContactPostcode())->toBe($retry ? 'D02 X123' : '10001')
                 ->and($domain->getContactPhoneCc())->toBe($retry ? '353' : '44')
                 ->and($domain->getContactPhone())->toBe($retry ? '15550100' : '02079460000');
 
@@ -612,14 +626,23 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $di = container();
     if ($retry) {
         $client = (new Box\Mod\Client\Entity\Client())
-            ->setAddress1('Corrected street')
-            ->setCity('Corrected city')
+            ->setFirstName('Corrected')
+            ->setLastName('Person')
             ->setEmail('corrected@example.test')
+            ->setCompany('Corrected Co')
+            ->setAddress1('Corrected street')
+            ->setAddress2('Suite 2')
+            ->setCountry('IE')
+            ->setCity('Corrected city')
+            ->setState('Corrected state')
+            ->setPostcode('D02 X123')
             ->setPhoneCc('353')
             ->setPhone('15550100');
         $clientRepository = Mockery::mock(Doctrine\ORM\EntityRepository::class);
         $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
         $di['em']->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    } else {
+        $di['em']->shouldNotReceive('getRepository');
     }
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
     $serviceMock->setDi($di);
