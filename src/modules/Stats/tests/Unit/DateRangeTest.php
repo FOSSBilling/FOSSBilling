@@ -164,6 +164,46 @@ test('product sales count the whole last day and nothing after it', function ():
     expect($sales)->toEqual(['Hosting' => 2, 'Domain' => 1]);
 });
 
+test('product sales groups by product and title so the select list is valid on strict GROUP BY platforms', function (): void {
+    $connection = dateRangeConnection();
+    foreach ([
+        ['2026-12-02 10:00:00', 1, 'Hosting'],
+        ['2026-12-03 10:00:00', 1, 'Hosting'],
+        ['2026-12-04 10:00:00', 1, 'Hosting Renamed'],
+    ] as [$date, $product, $title]) {
+        $connection->insert('client_order', ['created_at' => $date, 'product_id' => $product, 'title' => $title, 'status' => 'active']);
+    }
+
+    $sales = dateRangeService($connection)->getProductSales(['date_from' => '2026-12-01', 'date_to' => '2026-12-05']);
+
+    expect($sales)->toHaveCount(2)
+        ->and($sales['Hosting'])->toEqual(2)
+        ->and($sales['Hosting Renamed'])->toEqual(1);
+});
+
+test('product summary groups by the product so the select list is valid on strict GROUP BY platforms', function (): void {
+    $connection = dateRangeConnection();
+    $connection->executeStatement('CREATE TABLE product (id INTEGER PRIMARY KEY, title TEXT)');
+    foreach ([[1, 'Hosting'], [2, 'Domain'], [3, 'Empty']] as [$id, $title]) {
+        $connection->insert('product', ['id' => $id, 'title' => $title]);
+    }
+    foreach ([
+        [1, 'active'],
+        [1, 'active'],
+        [1, 'cancelled'],
+        [2, 'active'],
+    ] as [$product, $status]) {
+        $connection->insert('client_order', ['created_at' => '2026-12-02 10:00:00', 'product_id' => $product, 'title' => 'ignored', 'status' => $status]);
+    }
+
+    $rows = dateRangeService($connection)->getProductSummary([]);
+    $ordersByTitle = array_column($rows, 'orders', 'title');
+
+    expect($rows)->toHaveCount(2)
+        ->and($ordersByTitle['Hosting'])->toEqual(2)
+        ->and($ordersByTitle['Domain'])->toEqual(1);
+});
+
 test('the default range runs from one month ago through today', function (array $data): void {
     $connection = dateRangeConnection();
     dateRangeInsert($connection, 'client', [
