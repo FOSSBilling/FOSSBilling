@@ -1486,12 +1486,12 @@ test('handles domain sync failures without blocking other domains', function (Th
         ->times($retryAfterFailure ? 2 : 1)
         ->with($healthyDomain);
 
-    $previousHub = Sentry\SentrySdk::getCurrentHub();
-    $hub = Mockery::mock(Sentry\State\HubInterface::class);
+    $previousClient = Sentry\SentrySdk::getGlobalScope()->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
     if ($failure instanceof Error) {
-        $hub->shouldReceive('captureException')->once()->with($failure, null)->andReturn(null);
+        $client->shouldReceive('captureException')->once()->with($failure, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
     } else {
-        $hub->shouldNotReceive('captureException');
+        $client->shouldNotReceive('captureException');
     }
 
     $lastSync = null;
@@ -1523,7 +1523,7 @@ test('handles domain sync failures without blocking other domains', function (Th
     $di['logger'] = new Tests\Helpers\TestLogger();
     $serviceMock->setDi($di);
 
-    Sentry\SentrySdk::setCurrentHub($hub);
+    Sentry\SentrySdk::getGlobalScope()->setClient($client);
 
     try {
         $firstResult = $serviceMock->batchSyncExpirationDates();
@@ -1534,7 +1534,7 @@ test('handles domain sync failures without blocking other domains', function (Th
 
         $thirdResult = $serviceMock->batchSyncExpirationDates();
     } finally {
-        Sentry\SentrySdk::setCurrentHub($previousHub);
+        Sentry\SentrySdk::getGlobalScope()->setClient($previousClient);
     }
 
     expect($firstResult)->toBeTrue()
@@ -1554,15 +1554,15 @@ test('a domain sync programming error does not interrupt the before cron event',
     $di['logger'] = $logger;
     $service->setDi($di);
 
-    $previousHub = Sentry\SentrySdk::getCurrentHub();
-    $hub = Mockery::mock(Sentry\State\HubInterface::class);
-    $hub->shouldReceive('captureException')->once()->with($failure, null)->andReturn(null);
-    Sentry\SentrySdk::setCurrentHub($hub);
+    $previousClient = Sentry\SentrySdk::getGlobalScope()->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
+    $client->shouldReceive('captureException')->once()->with($failure, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
+    Sentry\SentrySdk::getGlobalScope()->setClient($client);
 
     try {
         $service->syncExpirationDatesBeforeAdminCronRun(new Box\Mod\Cron\Event\BeforeAdminCronRunEvent());
     } finally {
-        Sentry\SentrySdk::setCurrentHub($previousHub);
+        Sentry\SentrySdk::getGlobalScope()->setClient($previousClient);
     }
 
     expect($logger->calls)->toHaveCount(1)
