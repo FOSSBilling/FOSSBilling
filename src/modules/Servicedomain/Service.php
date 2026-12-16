@@ -332,6 +332,16 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
             ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
 
+        $this->copyRegistrantContact($model, $client);
+
+        $this->di['em']->persist($model);
+        $this->di['em']->flush();
+
+        return $model;
+    }
+
+    private function copyRegistrantContact(ServiceDomain $model, Client $client): void
+    {
         $model->setContactFirstName($client->getFirstName());
         $model->setContactLastName($client->getLastName());
         $model->setContactEmail($client->getEmail());
@@ -344,16 +354,17 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $model->setContactPostcode($client->getPostcode());
         $model->setContactPhoneCc($client->getPhoneCc());
         $model->setContactPhone($client->getPhone());
-
-        $this->di['em']->persist($model);
-        $this->di['em']->flush();
-
-        return $model;
     }
 
     public function action_activate(Order $order): ServiceDomain
     {
         $model = $this->_getOrderService($order);
+
+        if ($order->getStatus() === Order::STATUS_FAILED_SETUP && in_array($model->getAction(), ['register', 'transfer'], true)) {
+            $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
+                ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
+            $this->copyRegistrantContact($model, $client);
+        }
 
         // @adapterAction
         [$domain, $adapter] = $this->_getD($model);
