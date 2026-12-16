@@ -2058,7 +2058,53 @@ test('validateAdminMarkAsPaidRequest requires a gateway when neither request nor
     $invoiceModel->status = Invoice::STATUS_UNPAID;
 
     $em = Mockery::mock(EntityManagerInterface::class);
-    $em->shouldNotReceive('getRepository');
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
+    $gatewayRepo->shouldReceive('findEnabledOrderedByIdDesc')->once()->andReturn([
+        createEntity(PayGateway::class, ['id' => 5, 'gateway' => 'Stripe', 'enabled' => true]),
+        createEntity(PayGateway::class, ['id' => 7, 'gateway' => 'PayPal', 'enabled' => true]),
+    ]);
+
+    $di = container();
+    $di['em'] = $em;
+
+    $service = new Service();
+    $service->setDi($di);
+
+    expect(fn () => $service->validateAdminMarkAsPaidRequest([], $invoiceModel))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Payment gateway is required when marking an invoice as paid.');
+});
+
+test('validateAdminMarkAsPaidRequest falls back to the only enabled gateway', function (): void {
+    $gatewayModel = createEntity(PayGateway::class, [
+        'id' => 5,
+        'gateway' => 'PayPal',
+        'enabled' => true,
+    ]);
+
+    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel->status = Invoice::STATUS_UNPAID;
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
+    $gatewayRepo->shouldReceive('findEnabledOrderedByIdDesc')->once()->andReturn([$gatewayModel]);
+    $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
+
+    $di = container();
+    $di['em'] = $em;
+
+    $service = new Service();
+    $service->setDi($di);
+
+    expect($service->validateAdminMarkAsPaidRequest([], $invoiceModel))->toBe($gatewayModel);
+});
+
+test('validateAdminMarkAsPaidRequest requires a gateway when none is enabled', function (): void {
+    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel->status = Invoice::STATUS_UNPAID;
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
+    $gatewayRepo->shouldReceive('findEnabledOrderedByIdDesc')->once()->andReturn([]);
 
     $di = container();
     $di['em'] = $em;
