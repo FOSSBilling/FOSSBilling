@@ -75,7 +75,7 @@ test('findOneByGatewayAndCacheKey returns null when no row matches', function ()
 });
 
 test('a second product row for the same gateway and cache key violates the unique constraint', function (): void {
-    // DB-level backstop Payment_Adapter_Stripe::cacheGatewayProduct() relies on, mirroring
+    // DB-level backstop Stripe::cacheGatewayProduct() relies on, mirroring
     // PayGatewayCustomerRepositoryTest's equivalent case for the customer cache.
     $em = payGatewayProductEntityManager();
 

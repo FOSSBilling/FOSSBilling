@@ -328,6 +328,7 @@ function preInit(): void
     define('PATH_CORE', Path::join(PATH_ROOT, 'core'));
     define('PATH_THEMES', Path::join(PATH_ROOT, 'themes'));
     define('PATH_MODS', Path::join(PATH_ROOT, 'modules'));
+    define('PATH_EXTENSIONS', Path::join(PATH_ROOT, 'extensions'));
     define('PATH_LANGS', Path::join(PATH_ROOT, 'locale'));
     $testRuntime = PHP_SAPI === 'cli' && getenv('APP_ENV') === 'test' && defined('PATH_TEST_RUNTIME')
         ? PATH_TEST_RUNTIME
@@ -352,6 +353,12 @@ function preInit(): void
     require Path::join(PATH_CORE, 'Http', 'RouteMatch.php');
     require Path::join(PATH_CORE, 'Http', 'RouteMatcher.php');
     require Path::join(PATH_CORE, 'System', 'Config.php');
+
+    // Register the autoloader for extensions installed under PATH_EXTENSIONS.
+    // Composer cannot see these, as they may be installed after composer ran.
+    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Extension', 'ExtensionType.php');
+    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Extension', 'Autoloader.php');
+    FOSSBilling\Extension\Autoloader::register();
 }
 
 /*

@@ -622,31 +622,45 @@ $di['update_readiness'] = new FOSSBilling\Core\Update\ReadinessCheck(
     \PATH_CONFIG,
 );
 
+/*
+ * Locates the extensions installed under PATH_EXTENSIONS.
+ */
+$di['extension_locator'] = fn (): FOSSBilling\Extension\ExtensionLocator => new FOSSBilling\Extension\ExtensionLocator();
+
+/*
+ * Installs an extension's own Composer dependencies into its bundle.
+ */
+$di['extension_dependencies'] = fn (): FOSSBilling\Extension\DependencyInstaller => new FOSSBilling\Extension\DependencyInstaller($di['filesystem']);
+
+/*
+ * Creates a new server manager object and returns it.
+ *
+ * @param string $manager The name of the server manager to create.
+ * @param array $config The configuration options for the server manager.
+ *
+ * @return \FOSSBilling\Core\Extension\Contract\Server\Manager The new server manager object that was just created.
+ */
+$di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
+    $class = $di->offsetGet('extension_locator')->resolveClass(FOSSBilling\Extension\ExtensionType::Manager, ucfirst((string) $manager));
+
+    $s = new $class($config);
+    $s->setLog($di['logger']);
+
+    return $s;
+});
+
 // Resolve adapter capabilities without initializing the server manager.
 $di['server_manager_class'] = $di->protect(static function (string $manager) use ($di): ?string {
     $managerName = ucfirst($manager);
     if (preg_match('/\A[A-Za-z0-9_\x80-\xff]+\z/', $managerName) !== 1) {
         return null;
     }
-    $class = sprintf('Server_Manager_%s', $managerName);
 
-    if (!class_exists($class)) {
-        $file = Path::join(PATH_LIBRARY, 'Server', 'Manager', $managerName . '.php');
-        if ($di['filesystem']->exists($file)) {
-            require_once $file;
-        }
+    try {
+        return $di->offsetGet('extension_locator')->resolveClass(FOSSBilling\Extension\ExtensionType::Manager, $managerName);
+    } catch (FOSSBilling\Core\Exception\BaseException) {
+        return null;
     }
-
-    return is_subclass_of($class, Server_Manager::class) ? $class : null;
-});
-
-$di['server_manager'] = $di->protect(static function ($manager, $config) use ($di): Server_Manager {
-    $class = $di['server_manager_class']((string) $manager);
-    if ($class === null) {
-        throw new FOSSBilling\Core\Exception\BaseException('Server manager :adapter is invalid.', [':adapter' => $manager]);
-    }
-
-    return (new $class($config))->setLog($di['logger']);
 });
 
 /*

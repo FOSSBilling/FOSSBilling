@@ -13,6 +13,8 @@ use FOSSBilling\Core\Update\Patch\Patch135;
 use FOSSBilling\Core\Update\Patch\Patch136;
 use FOSSBilling\Core\Update\Patch\Patch137;
 use FOSSBilling\Core\Update\Patch\Patch138;
+use FOSSBilling\Core\Update\Patch\Patch165;
+use FOSSBilling\Core\Update\Patch\Patch166;
 use FOSSBilling\Core\Update\Patcher;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
@@ -143,6 +145,34 @@ test('stock reservation backfill patch follows the TLD periods patch', function 
         ->and($patches[100][1])->toBe('apply');
 });
 
+test('legacy payment adapter cleanup follows the latest migration', function (): void {
+    $patches = (new ReflectionMethod(Patcher::class, 'getPatches'))->invoke(new Patcher(), 164);
+
+    expect($patches)->toHaveKey(165)
+        ->and($patches[165][1])->toBe('apply')
+        ->and($patches)->toHaveKey(166)
+        ->and($patches[166][1])->toBe('apply');
+});
+
+test('legacy payment adapter cleanup deletes the superseded bundle sources', function (): void {
+    $patcher = new Patcher();
+    $filesystem = Mockery::mock(Filesystem::class);
+    foreach (['Stripe.php', 'PayPalEmail.php'] as $file) {
+        $path = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $file);
+        $filesystem->expects('exists')->with($path)->andReturnTrue();
+        $filesystem->expects('remove')->with($path);
+    }
+    $patcher->filesystem = $filesystem;
+    (new Patch165())->apply($patcher);
+});
+
+test('client balance gateway removal patch deletes the gateway row and its files', function (): void {
+    $patcher = Mockery::mock(Patcher::class)->makePartial();
+    $patcher->shouldReceive('executeSql')->once()->with('DELETE FROM pay_gateway WHERE gateway = :gateway', ['gateway' => 'ClientBalance']);
+    $patcher->shouldReceive('executeFileActions')->once()->with([Path::join(PATH_EXTENSIONS, 'gateways', 'ClientBalance') => 'unlink']);
+
+    (new Patch166())->apply($patcher);
+});
 test('manual currency rate patch follows the currency formatting patch', function (): void {
     $patches = (new ReflectionMethod(Patcher::class, 'getPatches'))->invoke(new Patcher(), 93);
 
@@ -4931,9 +4961,9 @@ test('a transient approval inspection failure stops additive sync and preserves 
 
 test('installations at the latest main migration still receive every Phase B and C migration', function (): void {
     $patches = (new ReflectionMethod(Patcher::class, 'getPatches'))->invoke(new Patcher(), 149);
-    expect(array_keys($patches))->toBe(range(150, 164))
+    expect(array_keys($patches))->toBe(range(150, 166))
         ->and($patches[150][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch150::class)
-        ->and($patches[164][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch164::class);
+        ->and($patches[166][0])->toBeInstanceOf(Patch166::class);
     $patcher = Mockery::mock(Patcher::class);
     $patcher->shouldReceive('tableExists')->once()->with('client_order_cancel_request')->andReturnFalse();
     $patcher->shouldReceive('executeSql')->once()->withArgs(fn (string $sql): bool => str_contains($sql, 'CREATE TABLE `client_order_cancel_request`') && str_contains($sql, 'CHARSET=utf8mb4'));

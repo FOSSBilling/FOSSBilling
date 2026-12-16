@@ -11,9 +11,11 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice;
 
+use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\PayGateway;
+use Box\Mod\Invoice\Entity\Subscription;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Event\AfterAdminTransactionCreateEvent;
 use Box\Mod\Invoice\Event\AfterAdminTransactionProcessEvent;
@@ -26,6 +28,11 @@ use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\Extension\Contract\Payment\EventKind;
+use FOSSBilling\Core\Extension\Contract\Payment\Exception as PaymentException;
+use FOSSBilling\Core\Extension\Contract\Payment\HandlesWebhooks;
+use FOSSBilling\Core\Extension\Contract\Payment\PaymentEvent;
+use FOSSBilling\Core\Extension\Contract\Payment\WebhookRequest;
 use FOSSBilling\Core\Payment\OwnershipLost;
 use FOSSBilling\Core\Payment\ProcessingFence;
 
@@ -626,7 +633,20 @@ class ServiceTransaction implements InjectionAwareInterface
     /** @return array<string, mixed> */
     public function getIpnPayload(Transaction $model): array
     {
+        // New rows store the payload as an array; the entity rejects anything
+        // else at its boundary, so there is no legacy string form to decode.
         return $model->getIpn() ?? [];
+    }
+
+    /**
+     * Decode the stored IPN payload into the array shape adapters consume.
+     * Alias for getIpnPayload() for gateway code written against the extensions branch.
+     *
+     * @return array<string, mixed>
+     */
+    public function getDecodedIpn(Transaction $model): array
+    {
+        return $this->getIpnPayload($model);
     }
 
     /**
@@ -709,22 +729,22 @@ class ServiceTransaction implements InjectionAwareInterface
     public function getGatewayStatuses(): array
     {
         return [
-            \Payment_Transaction::STATUS_SUCCEEDED => 'Succeeded',
-            \Payment_Transaction::STATUS_COMPLETE => 'Complete',
-            \Payment_Transaction::STATUS_PENDING => 'Pending validation',
-            \Payment_Transaction::STATUS_FAILED => 'Failed',
-            \Payment_Transaction::STATUS_UNKNOWN => 'Unknown',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_SUCCEEDED => 'Succeeded',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_COMPLETE => 'Complete',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_PENDING => 'Pending validation',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_FAILED => 'Failed',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::STATUS_UNKNOWN => 'Unknown',
         ];
     }
 
     public function getTypes(): array
     {
         return [
-            \Payment_Transaction::TXTYPE_PAYMENT => 'Payment',
-            \Payment_Transaction::TXTYPE_REFUND => 'Refund',
-            \Payment_Transaction::TXTYPE_SUBSCR_CREATE => 'Subscription create',
-            \Payment_Transaction::TXTYPE_SUBSCR_CANCEL => 'Subscription cancel',
-            \Payment_Transaction::TXTYPE_UNKNOWN => 'Unknown',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_PAYMENT => 'Payment',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_REFUND => 'Refund',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_SUBSCR_CREATE => 'Subscription create',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_SUBSCR_CANCEL => 'Subscription cancel',
+            \FOSSBilling\Core\Extension\Contract\Payment\Transaction::TXTYPE_UNKNOWN => 'Unknown',
         ];
     }
 
@@ -957,6 +977,14 @@ class ServiceTransaction implements InjectionAwareInterface
 
             $payGatewayService = $this->di['mod_service']('Invoice', 'PayGateway');
             $adapter = $payGatewayService->getPaymentAdapter($gtw);
+
+            if ($adapter instanceof HandlesWebhooks) {
+                return $this->settleWebhook($tx, (int) $gtw->getId(), $adapter);
+            }
+
+            // PayPalEmail still settles its own webhooks via
+            // processTransaction()/isIpnValid() rather than implementing
+            // HandlesWebhooks. Delete this branch once it is migrated.
             if (!method_exists($adapter, 'processTransaction')) {
                 throw new \FOSSBilling\Core\Exception\BaseException('Payment adapter :adapter does not support action :action', [':adapter' => $gtw->getName(), ':action' => 'processTransaction'], 705);
             }
@@ -965,6 +993,355 @@ class ServiceTransaction implements InjectionAwareInterface
 
             return $adapter->processTransaction($this->di['api_system'], (int) $id, $ipn, (int) $gtw->getId());
         });
+    }
+
+    /**
+     * Ask a HandlesWebhooks gateway to classify its own webhook payload,
+     * then settle the events it returns. The gateway parses; core settles —
+     * it applies payments, records refunds and starts/cancels subscriptions,
+     * rather than being handed the admin API proxy the way processTransaction()
+     * gateways are.
+     */
+    private function settleWebhook(Transaction $tx, int $gatewayId, HandlesWebhooks $adapter): ?string
+    {
+        $ipn = $this->getDecodedIpn($tx);
+
+        $request = new WebhookRequest(
+            query: is_array($ipn['get'] ?? null) ? $ipn['get'] : [],
+            body: is_array($ipn['post'] ?? null) ? $ipn['post'] : [],
+            rawBody: (string) ($ipn['http_raw_post_data'] ?? ''),
+            headers: $this->headersFromServerArray(is_array($ipn['server'] ?? null) ? $ipn['server'] : []),
+        );
+
+        $result = $adapter->handleWebhook($request);
+
+        if ($result->events === []) {
+            // Informational or foreign events carry nothing to settle. Like the
+            // old per-gateway handlers, drop the transaction so unhandled
+            // deliveries do not accumulate in the processing list.
+            $this->di['em']->remove($tx);
+            $this->di['em']->flush();
+
+            return $result->responseBody;
+        }
+
+        foreach ($result->events as $event) {
+            $this->settlePaymentEvent($tx, $gatewayId, $event);
+        }
+
+        $tx->setStatus(Transaction::STATUS_PROCESSED);
+        $tx->setUpdatedAt(new \DateTimeImmutable());
+        $this->di['em']->flush();
+
+        return $result->responseBody;
+    }
+
+    /**
+     * Apply one PaymentEvent to core state.
+     *
+     * Dedupes on (gateway, reference) as §3.3 of the gateway API design
+     * requires — `findOneByTxnIdAndGatewayId()` scopes the match to this
+     * gateway, unlike the old (now-removed) `hasProcessedTransaction()`,
+     * which matched `txn_id` globally across every gateway and could in
+     * principle treat two different gateways' identically-valued references
+     * as the same transaction.
+     */
+    private function settlePaymentEvent(Transaction $tx, int $gatewayId, PaymentEvent $event): void
+    {
+        $existing = $this->getTransactionRepository()->findOneByTxnIdAndGatewayId($event->reference, $gatewayId);
+        if ($existing instanceof Transaction && $existing->getStatus() === Transaction::STATUS_PROCESSED && $existing->getId() !== $tx->getId()) {
+            $this->di['logger']->info('Duplicate payment event ignored: gateway #{gateway_id} reference {reference} already processed as transaction #{existing_id}', [
+                'gateway_id' => $gatewayId,
+                'reference' => $event->reference,
+                'existing_id' => $existing->getId(),
+            ]);
+
+            return;
+        }
+
+        $tx->setTxnId($event->reference);
+        $tx->setAmount((string) $event->amount);
+        $tx->setCurrency($event->currency);
+        if ($event->invoiceId !== null && $event->kind === EventKind::Captured && $event->subscriptionReference !== null) {
+            // Recurring subscription payments name the original invoice in
+            // their metadata while the transaction is bound to its renewal
+            // target. Select (or generate) that target and record through the
+            // legacy receipt path, which owns renewal holds, exhausted-quote
+            // retention and exactly-once completion for these payments.
+            $this->settleSubscriptionCharge($tx, $gatewayId, $event);
+
+            return;
+        }
+        if ($event->invoiceId !== null) {
+            $bound = $tx->getInvoice();
+            if (!$bound instanceof Invoice) {
+                $invoice = $this->di['em']->getRepository(Invoice::class)->find($event->invoiceId);
+                if ($invoice instanceof Invoice) {
+                    $tx->setInvoice($invoice);
+                }
+            } elseif ((int) $bound->getId() !== $event->invoiceId) {
+                // A one-time payment is bound once, at intake or checkout, from
+                // verified metadata; a webhook pointing it at a different
+                // invoice is rejected rather than re-pointed.
+                throw new \FOSSBilling\Core\Exception\BaseException('Transaction :id is not associated with invoice :invoice.', [':id' => $tx->getId(), ':invoice' => $event->invoiceId], 702);
+            }
+        }
+        $this->di['em']->flush();
+
+        match ($event->kind) {
+            EventKind::Captured => $this->settleCaptured($tx),
+            EventKind::Refunded => $this->settleRefunded($tx, $event),
+            EventKind::SubscriptionStarted => $this->settleSubscriptionStarted($tx, $gatewayId, $event),
+            EventKind::SubscriptionCancelled => $this->settleSubscriptionCancelled($event),
+        };
+    }
+
+    /**
+     * Settle a recurring subscription charge: resolve the renewal invoice for
+     * the subscription, then record through the legacy receipt path.
+     *
+     * This ports the selection half of the old per-gateway subscription
+     * handlers into core. Initial payments (source invoice still unpaid) pay
+     * the source directly; renewals pay a generated renewal invoice, or are
+     * preserved as unallocated credit when no renewal can be issued. The
+     * recording itself stays on `recordGatewayPayment()`, which owns
+     * exactly-once completion for these payments.
+     */
+    private function settleSubscriptionCharge(Transaction $tx, int $gatewayId, PaymentEvent $event): void
+    {
+        $sourceId = $event->invoiceId;
+        $stored = $tx->getInvoice();
+        if ($this->subscriptionReceiptBelongsToTransaction($tx, $gatewayId, $event->reference)) {
+            // A retry resuming its own committed receipt keeps the stored
+            // binding without re-verifying it, exactly like the legacy
+            // receipt path does.
+        } elseif ($stored instanceof Invoice && $sourceId !== null && (int) $stored->getId() !== $sourceId) {
+            // The renewal target was selected on an earlier attempt; keep it.
+            if ((int) $tx->getOriginalInvoiceId() !== $sourceId) {
+                throw new InformationException('Stripe subscription payment needs staff review because its stored invoice could not be verified.');
+            }
+        } else {
+            [$tx, $initial] = $this->bindSubscriptionSource($tx, $gatewayId, $event);
+            if ($initial === null) {
+                // No renewal could be issued (hold, exhausted quote): the
+                // money stays as unallocated credit, as the old handlers did.
+                $this->settleUnallocatedSubscriptionPayment($tx, $event);
+            } else {
+                $this->recordSubscriptionPayment($tx, $event, $initial);
+            }
+
+            return;
+        }
+
+        $this->recordSubscriptionPayment($tx, $event, false);
+    }
+
+    /**
+     * Bind the transaction to its subscription target, selecting or generating
+     * a renewal invoice for recurring charges.
+     *
+     * @return array{0: Transaction, 1: bool|null} reloaded transaction plus true for an initial payment on the source invoice, false once bound to a renewal target, null when no renewal could be issued
+     */
+    private function bindSubscriptionSource(Transaction $tx, int $gatewayId, PaymentEvent $event): array
+    {
+        $source = $event->invoiceId !== null ? $this->di['em']->getRepository(Invoice::class)->find($event->invoiceId) : null;
+        if ($source instanceof Invoice && $source->getStatus() === Invoice::STATUS_UNPAID) {
+            $tx->setInvoice($source);
+            $this->di['em']->flush();
+
+            return [$tx, true];
+        }
+
+        $clientId = (int) ($source?->getClientId() ?? 0);
+        if (!$source instanceof Invoice || $clientId <= 0) {
+            throw new InformationException('Client not found');
+        }
+        $sourceId = (int) $source->getId();
+        $target = $this->di['mod_service']('Invoice')->generateRenewalInvoiceForSubscriptionPayment($event->subscriptionReference ?? '', $clientId, $gatewayId, $sourceId, (int) $tx->getId());
+        $tx = $this->refreshDetachedSubscriptionTransaction($tx, $event);
+        if (!$this->di['em']->contains($source)) {
+            $source = $this->di['em']->getRepository(Invoice::class)->find($sourceId);
+        }
+        if (!$target instanceof Invoice) {
+            return [$tx, null];
+        }
+        if ((int) $target->getClientId() !== $clientId) {
+            throw new InformationException('Unable to select the subscription renewal invoice.');
+        }
+        if (!$source instanceof Invoice) {
+            throw new InformationException('Unable to reload the subscription invoice.');
+        }
+        $tx->setOriginalInvoiceId((int) $source->getId());
+        $tx->setInvoice($target);
+        $this->di['em']->flush();
+        if (!$target->isIssued()) {
+            $this->di['mod_service']('Invoice')->issueInvoice($target, ['use_credits' => false]);
+        }
+
+        return [$tx, false];
+    }
+
+    /**
+     * Re-read entities renewal generation may have detached: it recovers a
+     * closed manager by replacing the container's entity manager, which
+     * detaches everything the caller holds.
+     */
+    private function refreshDetachedSubscriptionTransaction(Transaction $tx, PaymentEvent $event): Transaction
+    {
+        if (!$this->di['em']->contains($tx)) {
+            $reloaded = $this->di['em']->getRepository(Transaction::class)->find((int) $tx->getId());
+            if (!$reloaded instanceof Transaction) {
+                throw new InformationException('Unable to reload the subscription payment.');
+            }
+            $reloaded->setTxnId($event->reference);
+            $reloaded->setAmount((string) $event->amount);
+            $reloaded->setCurrency($event->currency);
+
+            return $reloaded;
+        }
+
+        return $tx;
+    }
+
+    private function settleUnallocatedSubscriptionPayment(Transaction $tx, PaymentEvent $event): void
+    {
+        $sourceId = (int) $event->invoiceId;
+        $tx->setOriginalInvoiceId($sourceId);
+        $this->di['em']->flush();
+        $source = $this->di['em']->getRepository(Invoice::class)->find($sourceId);
+        $client = $source instanceof Invoice ? $this->di['em']->getRepository(Client::class)->find((int) $source->getClientId()) : null;
+        if (!$client instanceof Client) {
+            throw new InformationException('Client not found');
+        }
+        $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $event->reference, 'Stripe subscription recurring payment ' . $event->reference, 'transaction', (string) $tx->getId());
+    }
+
+    private function recordSubscriptionPayment(Transaction $tx, PaymentEvent $event, bool $initial): void
+    {
+        $invoice = $tx->getInvoice();
+        if (!$invoice instanceof Invoice) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Transaction :id is not associated with an invoice.', [':id' => $tx->getId()], 702);
+        }
+        $client = $this->di['em']->getRepository(Client::class)->find((int) $invoice->getClientId());
+        if (!$client instanceof Client) {
+            throw new InformationException('Client not found');
+        }
+        $description = ($initial ? 'Stripe subscription initial payment ' : 'Stripe subscription recurring payment ') . $event->reference;
+        $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $event->reference, $description, 'transaction', (string) $tx->getId());
+    }
+
+    private function subscriptionReceiptBelongsToTransaction(Transaction $tx, int $gatewayId, string $reference): bool
+    {
+        if ($tx->getId() === null) {
+            return false;
+        }
+        $receipt = $this->di['em']->getConnection()->fetchAssociative(
+            'SELECT gateway_transaction_id FROM client_balance WHERE gateway_receipt_key = ?',
+            [hash('sha256', $gatewayId . ':' . $reference)]
+        );
+        if ($receipt === false) {
+            return false;
+        }
+
+        return (int) ($receipt['gateway_transaction_id'] ?? 0) === $tx->getId();
+    }
+
+    private function settleCaptured(Transaction $tx): void
+    {
+        $invoice = $tx->getInvoice();
+        if (!$invoice instanceof Invoice) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Transaction :id is not associated with an invoice.', [':id' => $tx->getId()], 702);
+        }
+        $client = $this->di['em']->getRepository(Client::class)->find((int) $invoice->getClientId());
+        if (!$client instanceof Client) {
+            throw new InformationException('Client not found');
+        }
+
+        // Record through the shared atomic path, exactly like the legacy
+        // adapter and the subscription flow do: receipt, invoice payment and
+        // hosting-queue selection commit together, so a mid-settlement
+        // failure rolls everything back instead of stranding a receipt
+        // without its payment.
+        $reference = $tx->getTxnId() ?? '';
+        $this->di['mod_service']('Invoice')->recordGatewayPayment($tx, $client, $reference, 'Stripe transaction ' . $reference, 'transaction', (string) $tx->getId());
+    }
+
+    private function settleRefunded(Transaction $tx, PaymentEvent $event): void
+    {
+        $invoice = $tx->getInvoice();
+        if (!$invoice instanceof Invoice) {
+            return;
+        }
+
+        $this->di['mod_service']('Invoice')->refundInvoice($invoice, sprintf('Refund %s', $event->reference));
+    }
+
+    private function settleSubscriptionStarted(Transaction $tx, int $gatewayId, PaymentEvent $event): void
+    {
+        $invoice = $tx->getInvoice();
+        if ($event->subscriptionReference === null || !$invoice instanceof Invoice) {
+            return;
+        }
+
+        $existing = $this->di['em']->getRepository(Subscription::class)->findOneBy(['sid' => $event->subscriptionReference]);
+        if ($existing instanceof Subscription) {
+            return;
+        }
+
+        $subscriptionService = $this->di['mod_service']('Invoice', 'Subscription');
+        $period = $subscriptionService->getSubscriptionPeriod($invoice);
+
+        $s = new Subscription();
+        $s->setClientId($invoice->getClientId());
+        $s->setPayGateway($this->di['em']->getReference(PayGateway::class, $gatewayId));
+        $s->setSid($event->subscriptionReference);
+        $s->setPeriod($period);
+        $s->setRelType('invoice');
+        $s->setRelId($invoice->getId());
+        $s->setAmount((string) $event->amount);
+        $s->setCurrency($event->currency);
+        $s->setStatus('active');
+        $this->di['em']->persist($s);
+        $this->di['em']->flush();
+    }
+
+    private function settleSubscriptionCancelled(PaymentEvent $event): void
+    {
+        if ($event->subscriptionReference === null) {
+            return;
+        }
+
+        $model = $this->di['em']->getRepository(Subscription::class)->findOneBySid($event->subscriptionReference);
+        if (!$model instanceof Subscription) {
+            return;
+        }
+
+        $this->di['mod_service']('Invoice', 'Subscription')->unsubscribe($model);
+    }
+
+    /**
+     * Turn the $_SERVER-shaped array stored on a transaction's IPN payload
+     * into an HTTP header map, e.g. HTTP_STRIPE_SIGNATURE -> Stripe-Signature.
+     * Signature verification used to have to reach into $_SERVER itself for
+     * this; WebhookRequest::$headers is what it reaches into now.
+     *
+     * @param array<mixed, mixed> $server
+     *
+     * @return array<string, string>
+     */
+    private function headersFromServerArray(array $server): array
+    {
+        $headers = [];
+        foreach ($server as $key => $value) {
+            if (!is_string($key) || !str_starts_with($key, 'HTTP_')) {
+                continue;
+            }
+
+            $name = str_replace(' ', '-', ucwords(strtolower(str_replace('_', ' ', substr($key, 5)))));
+            $headers[$name] = (string) $value;
+        }
+
+        return $headers;
     }
 
     /**
@@ -1001,11 +1378,14 @@ class ServiceTransaction implements InjectionAwareInterface
                     $this->di['em']->flush();
                     $payGatewayService = $this->di['mod_service']('Invoice', 'PayGateway');
                     $adapter = $payGatewayService->getPaymentAdapter($gtw);
-                    if (!method_exists($adapter, 'approveTransaction')) {
-                        throw new \FOSSBilling\Core\Exception\BaseException('Payment adapter :adapter does not support action :action', [':adapter' => $gtw->getName(), ':action' => 'approveTransaction'], 705);
-                    }
                     $this->di['logger']->info('Confirmed offline payment for transaction #{id}: settling', ['id' => $model->getId()]);
-                    $adapter->approveTransaction($this->di['api_system'], (int) $model->getId(), (int) $gtw->getId());
+                    if (method_exists($adapter, 'approveTransaction')) {
+                        $adapter->approveTransaction($this->di['api_system'], (int) $model->getId(), (int) $gtw->getId());
+                    } else {
+                        // New manual-approval gateways (e.g. Custom) have no adapter settlement;
+                        // core settles the approved payment itself.
+                        $this->settleApprovedTransaction($model, $gtw);
+                    }
                 }
             } catch (\Throwable $e) {
                 $this->markTransactionError((int) $model->getId(), $e);
@@ -1018,6 +1398,38 @@ class ServiceTransaction implements InjectionAwareInterface
         });
 
         return true;
+    }
+
+    /**
+     * Credit the client and settle the invoice for a payment an administrator confirmed.
+     *
+     * Core does this rather than the gateway: an offline gateway has nothing to
+     * verify and no need to reach into the application, and the money is only
+     * known to have arrived because an administrator said so.
+     */
+    protected function settleApprovedTransaction(Transaction $tx, PayGateway $gateway): void
+    {
+        $invoice = $tx->getInvoice()
+            ?? throw new InformationException('Invoice not found');
+
+        $clientService = $this->di['mod_service']('Client');
+        $client = $clientService->get(['id' => $invoice->getClientId()]);
+
+        $invoiceService = $this->di['mod_service']('Invoice');
+        $invoiceTotal = $invoiceService->getTotalWithTax($invoice);
+
+        $gatewayName = $gateway->getName() ?: $gateway->getGateway();
+        $description = $gatewayName . ' transaction No: ' . $tx->getTxnId();
+        $clientService->addFunds($client, $invoiceTotal, $description, []);
+        $invoiceService->markAsPaid($invoice, true, true);
+
+        $tx->setStatus(Transaction::STATUS_PROCESSED);
+        $tx->setAmount((string) $invoiceTotal);
+        $tx->setNote($description);
+        $tx->setCurrency($invoice->getCurrency());
+        $tx->setUpdatedAt(new \DateTimeImmutable());
+        $this->di['em']->persist($tx);
+        $this->di['em']->flush();
     }
 
     private function withProcessingFence(int $id, callable $work): mixed
@@ -1046,13 +1458,13 @@ class ServiceTransaction implements InjectionAwareInterface
     }
 
     /** Builds the short approval error shown to admins. */
-    public function manualApprovalException(PayGateway $gateway): \Payment_Exception
+    public function manualApprovalException(PayGateway $gateway): PaymentException
     {
         if ($gateway->getGateway() === 'Custom') {
-            return new \Payment_Exception('Custom payments must be approved by an administrator.', [], 7002);
+            return new PaymentException('Custom payments must be approved by an administrator.', [], 7002);
         }
 
-        return new \Payment_Exception('This payment must be approved by an administrator.', [], 7002);
+        return new PaymentException('This payment must be approved by an administrator.', [], 7002);
     }
 
     /**

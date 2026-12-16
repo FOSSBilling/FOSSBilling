@@ -401,7 +401,7 @@ test('invoice autopay return records the approved payment', function (): void {
 });
 
 test('payment methods setup starts saving a PayPal account', function (): void {
-    $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
     $adapter->shouldReceive('vaultSetup')->once()->with('https://billing.example/payment-methods/paypal/saved', 'https://billing.example/payment-methods')->andReturn(['id' => 'ST-1', 'url' => 'https://paypal.example/approve']);
 
     $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
@@ -442,7 +442,7 @@ test('paying and saving a PayPal account starts an order for the invoice', funct
     $invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
     $invoiceRepo->shouldReceive('findOneBy')->once()->andReturn($invoice);
 
-    $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
     $adapter->shouldReceive('vaultOrder')->once()->andReturn(['id' => 'O-1', 'url' => 'https://paypal.example/checkout']);
 
     $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
@@ -484,7 +484,7 @@ test('invoice vault return records the approved order', function (): void {
     $invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
     $invoiceRepo->shouldReceive('find')->once()->with(60)->andReturn($invoice);
 
-    $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
     $adapter->shouldReceive('gatewayId')->andReturn(6);
     $adapter->shouldReceive('vaultCapture')->once()->with($invoice, 'O-1')->andReturn('C-1');
 
@@ -536,7 +536,7 @@ test('invoice vault return waits when another payment is clearing', function ():
     $invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
     $invoiceRepo->shouldReceive('find')->once()->with(60)->andReturn($invoice);
 
-    $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
     $adapter->shouldNotReceive('vaultCapture');
 
     $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
@@ -620,7 +620,7 @@ test('pay and save waits while another payment is clearing', function (): void {
     $invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
     $invoiceRepo->shouldReceive('findOneBy')->once()->andReturn($invoice);
 
-    $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
     $adapter->shouldNotReceive('vaultOrder');
 
     $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
@@ -691,7 +691,7 @@ test('PayPal returns leave approved payments uncaptured while a saved charge is 
     $db->insert('invoice_gateway_charge_attempt', ['id' => 'ambiguous', 'invoice_id' => 60, 'state' => 'pending', 'created_at' => '2026-01-01']);
     $repo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
     $repo->shouldReceive('find')->once()->with(60)->andReturn($invoice);
-    $adapter = Mockery::mock($vault ? Payment_Adapter_PayPalEmail::class : Payment_Adapter_PayPalAutoPay::class);
+    $adapter = Mockery::mock($vault ? FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class : Payment_Adapter_PayPalAutoPay::class);
     $adapter->shouldNotReceive($vault ? 'vaultCapture' : 'checkoutPaid');
     $saved = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
     $saved->shouldReceive($vault ? 'paypal' : 'autopay')->once()->andReturn($adapter);
@@ -744,7 +744,7 @@ function paypalReturnJournalContext(bool $vault, ?Doctrine\DBAL\Connection $db =
     $invoice = createEntity(Box\Mod\Invoice\Entity\Invoice::class, ['id' => 60, 'client_id' => 7, 'hash' => str_repeat('a', 32), 'status' => 'unpaid']);
     $repo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
     $repo->shouldReceive('find')->with(60)->andReturn($invoice);
-    $adapter = Mockery::mock($vault ? Payment_Adapter_PayPalEmail::class : Payment_Adapter_PayPalAutoPay::class);
+    $adapter = Mockery::mock($vault ? FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class : Payment_Adapter_PayPalAutoPay::class);
     $adapter->shouldReceive('gatewayId')->andReturn(5);
     $saved = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
     $saved->shouldReceive($vault ? 'paypal' : 'autopay')->andReturn($adapter);

@@ -408,7 +408,7 @@ describe('saved cards', function (): void {
         $api = apiEndpoint(new Client());
         $api->setIdentity(createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7]));
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('bankDebit')->once()->with(7)->andReturn(false);
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
         $savedCards->shouldReceive('stripe')->once()->andReturn($adapter);
@@ -464,7 +464,7 @@ describe('saved cards', function (): void {
         $api = apiEndpoint(new Client());
         $api->setIdentity(createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7]));
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('cardSetup')->once()->with(7)->andReturn(['client_secret' => 'secret_x', 'pub_key' => 'pk_x']);
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
         $savedCards->shouldReceive('stripe')->once()->andReturn($adapter);
@@ -494,7 +494,7 @@ describe('saved cards', function (): void {
         $api = apiEndpoint(new Client());
         $api->setIdentity(createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7]));
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('cardAdded')->once()->with(7, 'seti_x');
         $adapter->shouldReceive('cardDefault')->once()->with(7, 'pm_x');
         $adapter->shouldReceive('cardRemove')->once()->with(7, 'pm_x');
@@ -522,7 +522,7 @@ describe('saved cards', function (): void {
         $gatewayRepo = Mockery::mock(Box\Mod\Invoice\Repository\PayGatewayRepository::class);
         $gatewayRepo->shouldReceive('findOneBy')->once()->with(['id' => 5, 'gateway' => 'Stripe', 'enabled' => true])->andReturn($gateway);
 
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('cardSaveChoice')->once()->with(7, 60, 'pi_x', true, false);
         $payGatewayService = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
         $payGatewayService->shouldReceive('getPaymentAdapter')->once()->with($gateway)->andReturn($adapter);
@@ -557,7 +557,7 @@ describe('paypal autopay', function (): void {
         $api = apiEndpoint(new Client());
         $api->setIdentity(createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7]));
 
-        $stripe = Mockery::mock(Payment_Adapter_Stripe::class);
+        $stripe = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $stripe->shouldReceive('cards')->once()->with(7)->andReturn([]);
         $stripe->shouldReceive('bankDebit')->once()->with(7)->andReturn(false);
 
@@ -692,7 +692,7 @@ describe('saved paypal accounts', function (): void {
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
         $savedCards->shouldReceive('stripe')->once()->andReturn(null);
         $savedCards->shouldReceive('autopay')->once()->andReturn(null);
-        $savedCards->shouldReceive('method')->once()->with(7)->andReturn(['adapter' => $paypal = Mockery::mock(Payment_Adapter_PayPalEmail::class)]);
+        $savedCards->shouldReceive('method')->once()->with(7)->andReturn(['adapter' => $paypal = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class)]);
 
         $paypal->shouldReceive('savedCard')->once()->with(7)->andReturn(['payment_method' => 'T-1', 'card' => 'PayPal buyer@example.com', 'auto_pay_at' => '2026-01-05 10:00:00']);
         $savedCards->shouldReceive('paypal')->once()->andReturn($paypal);
@@ -714,7 +714,7 @@ describe('saved paypal accounts', function (): void {
         $api = apiEndpoint(new Client());
         $api->setIdentity(createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7]));
 
-        $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
         $adapter->shouldReceive('savedCard')->once()->with(7)->andReturn(['payment_method' => 'T-1', 'card' => 'x', 'auto_pay_at' => 'x']);
         $adapter->shouldReceive('gatewayId')->once()->andReturn(6);
         $adapter->shouldReceive('testMode')->once()->andReturn(true);
@@ -734,7 +734,7 @@ describe('saved paypal accounts', function (): void {
         $api = apiEndpoint(new Client());
         $api->setIdentity(createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7]));
 
-        $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
         $adapter->shouldReceive('vaultRemove')->once()->with(7);
 
         $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
@@ -751,7 +751,7 @@ describe('saved paypal accounts', function (): void {
         $api = apiEndpoint(new Client());
         $api->setIdentity(createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7]));
 
-        $adapter = Mockery::mock(Payment_Adapter_PayPalEmail::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class);
         $adapter->shouldReceive('savedCard')->once()->with(7)->andReturn(['payment_method' => 'T-1', 'card' => 'x', 'auto_pay_at' => 'x']);
 
         $invoice = createEntity(Invoice::class, ['id' => 60]);

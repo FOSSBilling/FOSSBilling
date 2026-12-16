@@ -24,8 +24,10 @@ use Box\Mod\Extension\Repository\ExtensionMetaRepository;
 use Box\Mod\Extension\Repository\ExtensionRepository;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Enums\ExtensionType;
+use FOSSBilling\Core\Extension\Contract\HasLifecycle;
 use FOSSBilling\Core\Filesystem\ZipExtractor;
 use FOSSBilling\Core\System\Config;
+use FOSSBilling\Extension\ExtensionType as BundleType;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Exception\IOException;
 use Symfony\Component\Filesystem\Filesystem;
@@ -450,6 +452,7 @@ class Service implements InjectionAwareInterface
             'has_settings' => false,
         ];
 
+        $bundleType = BundleType::fromCanonical((string) $ext->getType());
         switch ($ext->getType()) {
             case ExtensionType::Module->value:
                 $mod = $this->di['mod']($ext->getName());
@@ -463,9 +466,18 @@ class Service implements InjectionAwareInterface
                 $result['has_settings'] = $mod->hasSettingsPage();
 
                 break;
+        }
 
-            default:
-                break;
+        if ($bundleType instanceof BundleType) {
+            $this->installExtensionDependencies($bundleType, (string) $ext->getName());
+
+            // Only modules recorded a version on activation before this;
+            // gateways, registrars and managers never did, which is why an
+            // upgrade hook was not even possible for them.
+            $manifest = $this->di['extension_locator']->manifest($bundleType, (string) $ext->getName());
+            $ext->setVersion($manifest->version);
+
+            $this->dispatchLifecycle($bundleType, (string) $ext->getName(), static fn (HasLifecycle $instance) => $instance->activated());
         }
 
         $ext->setStatus(Extension::STATUS_INSTALLED);
@@ -489,6 +501,11 @@ class Service implements InjectionAwareInterface
     public function deactivate(Extension $ext): bool
     {
         $this->di['mod_service']('Staff')->checkPermissionsAndThrowException('extension', 'manage_extensions');
+
+        $extensionType = BundleType::fromCanonical((string) $ext->getType());
+        if ($extensionType instanceof BundleType) {
+            $this->dispatchLifecycle($extensionType, (string) $ext->getName(), static fn (HasLifecycle $instance) => $instance->deactivated());
+        }
 
         switch ($ext->getType()) {
             case ExtensionType::Module->value:
@@ -1009,29 +1026,128 @@ class Service implements InjectionAwareInterface
     /**
      * Get the filesystem path for an extension based on its type and ID.
      *
-     * @param string $type                  Extension type
-     * @param string $id                    Extension ID
-     * @param bool   $includeMessagesSubdir Whether to include LC_MESSAGES subdirectory for translations (used during installation)
+     * @param string $type Extension type
+     * @param string $id   Extension ID
      *
      * @return string The filesystem path for the extension
      *
      * @throws \FOSSBilling\Core\Exception\InformationException If the extension type is not supported
      */
+    /**
+     * Call an extension-level HasLifecycle hook, if the extension implements
+     * one — without instantiating it if it doesn't.
+     *
+     * These are extension-level events (activate()/deactivate() are existing
+     * call sites that stood empty for gateways, registrars and managers, per
+     * §3.7 of the gateway API design), so the instance is constructed with no
+     * settings — there is no configured instance to hand it yet. An extension
+     * whose constructor requires arguments is skipped with a log entry rather
+     * than guessed at.
+     */
+    private function dispatchLifecycle(BundleType $type, string $id, \Closure $call): void
+    {
+        try {
+            $class = $this->di['extension_locator']->resolveClass($type, $id);
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
+            return;
+        }
+
+        $reflection = new \ReflectionClass($class);
+        if (!$reflection->implementsInterface(HasLifecycle::class)) {
+            return;
+        }
+
+        $constructor = $reflection->getConstructor();
+        if ($constructor !== null && $constructor->getNumberOfRequiredParameters() > 0) {
+            $this->di['logger']->warning('The %s extension "%s" implements HasLifecycle but its constructor requires arguments; skipping the lifecycle hook.', $type->value, $id);
+
+            return;
+        }
+
+        $call($reflection->newInstance());
+    }
+
+    /**
+     * Install an extension's own Composer dependencies, if it declares any.
+     *
+     * Extensions carry their dependencies rather than core carrying them, so an
+     * install only downloads a gateway's SDK once that gateway is switched on.
+     */
+    private function installExtensionDependencies(BundleType $type, string $id): void
+    {
+        $installer = $this->di['extension_dependencies'];
+        $directory = $type->pathFor($id);
+
+        if (!$installer->hasDependencies($directory) || $installer->isInstalled($directory)) {
+            return;
+        }
+
+        $this->di['logger']->info('Installing dependencies for the %s extension "%s"', $type->value, $id);
+        $installer->install($directory);
+
+        $this->warnAboutDependencyConflicts($type, $id, $directory);
+    }
+
+    /**
+     * Log any package this extension shares with another at a different version.
+     *
+     * A PHP process holds one version of a class, so whichever extension loads
+     * first decides which version everybody gets. Nothing here can fix that,
+     * but leaving it undiagnosed turns it into a bug report about the wrong
+     * extension entirely.
+     */
+    private function warnAboutDependencyConflicts(BundleType $type, string $id, string $directory): void
+    {
+        $others = [];
+        foreach (BundleType::cases() as $otherType) {
+            foreach ($this->di['extension_locator']->listInstalled($otherType) as $otherId) {
+                if ($otherType === $type && $otherId === $id) {
+                    continue;
+                }
+
+                $others[$otherType->value . '/' . $otherId] = $otherType->pathFor($otherId);
+            }
+        }
+
+        foreach ($this->di['extension_dependencies']->findConflicts($directory, $others) as $package => $conflict) {
+            foreach ($conflict['conflicts'] as $otherLabel => $otherVersion) {
+                $this->di['logger']->warning(
+                    'The %s extension "%s" requires %s %s, but %s already provides %s. Only one version can be loaded.',
+                    $type->value,
+                    $id,
+                    $package,
+                    $conflict['version'],
+                    $otherLabel,
+                    $otherVersion
+                );
+            }
+        }
+    }
+
     public function getExtensionPath(string $type, string $id, bool $includeMessagesSubdir = false): string
     {
         $type = ExtensionType::normalize($type);
         $this->assertValidExtensionIdentifier($id);
 
         $basePath = $this->getExtensionBasePath($type);
-        $path = match ($type) {
-            ExtensionType::Module->value,
-            ExtensionType::PaymentGateway->value => Path::join($basePath, ucfirst($id)),
-            ExtensionType::Theme->value => Path::join($basePath, $id),
-            ExtensionType::Translation->value => $includeMessagesSubdir
-                ? Path::join($basePath, $id, 'LC_MESSAGES')
-                : Path::join($basePath, $id),
-            default => throw new \FOSSBilling\Core\Exception\InformationException('Extension type (:type) is not supported for automatic path determination.', [':type' => $type]),
-        };
+        // New self-contained bundles (gateway/registrar/manager) live under src/extensions;
+        // legacy payment gateways lived under src/library. Both use ucfirst(id) layout.
+        $bundleType = BundleType::fromCanonical($type);
+        if ($bundleType instanceof BundleType) {
+            // getExtensionBasePath already resolved to the bundle directory; join the id.
+            // BundleType::pathFor does the same; use basePath for consistency with $includeMessagesSubdir handling.
+            $path = Path::join($basePath, ucfirst($id));
+        } else {
+            $path = match ($type) {
+                ExtensionType::Module->value,
+                ExtensionType::PaymentGateway->value => Path::join($basePath, ucfirst($id)),
+                ExtensionType::Theme->value => Path::join($basePath, $id),
+                ExtensionType::Translation->value => $includeMessagesSubdir
+                    ? Path::join($basePath, $id, 'LC_MESSAGES')
+                    : Path::join($basePath, $id),
+                default => throw new \FOSSBilling\Core\Exception\InformationException('Extension type (:type) is not supported for automatic path determination.', [':type' => $type]),
+            };
+        }
 
         $this->assertPathWithinBasePath($path, $basePath);
 
@@ -1040,11 +1156,19 @@ class Service implements InjectionAwareInterface
 
     private function getExtensionBasePath(string $type): string
     {
+        $bundleType = BundleType::fromCanonical($type);
+        if ($bundleType instanceof BundleType) {
+            return $bundleType->directory();
+        }
+
         return match ($type) {
             ExtensionType::Module->value => PATH_MODS,
             ExtensionType::Theme->value => PATH_THEMES,
             ExtensionType::Translation->value => PATH_LANGS,
             ExtensionType::PaymentGateway->value => Path::join(PATH_LIBRARY, 'Payment', 'Adapter'),
+            // Legacy server managers/registrars (pre-extensions) also lived under src/library.
+            ExtensionType::ServerManager->value => Path::join(PATH_LIBRARY, 'Server', 'Manager'),
+            ExtensionType::DomainRegistrar->value => Path::join(PATH_LIBRARY, 'Registrar', 'Adapter'),
             default => throw new \FOSSBilling\Core\Exception\InformationException('Extension type (:type) is not supported for automatic path determination.', [':type' => $type]),
         };
     }

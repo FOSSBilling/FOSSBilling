@@ -72,6 +72,38 @@ $testFilesystem->dumpFile($testRuntime . '/config.php', '<?php return ' . var_ex
 
 require_once __DIR__ . '/../src/load.php';
 
+// Extensions vendor their own dependencies when an administrator activates
+// them, so a checkout has none until something asks. The suite exercises the
+// bundled extensions directly, so make sure they are prepared. Already-prepared
+// extensions are skipped, which is the case on every run but the first.
+$extensionFailures = FOSSBilling\Extension\DependencyBootstrap::create()->installMissing();
+if ($extensionFailures !== []) {
+    fwrite(STDERR, "Could not prepare extension dependencies:\n");
+    foreach ($extensionFailures as $extension => $reason) {
+        fwrite(STDERR, "  {$extension}: {$reason}\n");
+    }
+
+    exit(1);
+}
+
+// Core tests drive bundled gateways directly (e.g. Stripe\Subscription for
+// renewal recovery), but their SDKs live in the extension's own vendor dir
+// since core no longer ships them. Register those autoloaders so the SDK
+// classes resolve in this process. Extension autoloaders prepend themselves,
+// which would let their replaced-package stubs shadow core's real install
+// paths in the shared Composer\InstalledVersions data, so they are moved
+// behind core's loader — mirroring how the runtime extension autoloader
+// appends bundle vendors last so core's copy always wins.
+foreach (glob(__DIR__ . '/../src/extensions/*/*/vendor/autoload.php') ?: [] as $extensionAutoload) {
+    require_once $extensionAutoload;
+}
+foreach (Composer\Autoload\ClassLoader::getRegisteredLoaders() as $vendorDir => $loader) {
+    if (str_contains((string) $vendorDir, DIRECTORY_SEPARATOR . 'extensions' . DIRECTORY_SEPARATOR)) {
+        spl_autoload_unregister($loader->loadClass(...));
+        $loader->register(false);
+    }
+}
+
 // Load test helpers
 require_once __DIR__ . '/Helpers/Container.php';
 require_once __DIR__ . '/Helpers/Database.php';

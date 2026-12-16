@@ -7,7 +7,14 @@ define('PATH_ROOT', dirname(__DIR__, 2) . '/src');
 define('PATH_MODS', PATH_ROOT . '/modules');
 define('PATH_CONFIG', PATH_ROOT . '/config-sample.php');
 define('PATH_DATA', $argv[1]);
+define('PATH_LIBRARY', PATH_ROOT . '/library');
+define('PATH_EXTENSIONS', PATH_ROOT . '/extensions');
 require PATH_ROOT . '/vendor/autoload.php';
+// Bundle classes live outside Composer's classmap; register the runtime
+// extension autoloader the way src/load.php does for the web entry points.
+require PATH_LIBRARY . '/FOSSBilling/Extension/ExtensionType.php';
+require PATH_LIBRARY . '/FOSSBilling/Extension/Autoloader.php';
+FOSSBilling\Extension\Autoloader::register();
 require dirname(__DIR__) . '/Helpers/Container.php';
 require dirname(__DIR__) . '/Helpers/DeferredPayPal.php';
 putenv('APP_ENV=test');
@@ -37,7 +44,7 @@ $client = $em->find(Box\Mod\Client\Entity\Client::class, $invoice->getClientId()
 $di = Tests\Helpers\container();
 $di['em'] = $em;
 $api = deferredPayPalApi(compact('connection', 'em', 'di', 'client'));
-$adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+$adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(['email' => 'merchant@example.com']);
 $adapter->setDi($di);
 $adapter->processTransaction($api, $receipt->getId(), [
     'get' => ['invoice_id' => $invoice->getId()],

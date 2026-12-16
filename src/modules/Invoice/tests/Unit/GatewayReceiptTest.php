@@ -473,12 +473,11 @@ test('Stripe records a collected partial payment after checkout credit is remove
     $transaction->setInvoice($invoice)->setAmount('60');
     $em->flush();
     $service = gatewayDepositTestService($em);
-    $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy']);
-    $adapter->setDi($service->getDi());
-    $apply = new ReflectionMethod($adapter, 'applyOneTimePayment');
-    expect($apply->invoke($adapter, $transaction, $invoice, (object) ['id' => 'pi_partial_credit_removed']))->toBeTrue()
+    // Settlement now lives in core (recordGatewayPayment); the bundle only
+    // classifies webhooks. Drive core directly with the collected reference.
+    expect($service->recordGatewayPayment($transaction, $client, 'pi_partial_credit_removed', 'Stripe transaction pi_partial_credit_removed', 'transaction', (string) $transaction->getId()))->toBeTrue()
         ->and($invoice->getStatus())->toBe('unpaid')->and($service->getBalanceDue($invoice))->toBe(40.0);
-    expect($apply->invoke($adapter, $transaction, $invoice, (object) ['id' => 'pi_partial_credit_removed']))->toBeTrue()
+    expect($service->recordGatewayPayment($transaction, $client, 'pi_partial_credit_removed', 'Stripe transaction pi_partial_credit_removed', 'transaction', (string) $transaction->getId()))->toBeTrue()
         ->and((float) $em->getConnection()->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(60.0)
         ->and((int) $em->getConnection()->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(1);
 });

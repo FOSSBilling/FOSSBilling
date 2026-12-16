@@ -58,13 +58,13 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
     $di['session'] = new Session(new SymfonySession(new MockArraySessionStorage()));
     $di['event_dispatcher'] = new EventDispatcher(static fn (): array => ['invoice'], $di['mod_service']);
     $serverManager = $di['server_manager'];
-    $di['server_manager'] = $di->protect(static function (string $name, array $config) use ($connection, $http, $serverManager): Server_Manager {
+    $di['server_manager'] = $di->protect(static function (string $name, array $config) use ($connection, $http, $serverManager): FOSSBilling\Core\Extension\Contract\Server\Manager {
         expect($connection->isTransactionActive())->toBeFalse();
         if ($name !== 'Whm') {
             return $serverManager($name, $config);
         }
 
-        return new class($config, $http) extends Server_Manager_Whm {
+        return new class($config, $http) extends FOSSBilling\Extension\Manager\Whm\Whm {
             public function __construct(array $config, private readonly HttpClientInterface $http)
             {
                 parent::__construct($config);
@@ -82,7 +82,7 @@ function paidWhmTestContainer(Doctrine\DBAL\Connection $connection, HttpClientIn
 
 function setHestiaActivationHttpClient(Pimple\Container $di, HttpClientInterface $http): void
 {
-    $di['server_manager'] = $di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $http) extends Server_Manager_Hestia {
+    $di['server_manager'] = $di->protect(static fn (string $name, array $config): FOSSBilling\Core\Extension\Contract\Server\Manager => new class($config, $http) extends FOSSBilling\Extension\Manager\Hestia\Hestia {
         public function __construct(array $config, private readonly HttpClientInterface $http)
         {
             parent::__construct($config);
@@ -97,7 +97,7 @@ function setHestiaActivationHttpClient(Pimple\Container $di, HttpClientInterface
 
 function setCwpActivationHttpClient(Pimple\Container $di, HttpClientInterface $http): void
 {
-    $di['server_manager'] = $di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $http) extends Server_Manager_CWP {
+    $di['server_manager'] = $di->protect(static fn (string $name, array $config): FOSSBilling\Core\Extension\Contract\Server\Manager => new class($config, $http) extends FOSSBilling\Extension\Manager\CWP\CWP {
         public function __construct(array $config, private readonly HttpClientInterface $http)
         {
             parent::__construct($config);
@@ -511,13 +511,13 @@ test('queued Plesk provisioning preserves the generated password in the encrypte
     $em = $this->di['em'];
     $this->server->setManager('Plesk')->setSecure(true)->setIp('192.0.2.10');
     $passwords = new ArrayObject();
-    $this->di['server_manager'] = $this->di->protect(static fn (string $name, array $config): Server_Manager => new class($config, $passwords) extends Server_Manager_Plesk {
+    $this->di['server_manager'] = $this->di->protect(static fn (string $name, array $config): FOSSBilling\Core\Extension\Contract\Server\Manager => new class($config, $passwords) extends FOSSBilling\Extension\Manager\Plesk\Plesk {
         public function __construct(array $config, private readonly ArrayObject $passwords)
         {
             parent::__construct($config);
         }
 
-        public function provisionWithCheckpoint(Server_Account $account, ?string $step, ?string $identity, Closure $checkpoint, ?array $context = null): void
+        public function provisionWithCheckpoint(FOSSBilling\Core\Extension\Contract\Server\Account $account, ?string $step, ?string $identity, Closure $checkpoint, ?array $context = null): void
         {
             $this->passwords->append($account->getPassword());
             if ($context === null) {
@@ -1061,7 +1061,7 @@ test('CWP replays a create with the original idempotency key and password in a f
             ->and($this->di['job_queue']->run(1, 60))->toBeFalse();
     } else {
         expect(fn () => $this->di['mod_service']('Order')->activateOrder($this->order))
-            ->toThrow(Server_Exception::class, 'The CWP server did not finish responding');
+            ->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'The CWP server did not finish responding');
     }
     expect($this->connection->fetchOne('SELECT provisioning_step FROM service_hosting'))->toBe('cwp-create');
 
@@ -1103,7 +1103,7 @@ test('a queued hosting add-on on CWP v1 uses the guarded inline create', functio
     }));
     $orders = $this->di['mod_service']('Order');
     expect(fn () => $orders->activateQueuedHostingAddon($this->order, $addon->getId()))
-        ->toThrow(Server_Exception::class, 'The CWP server could not be reached');
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'The CWP server could not be reached');
     expect($orders->activateQueuedHostingAddon($this->order, $addon->getId()))->toBeFalse()
         ->and($orders->isAddonActivationPending($addon))->toBeTrue()
         ->and($requests)->toBe(1);

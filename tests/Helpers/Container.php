@@ -35,6 +35,8 @@ function container(): Container
     };
     $di['validator'] = fn (): \FOSSBilling\Core\Validation\Validator => new \FOSSBilling\Core\Validation\Validator();
     $di['filesystem'] = fn (): \Symfony\Component\Filesystem\Filesystem => new \Symfony\Component\Filesystem\Filesystem();
+    $di['extension_locator'] = fn (): \FOSSBilling\Extension\ExtensionLocator => new \FOSSBilling\Extension\ExtensionLocator();
+    $di['extension_dependencies'] = fn (): \FOSSBilling\Extension\DependencyInstaller => new \FOSSBilling\Extension\DependencyInstaller($di['filesystem']);
     $di['logger'] = fn (): \Psr\Log\LoggerInterface => new class extends AbstractLogger {
         public array $calls = [];
         private string $channel = 'application';

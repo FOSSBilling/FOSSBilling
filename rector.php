@@ -15,6 +15,7 @@ return RectorConfig::configure()
     ])
     ->withSkip([
         __DIR__ . '/src/vendor',
+        __DIR__ . '/src/extensions/*/*/vendor',
         __DIR__ . '/src/data/cache',
         // Both rules only misbehave against Pest's more dynamic patterns, which
         // exist in tests/ but not src/ — kept active there.

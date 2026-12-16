@@ -581,7 +581,7 @@ test('activates action', function (string $action, string $registerDomainCalled,
         ->atLeast()->once()
         ->andReturn($domainModel);
 
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('registerDomain')
         ->{$registerDomainCalled}();
     $registrarAdapterMock->shouldReceive('transferDomain')
@@ -590,7 +590,7 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once()
         ->andReturn(null);
@@ -635,14 +635,14 @@ test('renews action', function (): void {
         ->atLeast()->once()
         ->andReturn($domainModel);
 
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('renewDomain')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once();
 
@@ -678,7 +678,7 @@ test('renews a domain for the years of its order', function (): void {
     $serviceMock->shouldReceive('_getD')->once()->andReturnUsing(function (ServiceDomain $model) use ($registrarAdapterMock): array {
         expect($model->getPeriod())->toBe(2);
 
-        return [(new Registrar_Domain())->setRegistrationPeriod($model->getPeriod()), $registrarAdapterMock];
+        return [(new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setRegistrationPeriod($model->getPeriod()), $registrarAdapterMock];
     });
     $serviceMock->shouldReceive('syncWhois')->once();
 
@@ -736,14 +736,14 @@ test('cancels action', function (): void {
         ->atLeast()->once()
         ->andReturn($domainModel);
 
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('deleteDomain')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $di = container();
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
@@ -797,14 +797,14 @@ test('deletes action', function (): void {
         ->atLeast()->once()
         ->andReturn($domainModel);
 
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('deleteDomain')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $di = container();
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
@@ -818,14 +818,14 @@ test('deletes action', function (): void {
 
 test('updates nameservers', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('modifyNs')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -857,14 +857,14 @@ test('throws exception when updating nameservers with missing ns1 or ns2', funct
 
 test('updates contacts', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('modifyContact')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')
@@ -901,7 +901,7 @@ test('gets transfer code', function (): void {
     $service = new Service();
     $epp = 'EPPCODE';
 
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('getEpp')
         ->atLeast()->once()
         ->andReturn($epp);
@@ -909,7 +909,7 @@ test('gets transfer code', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $serviceDomainModel = new ServiceDomain();
     $result = $serviceMock->getTransferCode($serviceDomainModel);
@@ -920,14 +920,14 @@ test('gets transfer code', function (): void {
 
 test('locks domain', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('lock')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -941,14 +941,14 @@ test('locks domain', function (): void {
 
 test('unlocks domain', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('unlock')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -962,14 +962,14 @@ test('unlocks domain', function (): void {
 
 test('enables privacy protection', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('enablePrivacyProtection')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -983,14 +983,14 @@ test('enables privacy protection', function (): void {
 
 test('disables privacy protection', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('disablePrivacyProtection')
         ->atLeast()->once();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $registrarAdapterMock]);
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -1004,7 +1004,7 @@ test('disables privacy protection', function (): void {
 
 test('checks if domain can be transferred', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('isDomaincanBeTransferred')
         ->atLeast()->once()
         ->andReturn(true);
@@ -1060,7 +1060,7 @@ test('throws registrar not found when checking transfer without registrar', func
 
 test('checks if domain is available', function (): void {
     $service = new Service();
-    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $registrarAdapterMock->shouldReceive('isDomainAvailable')
         ->atLeast()->once()
         ->andReturn(true);
@@ -1139,10 +1139,10 @@ test('throws exception when checking availability not allowed to register', func
 });
 
 test('serializes the registrar expiration in the legacy format', function (int|string $timestamp): void {
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $whois->setExpirationTime($timestamp);
 
-    $adapter = Mockery::mock(Registrar_Adapter_Custom::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $adapter->shouldReceive('getDomainDetails')
         ->once()
         ->andReturn($whois);
@@ -1150,7 +1150,7 @@ test('serializes the registrar expiration in the legacy format', function (int|s
     $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $service->shouldReceive('_getD')
         ->once()
-        ->andReturn([new Registrar_Domain(), $adapter]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $adapter]);
 
     $model = new ServiceDomain();
 
@@ -1171,9 +1171,9 @@ test('serializes the registrar expiration in the legacy format', function (int|s
 ]);
 
 test('preserves the existing expiration date when the registrar has none', function (): void {
-    $whois = new Registrar_Domain();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
 
-    $adapter = Mockery::mock(Registrar_Adapter_Custom::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $adapter->shouldReceive('getDomainDetails')
         ->once()
         ->andReturn($whois);
@@ -1181,7 +1181,7 @@ test('preserves the existing expiration date when the registrar has none', funct
     $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $service->shouldReceive('_getD')
         ->once()
-        ->andReturn([new Registrar_Domain(), $adapter]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $adapter]);
 
     $model = new ServiceDomain();
     $model->setExpiresAt(new DateTimeImmutable('2030-06-15 00:00:00', new DateTimeZone('UTC')));
@@ -1195,8 +1195,8 @@ test('preserves the existing expiration date when the registrar has none', funct
 });
 
 test('syncWhois stores null dates when registrar dates are unavailable', function (): void {
-    $whois = new Registrar_Domain();
-    $contact = new Registrar_Domain_Contact();
+    $whois = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
+    $contact = new FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact();
     $contact->setName('Test User')
         ->setEmail('test@example.com')
         ->setCompany('Example')
@@ -1210,7 +1210,7 @@ test('syncWhois stores null dates when registrar dates are unavailable', functio
         ->setTel('5551234567');
     $whois->setContactRegistrar($contact);
 
-    $adapter = Mockery::mock(Registrar_Adapter_Custom::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Registrar\Custom\Custom::class);
     $adapter->shouldReceive('getDomainDetails')
         ->once()
         ->andReturn($whois);
@@ -1218,7 +1218,7 @@ test('syncWhois stores null dates when registrar dates are unavailable', functio
     $service = Mockery::mock(ServicedomainServiceSyncProbe::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $service->shouldReceive('_getD')
         ->once()
-        ->andReturn([new Registrar_Domain(), $adapter]);
+        ->andReturn([new FOSSBilling\Core\Extension\Contract\Registrar\Domain(), $adapter]);
 
     $model = new ServiceDomain();
 
@@ -2069,6 +2069,7 @@ test('gets registrar configuration', function (): void {
 
 test('gets registrar adapter config', function (): void {
     $service = new Service();
+    $service->setDi(container());
     $model = new TldRegistrar();
     $model->setRegistrar('Custom');
 
@@ -2078,6 +2079,7 @@ test('gets registrar adapter config', function (): void {
 
 test('throws exception when getting registrar adapter config for non-existing registrar', function (): void {
     $service = new Service();
+    $service->setDi(container());
     $model = new TldRegistrar();
     $model->setRegistrar('NonExisting');
 
@@ -2096,7 +2098,7 @@ test('gets registrar adapter', function (): void {
 
     $result = $service->registrarGetRegistrarAdapter($model);
 
-    expect($result)->toBeInstanceOf('Registrar_Adapter_' . $model->getRegistrar());
+    expect($result)->toBeInstanceOf(sprintf('FOSSBilling\\Extension\\Registrar\\%1$s\\%1$s', $model->getRegistrar()));
 });
 
 test('validates required registrar fields even when the adapter constructor does not', function (): void {
@@ -2394,7 +2396,7 @@ test('registrar adapter receives decrypted secrets from encrypted storage', func
 
     $adapter = $service->registrarGetRegistrarAdapter($model);
 
-    expect($adapter)->toBeInstanceOf(Registrar_Adapter_Namecheap::class)
+    expect($adapter)->toBeInstanceOf(FOSSBilling\Extension\Registrar\Namecheap\Namecheap::class)
         ->and($adapter->config['api-key'])->toBe('super-secret-key')
         ->and($adapter->config['api-user-id'])->toBe('reseller-id');
 });

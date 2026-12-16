@@ -36,11 +36,6 @@ class Payment_Adapter_ClientBalance implements FOSSBilling\Core\Container\Inject
         return [
             'supports_one_time_payments' => true,
             'supports_subscriptions' => false,
-            'logo' => [
-                'logo' => 'clientbalance.png',
-                'height' => '50px',
-                'width' => '50px',
-            ],
         ];
     }
 

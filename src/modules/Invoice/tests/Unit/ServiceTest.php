@@ -5792,7 +5792,7 @@ test('processes an invoice', function (): void {
 });
 
 test('paypal email html generation does not require admin api invoice access', function (): void {
-    $adapter = new Payment_Adapter_PayPalEmail([
+    $adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail([
         'email' => 'payments@example.com',
         'test_mode' => false,
         'auto_redirect' => false,
@@ -9212,7 +9212,7 @@ test('refundInvoice issues a Stripe refund and records an audit transaction', fu
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
     $adapter->shouldReceive('refundPayment')->once()->with('pi_123', 20.0, Mockery::any(), Mockery::on(fn (array $metadata): bool => ($metadata['lines'] ?? null) === 'full'))->andReturn('re_123');
@@ -9307,7 +9307,7 @@ test('refundInvoice aborts the credit note when the Stripe refund fails', functi
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
     $adapter->shouldReceive('refundPayment')->once()->andThrow(new Payment_Exception('Stripe refund failed: Already refunded'));
@@ -9377,7 +9377,7 @@ test('refundInvoice reuses an unrecorded Stripe refund instead of refunding twic
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->with('pi_123', 'USD')->andReturn([
         ['id' => 're_old', 'amount' => 20.0, 'invoice_id' => '14', 'lines' => 'full'],
@@ -9471,7 +9471,7 @@ test('refundInvoice aborts when an unrecorded Stripe refund covers a different a
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([
         ['id' => 're_old', 'amount' => 5.0, 'invoice_id' => '15'],
@@ -9531,7 +9531,7 @@ test('refundInvoice reverses the deposit credit when refunding through the gatew
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
     $adapter->shouldReceive('refundPayment')->once()->with('pi_123', 20.0, Mockery::any(), Mockery::on(fn (array $metadata): bool => ($metadata['lines'] ?? null) === 'full'))->andReturn('re_123');
@@ -9640,7 +9640,7 @@ test('refundInvoice aborts before Stripe when the deposit credit is reserved els
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->never();
     $adapter->shouldNotReceive('refundPayment');
@@ -9807,7 +9807,7 @@ test('refundInvoice stamps the refunded lines into the gateway refund metadata',
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
     $adapter->shouldReceive('refundPayment')->once()->with('pi_123', 20.0, Mockery::any(), Mockery::on(fn (array $metadata): bool => ($metadata['lines'] ?? null) === '12:1'))->andReturn('re_123');
@@ -9920,7 +9920,7 @@ test('refundInvoice reverses the deposit credit before calling the gateway', fun
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
     $persisted = [];
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
     // A concurrent spend between preparation and commit must fail the locked
@@ -10046,7 +10046,7 @@ test('refundInvoice issues distinct Stripe refunds for repeated identical partia
 
     $persisted = [];
     $capturedMetadata = [];
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->twice()->andReturn([]);
     $adapter->shouldReceive('refundPayment')->twice()->andReturnUsing(function (string $txnId, float $amount, string $currency, array $metadata) use (&$persisted, &$capturedMetadata): string {
@@ -10164,7 +10164,7 @@ test('refundInvoice reuses an unrecorded Stripe refund with matching lines', fun
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->with('pi_123', 'USD')->andReturn([
         ['id' => 're_old', 'amount' => 20.0, 'invoice_id' => '14', 'lines' => 'full'],
@@ -10259,7 +10259,7 @@ test('refundInvoice aborts when an unrecorded Stripe refund covers the same amou
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([
         ['id' => 're_9', 'amount' => 20.0, 'invoice_id' => '15', 'lines' => '13:1'],
@@ -10320,7 +10320,7 @@ test('refundInvoice rejects a Stripe refund ID that is already recorded', functi
     $recordedRefund->setTxnId('re_dup');
     $recordedRefund->setType(Payment_Transaction::TXTYPE_REFUND);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
     // A replayed idempotency response must never back a second credit note.
@@ -10381,7 +10381,7 @@ test('refundInvoice fails when a requested gateway refund has no refundable paym
     setEntityId($payGateway, 7);
     $invoiceModel->setGateway($payGateway);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldNotReceive('listRefundsForTransaction');
     $adapter->shouldNotReceive('refundPayment');
@@ -10472,7 +10472,7 @@ test('refundInvoice reuses an unrecorded Stripe refund with matching partial lin
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([
         ['id' => 're_part', 'amount' => 20.0, 'invoice_id' => '28', 'lines' => '12:1'],
@@ -10570,7 +10570,7 @@ test('refundInvoice aborts when an unrecorded Stripe refund has no line selectio
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([
         ['id' => 're_legacy', 'amount' => 20.0, 'invoice_id' => '29', 'lines' => null],
@@ -11807,7 +11807,7 @@ test('refundInvoice stamps a custom line into the gateway refund metadata', func
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
     $title = 'Partial chargeback R-1 of payment P-9.';
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
     $adapter->shouldReceive('refundPayment')->once()
@@ -11899,7 +11899,7 @@ test('refundInvoice aborts before Stripe when the deposit credit cannot be rever
     $stripeTx->setTxnId('pi_123');
     $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
 
-    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('supportsRefunds')->andReturn(true);
     $adapter->shouldReceive('listRefundsForTransaction')->never();
     $adapter->shouldNotReceive('refundPayment');

@@ -8,8 +8,8 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 test('Hestia rejects missing hostnames during initialization', function (array $config): void {
-    expect(fn () => new Server_Manager_Hestia($config))->toThrow(
-        Server_Exception::class,
+    expect(fn () => new FOSSBilling\Extension\Manager\Hestia\Hestia($config))->toThrow(
+        FOSSBilling\Core\Extension\Contract\Server\Exception::class,
         'The HestiaCP server hostname is missing. Please configure it in the server settings.',
     );
 })->with([
@@ -25,7 +25,7 @@ test('Hestia connects to a configured host', function (string $host, ?int $port,
         ? new MockResponse('{"admin":{"ROLE":"admin"}}', ['response_headers' => ['Hestia-Exit-Code: 0']])
         : new MockResponse('0');
     $client = new MockHttpClient($response);
-    $manager = new class($client, $host, $port, $async) extends Server_Manager_Hestia {
+    $manager = new class($client, $host, $port, $async) extends FOSSBilling\Extension\Manager\Hestia\Hestia {
         public function __construct(private readonly HttpClientInterface $httpClient, string $host, ?int $port, bool $async)
         {
             parent::__construct([
@@ -64,7 +64,7 @@ final class HestiaProvisioningFixture
     public ?string $loseResponse = null;
     public ?string $denyCommand = null;
 
-    public function adapter(bool $async = true, array $credentials = ['username' => 'access-id', 'accesshash' => 'access-secret']): Server_Manager_Hestia
+    public function adapter(bool $async = true, array $credentials = ['username' => 'access-id', 'accesshash' => 'access-secret']): FOSSBilling\Extension\Manager\Hestia\Hestia
     {
         $http = new MockHttpClient(function (string $method, string $url, array $options): MockResponse {
             parse_str($options['body'], $params);
@@ -83,7 +83,7 @@ final class HestiaProvisioningFixture
             };
         });
 
-        return new class($http, $async, $credentials) extends Server_Manager_Hestia {
+        return new class($http, $async, $credentials) extends FOSSBilling\Extension\Manager\Hestia\Hestia {
             public function __construct(private readonly HttpClientInterface $http, bool $async, array $credentials)
             {
                 parent::__construct(['host' => 'hestia.example.com', 'config' => ['async_provisioning' => $async]] + $credentials);
@@ -96,12 +96,12 @@ final class HestiaProvisioningFixture
         };
     }
 
-    public function account(): Server_Account
+    public function account(): FOSSBilling\Core\Extension\Contract\Server\Account
     {
-        return (new Server_Account())
+        return (new FOSSBilling\Core\Extension\Contract\Server\Account())
             ->setUsername('example')->setPassword('test-password')->setDomain('example.com')
-            ->setClient((new Server_Client())->setEmail('client@example.com'))
-            ->setPackage((new Server_Package())->setName('default'));
+            ->setClient((new FOSSBilling\Core\Extension\Contract\Server\Client())->setEmail('client@example.com'))
+            ->setPackage((new FOSSBilling\Core\Extension\Contract\Server\Package())->setName('default'));
     }
 
     private function write(array $params): MockResponse
@@ -139,7 +139,7 @@ test('Hestia background provisioning is opt-in and checks permissions before wri
     expect($provider->adapter(async: false)->prepareAccountCreation($account))->toBeFalse();
 
     $provider->denyCommand = 'v-list-user';
-    expect(fn () => $provider->adapter()->prepareAccountCreation($account))->toThrow(Server_Exception::class, 'API key cannot run v-list-user')
+    expect(fn () => $provider->adapter()->prepareAccountCreation($account))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'API key cannot run v-list-user')
         ->and($provider->writes)->toBe([]);
 });
 
@@ -153,8 +153,8 @@ test('Hestia reports a missing users response as a failed connection test', func
 test('Hestia requires both key fields for background provisioning', function (array $credentials): void {
     $provider = new HestiaProvisioningFixture();
     $adapter = $provider->adapter(credentials: $credentials);
-    expect(fn () => $adapter->testConnection())->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
-        ->and(fn () => $adapter->prepareAccountCreation($provider->account()))->toThrow(Server_Exception::class, 'requires an access key ID and secret key');
+    expect(fn () => $adapter->testConnection())->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'requires an access key ID and secret key')
+        ->and(fn () => $adapter->prepareAccountCreation($provider->account()))->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'requires an access key ID and secret key');
 })->with([[['username' => 'admin']], [['accesshash' => 'legacy-hash']]]);
 
 test('Hestia uses the stock command for domain setup and checks that it created a domain', function (bool $created): void {
@@ -172,7 +172,7 @@ test('Hestia uses the stock command for domain setup and checks that it created 
     if ($created) {
         $provision();
     } else {
-        expect($provision)->toThrow(Server_Exception::class, 'did not confirm domain setup');
+        expect($provision)->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'did not confirm domain setup');
     }
 
     expect($provider->writes)->toBe(['v-add-user', 'v-add-domain'])
@@ -194,7 +194,7 @@ test('Hestia offers confirmation after losing the response and never repeats the
     };
 
     expect($provision)->toThrow(TransportException::class);
-    expect($provision)->toThrow(Server_Exception::class, 'Confirm that setup is complete');
+    expect($provision)->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'Confirm that setup is complete');
     expect($context['retry_action'])->toBe('confirm');
     $context['retry_approved'] = true;
     $account->getClient()->setEmail('updated@example.com');
@@ -202,7 +202,7 @@ test('Hestia offers confirmation after losing the response and never repeats the
     expect($provider->writes)->toBe($lostCommand === 'v-add-user' ? ['v-add-user'] : ['v-add-user', 'v-add-domain']);
 
     $provider->user['TIME'] = '12:10:00';
-    expect($provision)->toThrow(Server_Exception::class, 'user or requested domain changed');
+    expect($provision)->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'user or requested domain changed');
 })->with(['user create' => ['v-add-user'], 'domain create' => ['v-add-domain']]);
 
 test('Hestia routes a verified legacy component checkpoint to staff review', function (array $components): void {
@@ -221,7 +221,7 @@ test('Hestia routes a verified legacy component checkpoint to staff review', fun
     $step = end($components) . '-created';
     $provider->denyCommand = 'v-list-' . $components[0] . '-domain';
     expect(fn () => $adapter->provisionWithCheckpoint($account, $step, $identity, static fn () => throw new LogicException('An unverified checkpoint cannot be reviewed')))
-        ->toThrow(Server_Exception::class, 'Legacy HestiaCP recovery requires permission to run ' . $provider->denyCommand);
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'Legacy HestiaCP recovery requires permission to run ' . $provider->denyCommand);
     $provider->denyCommand = null;
 
     $checkpoint = function (string $step, string $identity, array $context): void {
@@ -229,9 +229,9 @@ test('Hestia routes a verified legacy component checkpoint to staff review', fun
             ->and($context['retry_action'])->toBe('confirm');
     };
     expect(fn () => $adapter->provisionWithCheckpoint($account, $step, $identity, $checkpoint))
-        ->toThrow(Server_Exception::class, 'Confirm that setup is complete');
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'Confirm that setup is complete');
     $provider->user['TIME'] = '12:10:00';
     expect(fn () => $adapter->provisionWithCheckpoint($account, $step, $identity, static fn () => throw new LogicException('A replacement user cannot be reviewed')))
-        ->toThrow(Server_Exception::class, 'user or requested domain changed')
+        ->toThrow(FOSSBilling\Core\Extension\Contract\Server\Exception::class, 'user or requested domain changed')
         ->and($provider->writes)->toBe([]);
 })->with(['DNS' => [['dns']], 'mail only' => [['mail']], 'DNS and mail' => [['dns', 'mail']]]);

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use FOSSBilling\Core\SentryHelper;
+use FOSSBilling\Extension\ExtensionType;
 use Symfony\Component\Filesystem\Path;
 
 function invokeIsThirdPartyAdapter(string $path): bool
@@ -12,36 +13,51 @@ function invokeIsThirdPartyAdapter(string $path): bool
     return $method->invoke(null, $path);
 }
 
-function shippedFileNames(string $subdirectory): array
+/**
+ * The IDs of the extensions of a type that ship on disk.
+ *
+ * @return list<string>
+ */
+function shippedExtensionIds(ExtensionType $type): array
 {
-    $files = glob(Path::join(PATH_LIBRARY, $subdirectory, '*.php')) ?: [];
+    $ids = [];
+    foreach (new DirectoryIterator($type->directory()) as $entry) {
+        if (!$entry->isDot() && $entry->isDir()) {
+            $ids[] = $entry->getFilename();
+        }
+    }
 
-    return array_map(fn (string $file): string => pathinfo($file, PATHINFO_FILENAME), $files);
+    return $ids;
+}
+
+function extensionClassFile(ExtensionType $type, string $id): string
+{
+    return Path::join($type->directory(), $id, $id . '.php');
 }
 
 test('errors from unknown registrar adapters are treated as third-party', function (): void {
     foreach (['DomainNameApi', 'HostAfrica', 'Liquid'] as $adapter) {
-        expect(invokeIsThirdPartyAdapter(Path::join(PATH_LIBRARY, 'Registrar', 'Adapter', $adapter . '.php')))->toBeTrue();
+        expect(invokeIsThirdPartyAdapter(extensionClassFile(ExtensionType::Registrar, $adapter)))->toBeTrue();
     }
 });
 
 test('errors from unknown server managers are treated as third-party', function (): void {
-    expect(invokeIsThirdPartyAdapter(Path::join(PATH_LIBRARY, 'Server', 'Manager', 'SomeCustomPanel.php')))->toBeTrue();
+    expect(invokeIsThirdPartyAdapter(extensionClassFile(ExtensionType::Manager, 'SomeCustomPanel')))->toBeTrue();
 });
 
 test('errors from shipped adapters and managers are not treated as third-party', function (): void {
-    foreach (shippedFileNames('Registrar/Adapter') as $adapter) {
-        expect(invokeIsThirdPartyAdapter(Path::join(PATH_LIBRARY, 'Registrar', 'Adapter', $adapter . '.php')))->toBeFalse();
+    foreach (shippedExtensionIds(ExtensionType::Registrar) as $adapter) {
+        expect(invokeIsThirdPartyAdapter(extensionClassFile(ExtensionType::Registrar, $adapter)))->toBeFalse();
     }
 
-    foreach (shippedFileNames('Server/Manager') as $manager) {
-        expect(invokeIsThirdPartyAdapter(Path::join(PATH_LIBRARY, 'Server', 'Manager', $manager . '.php')))->toBeFalse();
+    foreach (shippedExtensionIds(ExtensionType::Manager) as $manager) {
+        expect(invokeIsThirdPartyAdapter(extensionClassFile(ExtensionType::Manager, $manager)))->toBeFalse();
     }
 });
 
 test('errors from outside the adapter directories are not treated as third-party', function (): void {
     expect(invokeIsThirdPartyAdapter(Path::join(PATH_LIBRARY, 'Box', 'App.php')))->toBeFalse();
-    expect(invokeIsThirdPartyAdapter(Path::join(PATH_LIBRARY, 'Registrar', 'AdapterAbstract.php')))->toBeFalse();
+    expect(invokeIsThirdPartyAdapter(Path::join(PATH_LIBRARY, 'FOSSBilling', 'Extension', 'Contract', 'Registrar', 'AdapterAbstract.php')))->toBeFalse();
 });
 
 test('the adapter allowlists match the files shipped on disk', function (): void {
@@ -49,13 +65,21 @@ test('the adapter allowlists match the files shipped on disk', function (): void
 
     $adapters = $reflection->getConstant('ALLOWED_REGISTRAR_ADAPTERS');
     sort($adapters);
-    $onDiskAdapters = shippedFileNames('Registrar/Adapter');
+    $onDiskAdapters = shippedExtensionIds(ExtensionType::Registrar);
     sort($onDiskAdapters);
     expect($adapters)->toBe($onDiskAdapters);
 
     $managers = $reflection->getConstant('ALLOWED_SERVER_MANAGERS');
     sort($managers);
-    $onDiskManagers = shippedFileNames('Server/Manager');
+    $onDiskManagers = shippedExtensionIds(ExtensionType::Manager);
     sort($onDiskManagers);
     expect($managers)->toBe($onDiskManagers);
+});
+
+test('an error inside a shipped extension\'s own vendored code is attributed to that extension', function (): void {
+    $vendored = Path::join(ExtensionType::Registrar->directory(), 'Namecheap', 'vendor', 'acme', 'lib', 'Client.php');
+    $thirdParty = Path::join(ExtensionType::Registrar->directory(), 'Unknown', 'vendor', 'acme', 'lib', 'Client.php');
+
+    expect(invokeIsThirdPartyAdapter($vendored))->toBeFalse()
+        ->and(invokeIsThirdPartyAdapter($thirdParty))->toBeTrue();
 });

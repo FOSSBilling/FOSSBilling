@@ -258,11 +258,11 @@ test('translated exceptions support from without changing variables codes or exi
 test('adapter exceptions forward from while preserving legacy registrar codes', function (): void {
     expect(runTranslationRuntime($this->translationRoot, <<<'PHP'
         $result = [];
-        foreach ([Payment_Exception::class, Registrar_Exception::class, Server_Exception::class] as $class) {
+        foreach ([FOSSBilling\Core\Extension\Contract\Payment\Exception::class, FOSSBilling\Core\Extension\Contract\Registrar\Exception::class, FOSSBilling\Core\Extension\Contract\Server\Exception::class] as $class) {
             $exception = new $class('Hello :name', [':name' => 'Ada'], 42, from: 'example');
             $result[] = [$exception->getMessage(), $exception->getCode()];
         }
-        $legacy = new Registrar_Exception('Shared', 17, from: 'example');
+        $legacy = new FOSSBilling\Core\Extension\Contract\Registrar\Exception('Shared', 17, from: 'example');
         $result[] = [$legacy->getMessage(), $legacy->getCode()];
         PHP))->toBe([['Salut Ada', 42], ['Salut Ada', 42], ['Salut Ada', 42], ['Commun', 17]]);
 });

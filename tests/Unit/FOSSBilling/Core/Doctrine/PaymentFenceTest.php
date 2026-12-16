@@ -387,7 +387,7 @@ test('a displaced saved-charge worker cannot leak a dirty invoice into later wor
         $invoices = new Box\Mod\Invoice\Service();
         $invoices->setDi($di);
         $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $sub === '' ? $invoices : $fees);
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('gatewayId')->andReturn(1);
         $adapter->shouldReceive('savedCard')->once()->andReturn(['card' => 'test']);
         $adapter->shouldReceive('chargeSavedCard')->once()->andReturnUsing(function (Invoice $invoice, string $attempt) use ($db, $admin): string {
@@ -426,7 +426,7 @@ test('a displaced recovery worker discards its dirty unit of work', function ():
         $invoice = $em->find(Invoice::class, 1);
         $attempt = GatewayChargeAttempts::begin($db, 1, 1);
         GatewayChargeAttempts::recordPayment($db, $attempt, 'pi_paid');
-        $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+        $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
         $adapter->shouldReceive('inspectPayment')->once()->with('pi_paid', 1)->andReturn(['state' => 'settled', 'reference' => 'pi_paid', 'currency' => 'USD']);
         $gateways = Mockery::mock();
         $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);

@@ -24,23 +24,23 @@ dataset('boolean-ish values', [
 ]);
 
 test('setLocked normalizes adapter values to ?bool', function (mixed $input, ?bool $expected): void {
-    $domain = new Registrar_Domain();
+    $domain = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $domain->setLocked($input);
 
     expect($domain->getLocked())->toBe($expected);
 })->with('boolean-ish values');
 
 test('setPrivacyEnabled normalizes adapter values to ?bool', function (mixed $input, ?bool $expected): void {
-    $domain = new Registrar_Domain();
+    $domain = new FOSSBilling\Core\Extension\Contract\Registrar\Domain();
     $domain->setPrivacyEnabled($input);
 
     expect($domain->getPrivacyEnabled())->toBe($expected);
 })->with('boolean-ish values');
 
 test('getLocked returns null before setLocked is called', function (): void {
-    expect((new Registrar_Domain())->getLocked())->toBeNull();
+    expect((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->getLocked())->toBeNull();
 });
 
 test('getPrivacyEnabled returns null before setPrivacyEnabled is called', function (): void {
-    expect((new Registrar_Domain())->getPrivacyEnabled())->toBeNull();
+    expect((new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->getPrivacyEnabled())->toBeNull();
 });
