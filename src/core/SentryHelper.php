@@ -32,7 +32,7 @@ class SentryHelper
      * If you modify what's reported, update this to the version number to the release that includes your changes.
      * This is important as we rely on it to inform the user that they may want to review what's been changed.
      */
-    final public const string last_change = '0.8.8';
+    final public const string last_change = '0.8.10';
 
     /**
      * `package@version` is required for Sentry to parse a release as semver - not composer.json's
@@ -242,8 +242,28 @@ class SentryHelper
             // Only affects releases from here on - see SENTRY_RELEASE_PACKAGE.
             'release' => self::SENTRY_RELEASE_PACKAGE . '@' . Version::VERSION,
 
-            // This option is disabled by default, but we set it to false here to be explicit & ensure it can never change unexpectedly.
-            'send_default_pii' => false,
+            // Replaces the removed `send_default_pii => false` (Sentry 5). Closest
+            // conservative collection per https://docs.sentry.io/platforms/php/data-management/data-collection/.
+            'data_collection' => [
+                'user_info' => false,
+                'cookies' => ['mode' => 'off'],
+                'http_headers' => [
+                    'request' => [
+                        'mode' => 'denyList',
+                        'terms' => ['forwarded', '-ip', 'remote-', 'via', '-user'],
+                    ],
+                    'response' => ['mode' => 'off'],
+                ],
+                'url_query_params' => [
+                    'mode' => 'denyList',
+                    'terms' => ['forwarded', '-ip', 'remote-', 'via', '-user'],
+                ],
+                'http_bodies' => ['incomingRequest'],
+            ],
+
+            // Sentry 5 changed the default to `null` (no truncation); keep the 4.x
+            // default of 1024 so event payloads stay bounded as before.
+            'max_value_length' => 1024,
 
             // Stack traces aren't that much data to send and are valuable for us, so let's always send them.
             'attach_stacktrace' => true,

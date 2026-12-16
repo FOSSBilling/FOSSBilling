@@ -616,12 +616,25 @@ test('throws exception when creating action with missing nameservers', function 
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('activates action', function (string $action, string $registerDomainCalled, string $transferDomainCalled): void {
+test('activates action', function (string $action, string $registerDomainCalled, string $transferDomainCalled, bool $retry): void {
     $service = new Service();
 
     $domainModel = new ServiceDomain();
     $domainModel->setRegistrar(new TldRegistrar());
     $domainModel->setAction($action);
+    $domainModel->setClientId(1);
+    $domainModel->setContactFirstName('Old');
+    $domainModel->setContactLastName('Contact');
+    $domainModel->setContactEmail('old@example.test');
+    $domainModel->setContactCompany('Old Co');
+    $domainModel->setContactAddress1('Old street');
+    $domainModel->setContactAddress2('Suite 1');
+    $domainModel->setContactCountry('US');
+    $domainModel->setContactCity('Old city');
+    $domainModel->setContactState('Old state');
+    $domainModel->setContactPostcode('10001');
+    $domainModel->setContactPhoneCc('44');
+    $domainModel->setContactPhone('02079460000');
 
     $orderServiceMock = Mockery::mock(OrderService::class);
     $orderServiceMock->shouldReceive('getOrderService')
@@ -639,21 +652,62 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturnUsing(function (ServiceDomain $domain) use ($registrarAdapterMock, $retry): array {
+            expect($domain->getContactFirstName())->toBe($retry ? 'Corrected' : 'Old')
+                ->and($domain->getContactLastName())->toBe($retry ? 'Person' : 'Contact')
+                ->and($domain->getContactEmail())->toBe($retry ? 'corrected@example.test' : 'old@example.test')
+                ->and($domain->getContactCompany())->toBe($retry ? 'Corrected Co' : 'Old Co')
+                ->and($domain->getContactAddress1())->toBe($retry ? 'Corrected street' : 'Old street')
+                ->and($domain->getContactAddress2())->toBe($retry ? 'Suite 2' : 'Suite 1')
+                ->and($domain->getContactCountry())->toBe($retry ? 'IE' : 'US')
+                ->and($domain->getContactCity())->toBe($retry ? 'Corrected city' : 'Old city')
+                ->and($domain->getContactState())->toBe($retry ? 'Corrected state' : 'Old state')
+                ->and($domain->getContactPostcode())->toBe($retry ? 'D02 X123' : '10001')
+                ->and($domain->getContactPhoneCc())->toBe($retry ? '353' : '44')
+                ->and($domain->getContactPhone())->toBe($retry ? '15550100' : '02079460000');
+
+            return [new Registrar_Domain(), $registrarAdapterMock];
+        });
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once()
         ->andReturn(null);
 
     $di = container();
+    if ($retry) {
+        $client = (new Box\Mod\Client\Entity\Client())
+            ->setFirstName('Corrected')
+            ->setLastName('Person')
+            ->setEmail('corrected@example.test')
+            ->setCompany('Corrected Co')
+            ->setAddress1('Corrected street')
+            ->setAddress2('Suite 2')
+            ->setCountry('IE')
+            ->setCity('Corrected city')
+            ->setState('Corrected state')
+            ->setPostcode('D02 X123')
+            ->setPhoneCc('353')
+            ->setPhone('15550100');
+        $clientRepository = Mockery::mock(Doctrine\ORM\EntityRepository::class);
+        $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+        $di['em']->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    } else {
+        $di['em']->shouldNotReceive('getRepository');
+    }
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
     $serviceMock->setDi($di);
 
-    $order = createEntity(Order::class, ['client_id' => 1, 'config' => ['additional_fields' => $fields]]);
+    $order = createEntity(Order::class, [
+        'client_id' => 1,
+        'config' => ['additional_fields' => $fields],
+        'status' => $retry ? Order::STATUS_FAILED_SETUP : Order::STATUS_PENDING_SETUP,
+    ]);
     $result = $serviceMock->action_activate($order);
     expect($result)->toBeInstanceOf(ServiceDomain::class);
 })->with([
-    ['register', 'atLeast', 'never'],
-    ['transfer', 'never', 'atLeast'],
+    ['register', 'atLeast', 'never', false],
+    ['register', 'atLeast', 'never', true],
+    ['transfer', 'never', 'atLeast', false],
+    ['transfer', 'never', 'atLeast', true],
 ]);
 
 test('throws exception when activating without order service', function (): void {
@@ -1508,12 +1562,12 @@ test('handles domain sync failures without blocking other domains', function (Th
         ->times($retryAfterFailure ? 2 : 1)
         ->with($healthyDomain);
 
-    $previousHub = Sentry\SentrySdk::getCurrentHub();
-    $hub = Mockery::mock(Sentry\State\HubInterface::class);
+    $previousClient = Sentry\SentrySdk::getGlobalScope()->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
     if ($failure instanceof Error) {
-        $hub->shouldReceive('captureException')->once()->with($failure, null)->andReturn(null);
+        $client->shouldReceive('captureException')->once()->with($failure, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
     } else {
-        $hub->shouldNotReceive('captureException');
+        $client->shouldNotReceive('captureException');
     }
 
     $lastSync = null;
@@ -1545,7 +1599,7 @@ test('handles domain sync failures without blocking other domains', function (Th
     $di['logger'] = new Tests\Helpers\TestLogger();
     $serviceMock->setDi($di);
 
-    Sentry\SentrySdk::setCurrentHub($hub);
+    Sentry\SentrySdk::getGlobalScope()->setClient($client);
 
     try {
         $firstResult = $serviceMock->batchSyncExpirationDates();
@@ -1556,7 +1610,7 @@ test('handles domain sync failures without blocking other domains', function (Th
 
         $thirdResult = $serviceMock->batchSyncExpirationDates();
     } finally {
-        Sentry\SentrySdk::setCurrentHub($previousHub);
+        Sentry\SentrySdk::getGlobalScope()->setClient($previousClient);
     }
 
     expect($firstResult)->toBeTrue()
@@ -1576,15 +1630,15 @@ test('a domain sync programming error does not interrupt the before cron event',
     $di['logger'] = $logger;
     $service->setDi($di);
 
-    $previousHub = Sentry\SentrySdk::getCurrentHub();
-    $hub = Mockery::mock(Sentry\State\HubInterface::class);
-    $hub->shouldReceive('captureException')->once()->with($failure, null)->andReturn(null);
-    Sentry\SentrySdk::setCurrentHub($hub);
+    $previousClient = Sentry\SentrySdk::getGlobalScope()->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
+    $client->shouldReceive('captureException')->once()->with($failure, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
+    Sentry\SentrySdk::getGlobalScope()->setClient($client);
 
     try {
         $service->syncExpirationDatesBeforeAdminCronRun(new Box\Mod\Cron\Event\BeforeAdminCronRunEvent());
     } finally {
-        Sentry\SentrySdk::setCurrentHub($previousHub);
+        Sentry\SentrySdk::getGlobalScope()->setClient($previousClient);
     }
 
     expect($logger->calls)->toHaveCount(1)
