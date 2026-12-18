@@ -4365,3 +4365,45 @@ test('a domain renewal config uses the years of the order period', function (?st
     'part of a year keeps config' => ['6M', '1Y'],
     'no period keeps config' => [null, '1Y'],
 ]);
+
+test('prepareCartProductConfig keeps the fields of the order form attached to the product', function (): void {
+    $service = new Service();
+
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $licenseService = new class {
+        public function clientSettableConfigKeys(): array
+        {
+            return ['period', 'quantity'];
+        }
+    };
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'end_user', 'required' => 1]]];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => $licenseService,
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+
+    $service->setDi($di);
+
+    $result = $service->prepareCartProductConfig($product, [
+        'period' => '1Y',
+        'end_user' => 'ACME Ltd',
+        'plugin' => 'Injected', // not a form field - should be stripped
+    ]);
+
+    expect($result)->toHaveKey('period', '1Y');
+    expect($result)->toHaveKey('end_user', 'ACME Ltd');
+    expect($result)->not->toHaveKey('plugin');
+});
