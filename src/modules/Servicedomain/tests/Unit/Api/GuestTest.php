@@ -20,12 +20,14 @@ use function Tests\Helpers\container;
 
 test('gets tlds', function (): void {
     $guestApi = apiEndpoint(new Guest());
-    $api = apiEndpoint(new Guest());
+    $fields = [['key' => 'company_number', 'label' => 'Company number', 'type' => 'text', 'required' => false, 'syntax' => 'Six digits']];
+    $tld = new Tld();
+    $tld->setAdditionalFields([$fields[0] + ['pattern' => '[0-9]{6}']]);
 
     $tldRepo = Mockery::mock(TldRepository::class);
     $tldRepo->shouldReceive('findBy')
         ->atLeast()->once()
-        ->andReturn([new Tld()]);
+        ->andReturn([$tld]);
     $tldRepo->shouldIgnoreMissing();
 
     $serviceMock = Mockery::mock(Service::class);
@@ -47,7 +49,10 @@ test('gets tlds', function (): void {
 
     $result = $guestApi->tlds([]);
     expect($result)->toBeArray();
-    expect($result[0])->toBeArray();
+    expect($result[0])->not->toHaveKey('additional_fields');
+
+    $result = $guestApi->tlds(['include_additional_fields' => true]);
+    expect($result[0]['additional_fields'])->toBe($fields);
 });
 
 test('gets pricing', function (): void {
