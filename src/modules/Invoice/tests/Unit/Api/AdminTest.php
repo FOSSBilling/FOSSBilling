@@ -46,6 +46,29 @@ test('gets dependency injection container', function (): void {
     expect($getDi)->toBe($di);
 });
 
+test('gets aged receivables with permission to view invoices', function (bool $allowed): void {
+    $report = ['as_of' => '2026-12-15', 'currencies' => [], 'unresolved' => []];
+    $staff = Mockery::mock(Box\Mod\Staff\Service::class);
+    $permission = $staff->shouldReceive('checkPermissionsAndThrowException')->once()->withSomeOfArgs('invoice', 'view');
+    if (!$allowed) {
+        $permission->andThrow(new FOSSBilling\Core\Exception\InformationException('Not allowed', [], 403));
+    }
+    $service = Mockery::mock(Service::class);
+    $service->shouldReceive('getAgedReceivables')->times($allowed ? 1 : 0)->andReturn($report);
+
+    $api = apiEndpoint(new Admin());
+    $di = container();
+    $di['mod_service'] = $di->protect(static fn (): object => $staff);
+    $api->setDi($di);
+    $api->setService($service);
+
+    if ($allowed) {
+        expect($api->get_aged_receivables())->toBe($report);
+    } else {
+        expect(fn () => $api->get_aged_receivables())->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Not allowed');
+    }
+})->with([true, false]);
+
 test('gets invoice list', function (): void {
     $api = apiEndpoint(new Admin());
     $identity = \Tests\Helpers\admin();
