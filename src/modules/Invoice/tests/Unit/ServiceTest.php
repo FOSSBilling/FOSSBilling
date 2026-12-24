@@ -52,6 +52,7 @@ use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendReminderEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendRemindersEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceUpdateEvent;
 use Box\Mod\Invoice\Event\BeforeInvoiceIsDueEvent;
+use Box\Mod\Invoice\Event\BeforeInvoicePdfRenderEvent;
 use Box\Mod\Invoice\Repository\InvoiceCreditRepository;
 use Box\Mod\Invoice\Repository\InvoiceEventRepository;
 use Box\Mod\Invoice\Repository\InvoiceItemRepository;
@@ -6236,6 +6237,37 @@ test('getInvoicePdfAttachment returns null when the setting is disabled', functi
     expect($service->getInvoicePdfAttachment($invoiceModel))->toBeNull();
 });
 
+test('an invoice PDF listener can supply the attachment without rendering', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 42]);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, false)->andReturn(['serie_nr' => '42']);
+    $service->shouldNotReceive('renderInvoicePdfContent');
+
+    $system = Mockery::mock(SystemService::class);
+    $system->shouldReceive('getParamValue')->with('invoice_email_attach_pdf')->andReturn(true);
+    $di = container();
+    $di['mod_service'] = $di->protect(static fn () => $system);
+    $di['event_dispatcher'] = new EventDispatcher();
+    $di['event_dispatcher']->addListener(BeforeInvoicePdfRenderEvent::class, static function (BeforeInvoicePdfRenderEvent $event): void {
+        expect($event->invoiceId)->toBe(42);
+        $event->setContent('%PDF-1.4 supplied');
+    });
+    $di['event_dispatcher']->addListener(BeforeInvoicePdfRenderEvent::class, static function (): void {
+        throw new LogicException('A PDF has already been supplied.');
+    });
+    $service->setDi($di);
+
+    expect($service->getInvoicePdfAttachment($invoice))->toBe([
+        'content' => '%PDF-1.4 supplied',
+        'name' => '42.pdf',
+        'mime' => 'application/pdf',
+    ]);
+});
+
+test('an invoice PDF listener cannot supply empty content', function (): void {
+    (new BeforeInvoicePdfRenderEvent(42))->setContent('');
+})->throws(InvalidArgumentException::class);
+
 test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
 
@@ -6246,6 +6278,7 @@ test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', f
         ->andReturn(true);
 
     $di = container();
+    $di['event_dispatcher'] = new EventDispatcher();
     $di['mod_service'] = $di->protect(fn ($name) => match ($name) {
         'system' => $systemService,
         default => throw new RuntimeException("Unexpected service: {$name}"),
