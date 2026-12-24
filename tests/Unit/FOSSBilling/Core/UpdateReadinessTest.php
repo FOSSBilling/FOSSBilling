@@ -26,6 +26,24 @@ test('a writable installation with native ZIP support is ready to update', funct
     expect($result)->toBe(['can_update' => true, 'issues' => []]);
 });
 
+test('update readiness only requires uploads in the configured data directory', function (): void {
+    $data = $this->root . '-external';
+    $this->filesystem->rename($this->root . '/data', $data);
+
+    try {
+        $check = new ReadinessCheck($this->root, $data, $this->root . '/config.php');
+        expect($check->check())->toBe(['can_update' => true, 'issues' => []]);
+
+        $this->filesystem->remove($data . '/uploads');
+        $result = $check->check();
+        expect($result['can_update'])->toBeFalse()
+            ->and($result['issues'])->toHaveCount(1)
+            ->and($result['issues'][0]['path'])->toBe($data . '/uploads');
+    } finally {
+        $this->filesystem->remove($data);
+    }
+});
+
 test('update readiness reports missing ZIP support', function (): void {
     // Keep the function override out of the main test process.
     $code = <<<'PHP'
