@@ -18,11 +18,12 @@ Interrupted patches are designed to resume on retry. This does not roll back a
 partially extracted archive: restore a backup or replace the application files
 with a complete verified release if extraction itself was interrupted.
 
-The PHP ZIP extension must be enabled. The existing `data/uploads` directory
-under the application root must be writable for the bootstrap coordination lock,
-including installations using a custom `path_data`. The configured data directory
-must also be writable for finalization state and its lock. Do not delete or
-replace either runtime lock file while application processes are running.
+The PHP ZIP extension must be enabled. The configured `path_data/uploads`
+directory must be writable for the bootstrap coordination lock. It defaults to
+`data/uploads` under the application root, and the same configured lock file is
+used by bootstrap readers and the updater's exclusive lock. The configured data
+directory must also be writable for finalization state and its lock. Do not
+delete or replace either runtime lock file while application processes are running.
 
 Every web, CLI and cron process must load the application bootstrap and share the
 same lock storage with working advisory-lock semantics. Built-in coordination

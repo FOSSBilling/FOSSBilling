@@ -12,6 +12,13 @@ final class RuntimeLock
 
     /** @var array<string, resource> */
     private static array $readers = [];
+    /** @var array<string, string> */
+    private static array $lockPaths = [];
+
+    public static function pathForData(string $dataPath): string
+    {
+        return rtrim($dataPath, '/\\') . '/uploads/.update-runtime.lock';
+    }
 
     /**
      * Claim a fresh or abandoned extraction marker without unlinking another
@@ -53,12 +60,13 @@ final class RuntimeLock
     }
 
     /** @param resource|null $bootstrapLock Already-held bootstrap reader, transferred to this class. */
-    public static function acquire(string $root, mixed $bootstrapLock = null): void
+    public static function acquire(string $root, mixed $bootstrapLock = null, ?string $lockPath = null): void
     {
         if (isset(self::$readers[$root])) {
             return;
         }
-        $handle = $bootstrapLock ?? @fopen($root . '/' . self::FILENAME, 'c');
+        $lockPath ??= $root . '/' . self::FILENAME;
+        $handle = $bootstrapLock ?? @fopen($lockPath, 'c');
         if ($handle === false || !flock($handle, LOCK_SH)) {
             if (is_resource($handle)) {
                 fclose($handle);
@@ -67,6 +75,7 @@ final class RuntimeLock
             throw new \RuntimeException('Unable to acquire the application update lock.');
         }
         self::$readers[$root] = $handle;
+        self::$lockPaths[$root] = $lockPath;
     }
 
     /** Older coordination releases retain this reader until process shutdown. */
@@ -99,7 +108,8 @@ final class RuntimeLock
     public static function exclusively(string $root, \Closure $callback, float $timeout = 30): mixed
     {
         $held = isset(self::$readers[$root]);
-        $handle = $held ? self::$readers[$root] : @fopen($root . '/' . self::FILENAME, 'c');
+        $lockPath = self::$lockPaths[$root] ?? $root . '/' . self::FILENAME;
+        $handle = $held ? self::$readers[$root] : @fopen($lockPath, 'c');
         if ($handle === false) {
             throw new \RuntimeException('Unable to acquire the application update lock.');
         }

@@ -63,6 +63,59 @@ test('an interrupted extraction blocks bootstrap before Composer without expirin
     }
 });
 
+test('bootstrap locks the configured data path before Composer', function (bool $externalDataPath): void {
+    $root = sys_get_temp_dir() . '/fb-runtime-lock-bootstrap-' . bin2hex(random_bytes(6));
+    $dataPath = $externalDataPath ? $root . '-data' : $root . '/data';
+    $fs = new Filesystem();
+
+    try {
+        $fs->mkdir([$root . '/data/uploads', $dataPath . '/uploads', $root . '/vendor', $root . '/core/Update']);
+        $fs->copy(PATH_ROOT . '/load.php', $root . '/load.php');
+        $fs->copy(PATH_ROOT . '/core/Update/RuntimeLock.php', $root . '/core/Update/RuntimeLock.php');
+        $fs->dumpFile($root . '/config.php', '<?php return ' . var_export(['path_data' => $dataPath], true) . ';');
+        $fs->dumpFile($root . '/vendor/autoload.php', '<?php file_put_contents(__DIR__ . "/../autoloaded", "ready"); exit(0);');
+        $process = new Process([PHP_BINARY, $root . '/load.php'], env: ['APP_ENV' => 'prod']);
+        $process->mustRun();
+
+        expect($fs->exists($dataPath . '/uploads/.update-runtime.lock'))->toBeTrue()
+            ->and($fs->exists($root . '/autoloaded'))->toBeTrue();
+        if ($externalDataPath) {
+            expect($fs->exists($root . '/data/uploads/.update-runtime.lock'))->toBeFalse();
+        }
+    } finally {
+        $fs->remove([$root, $root . '-data']);
+    }
+})->with([
+    'default data path' => [false],
+    'external data path' => [true],
+]);
+
+test('exclusive updater lock coordinates on the configured bootstrap inode', function (): void {
+    $root = sys_get_temp_dir() . '/fb-runtime-lock-exclusive-' . bin2hex(random_bytes(6));
+    $dataPath = $root . '-data';
+    $lockPath = FOSSBilling\Core\Update\RuntimeLock::pathForData($dataPath);
+    $fs = new Filesystem();
+    $fs->mkdir(dirname($lockPath));
+    $probe = fopen($lockPath, 'c');
+
+    try {
+        FOSSBilling\Core\Update\RuntimeLock::acquire($root, fopen($lockPath, 'c'), $lockPath);
+        expect(flock($probe, LOCK_EX | LOCK_NB))->toBeFalse();
+        FOSSBilling\Core\Update\RuntimeLock::exclusively($root, static function () use ($probe): void {
+            expect(flock($probe, LOCK_EX | LOCK_NB))->toBeFalse();
+        });
+        expect(flock($probe, LOCK_EX | LOCK_NB))->toBeFalse();
+        FOSSBilling\Core\Update\RuntimeLock::release($root);
+        expect(flock($probe, LOCK_EX | LOCK_NB))->toBeTrue();
+    } finally {
+        FOSSBilling\Core\Update\RuntimeLock::release($root);
+        if (is_resource($probe)) {
+            fclose($probe);
+        }
+        $fs->remove([$root, $dataPath]);
+    }
+});
+
 test('old updater work retains the finalization reader after the extraction gate is released', function (): void {
     $root = sys_get_temp_dir() . '/fb-finalization-handoff-' . bin2hex(random_bytes(6));
     $fs = new Filesystem();

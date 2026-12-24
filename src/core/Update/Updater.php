@@ -542,14 +542,25 @@ class Updater implements InjectionAwareInterface
             }
         }
 
-        $canonical = strtolower(implode('/', array_filter(array_map(static fn (string $segment): string => rtrim($segment, ' .'), $segments), static fn (string $segment): bool => $segment !== '')));
+        $canonicalize = static fn (string $path): string => strtolower(implode('/', array_filter(
+            array_map(static fn (string $segment): string => rtrim($segment, ' .'), explode('/', $path)),
+            static fn (string $segment): bool => $segment !== '',
+        )));
+        $canonical = $canonicalize($normalized);
 
         // A release must never replace live lock inodes, finalization state,
         // or an installation's configuration and encryption key.
-        return !in_array($canonical, [
+        $protectedPaths = [
             '.update-lock', RuntimeLock::FILENAME, RuntimeLock::EXTRACTION_MARKER_FILENAME,
             'data/update-finalization.lock', 'data/update-finalization.json',
             'config.php', 'config.old.php',
-        ], true);
+        ];
+        $rootPath = strtolower(rtrim(str_replace('\\', '/', PATH_ROOT), '/') . '/');
+        $runtimeLockPath = strtolower(str_replace('\\', '/', RuntimeLock::pathForData(PATH_DATA)));
+        if (str_starts_with($runtimeLockPath, $rootPath)) {
+            $protectedPaths[] = $canonicalize(substr($runtimeLockPath, strlen($rootPath)));
+        }
+
+        return !in_array($canonical, $protectedPaths, true);
     }
 }

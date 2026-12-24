@@ -282,6 +282,20 @@ function blockWhileCoreUpdateIsRunning(bool $runtimeBusy = false): void
     exit;
 }
 
+function getBootstrapDataPath(): string
+{
+    $defaultDataPath = PATH_ROOT . DIRECTORY_SEPARATOR . 'data';
+    $configPath = PATH_CONFIG;
+    if (!is_file($configPath)) {
+        return $defaultDataPath;
+    }
+
+    $config = include $configPath;
+    $dataPath = is_array($config) ? ($config['path_data'] ?? null) : null;
+
+    return is_string($dataPath) && $dataPath !== '' ? $dataPath : $defaultDataPath;
+}
+
 /*
  * Pre-initialization.
  */
@@ -289,13 +303,26 @@ function preInit(): void
 {
     // Define root path.
     define('PATH_ROOT', __DIR__);
+    $testConfigRoot = PHP_SAPI === 'cli' && getenv('APP_ENV') === 'test' && defined('PATH_TEST_RUNTIME')
+        ? PATH_TEST_RUNTIME
+        : PATH_ROOT;
+    define('PATH_CONFIG', $testConfigRoot . DIRECTORY_SEPARATOR . 'config.php');
 
     blockWhileCoreUpdateIsRunning();
     // Lock before loading even the helper: an update may replace its API too.
     // Keep this bootstrap-safe literal in sync with RuntimeLock::FILENAME.
     $bootstrapLock = null;
+    $bootstrapLockPath = null;
+    $bootstrapConfigError = null;
     if (getenv('APP_ENV') !== 'test') {
-        $bootstrapLock = @fopen(PATH_ROOT . '/data/uploads/.update-runtime.lock', 'c');
+        try {
+            $bootstrapDataPath = getBootstrapDataPath();
+        } catch (Throwable $e) {
+            $bootstrapConfigError = $e;
+            $bootstrapDataPath = PATH_ROOT . DIRECTORY_SEPARATOR . 'data';
+        }
+        $bootstrapLockPath = $bootstrapDataPath . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . '.update-runtime.lock';
+        $bootstrapLock = @fopen($bootstrapLockPath, 'c');
         if ($bootstrapLock === false) {
             throw new RuntimeException('Unable to acquire the application update lock.');
         }
@@ -310,9 +337,10 @@ function preInit(): void
         }
         blockWhileCoreUpdateIsRunning();
     }
+    $GLOBALS['bootstrapConfigError'] = $bootstrapConfigError;
     require_once PATH_ROOT . '/core/Update/RuntimeLock.php';
     if (is_resource($bootstrapLock)) {
-        FOSSBilling\Core\Update\RuntimeLock::acquire(PATH_ROOT, $bootstrapLock);
+        FOSSBilling\Core\Update\RuntimeLock::acquire(PATH_ROOT, $bootstrapLock, $bootstrapLockPath);
     }
 
     // Check vendor folder exists and load Composer autoloader.
@@ -338,7 +366,6 @@ function preInit(): void
         (new Filesystem())->mkdir($pathUploads, 0o755);
     }
     define('PATH_UPLOADS', $pathUploads);
-    define('PATH_CONFIG', Path::join($testRuntime ?? PATH_ROOT, 'config.php'));
 
     // Load required FOSSBilling libraries.
     require Path::join(PATH_CORE, 'Http', 'ErrorPage.php');
@@ -362,6 +389,11 @@ function init(): void
     // Define custom error handlers.
     set_exception_handler(exceptionHandler(...));
     set_error_handler(errorHandler(...));
+
+    global $bootstrapConfigError;
+    if ($bootstrapConfigError instanceof Throwable) {
+        throw $bootstrapConfigError;
+    }
 
     // Initialize required Symfony components.
     global $filesystem, $request;
