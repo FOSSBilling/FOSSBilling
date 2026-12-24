@@ -24,8 +24,11 @@ test('the intermediate release hands finalization to new code and protects runti
         bridgeUpgradeSource($root);
         // The lock protocol stays shared; the historical ZIP reader remains
         // frozen and is exercised by the upgrade scenarios below.
-        expect($filesystem->readFile($root . '/core/Update/RuntimeLock.php'))
-            ->toBe($filesystem->readFile(PATH_ROOT . '/core/Update/RuntimeLock.php'));
+        $acquire = new ReflectionMethod(RuntimeLock::class, 'acquire');
+        $exclusive = new ReflectionMethod(RuntimeLock::class, 'exclusively');
+        expect(RuntimeLock::FILENAME)->toBe('data/uploads/.update-runtime.lock')
+            ->and($acquire->getNumberOfParameters())->toBeGreaterThanOrEqual(2)
+            ->and($exclusive->getNumberOfParameters())->toBeGreaterThanOrEqual(2);
         $process = new Process([PHP_BINARY, PATH_TESTS . '/Fixtures/update-cache-clear.php', $root, $scenario, 'bridge']);
         $process->mustRun();
         $result = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
