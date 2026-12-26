@@ -90,6 +90,7 @@ test('bootstrap cannot load application classes while extraction owns the select
     $process = new Process([PHP_BINARY, '-d', 'display_errors=stderr', '-r', 'file_put_contents($argv[1] . "/entering", "ready"); require $argv[1] . "/load.php";', $root], env: ['APP_ENV' => 'prod']);
 
     $process->setTimeout(5);
+    $legacyReader = null;
 
     try {
         RuntimeLock::exclusively($root, function () use ($process, $root, $helperSource, $filesystem): void {
@@ -102,9 +103,23 @@ test('bootstrap cannot load application classes while extraction owns the select
                 ->and(is_file($root . '/helper-loaded'))->toBeFalse();
             $filesystem->dumpFile($root . '/core/Update/RuntimeLock.php', $helperSource . PHP_EOL . 'file_put_contents(__DIR__ . "/../../helper-loaded", "new");');
         });
+        if (!$rootLockSelected) {
+            $legacyReader = fopen($root . '/' . RuntimeLock::FILENAME, 'c');
+            expect(flock($legacyReader, LOCK_SH))->toBeTrue();
+        }
         $process->mustRun();
         expect($process->isSuccessful())->toBeTrue()->and(is_file($root . '/autoloaded'))->toBeTrue()
             ->and($filesystem->readFile($root . '/helper-loaded'))->toBe('new');
+
+        if (is_resource($legacyReader)) {
+            expect(RuntimeLock::filename($root))->toBe(RuntimeLock::ROOT_FILENAME)
+                ->and(fn () => RuntimeLock::exclusively($root, fn () => throw new LogicException('Must drain the legacy reader'), 0.02))
+                ->toThrow(RuntimeException::class, 'still finishing');
+            flock($legacyReader, LOCK_UN);
+            RuntimeLock::exclusively($root, function () use ($legacyReader): void {
+                expect(flock($legacyReader, LOCK_SH | LOCK_NB))->toBeFalse();
+            });
+        }
 
         if ($rootLockSelected) {
             expect($filesystem->exists($root . '/' . RuntimeLock::FILENAME))->toBeFalse();
@@ -117,19 +132,25 @@ test('bootstrap cannot load application classes while extraction owns the select
         }
     } finally {
         $process->stop();
+        if (is_resource($legacyReader)) {
+            fclose($legacyReader);
+        }
         $filesystem->remove($root);
     }
-})->with(['legacy lock' => [false], 'root lock after cutover' => [true]]);
+})->with(['automatic promotion' => [false], 'root lock already selected' => [true]]);
 
-test('read-only code boots with a provisioned root lock and cannot use it for extraction', function (): void {
+test('read-only code can bootstrap with either lock layout and cannot update in place', function (bool $rootLockSelected): void {
     $root = sys_get_temp_dir() . '/fb-read-only-update-' . bin2hex(random_bytes(6));
-    $lockPath = $root . '/' . RuntimeLock::ROOT_FILENAME;
+    $lockFilename = $rootLockSelected ? RuntimeLock::ROOT_FILENAME : RuntimeLock::FILENAME;
+    $lockPath = $root . '/' . $lockFilename;
     $filesystem = new Filesystem();
-    $filesystem->mkdir([$root . '/core/Update', $root . '/vendor']);
+    $filesystem->mkdir([$root . '/core/Update', $root . '/vendor', dirname($lockPath)]);
     $filesystem->copy(PATH_ROOT . '/load.php', $root . '/load.php');
     $filesystem->copy(PATH_ROOT . '/core/Update/RuntimeLock.php', $root . '/core/Update/RuntimeLock.php');
     $filesystem->touch($lockPath);
-    $filesystem->touch($root . '/' . RuntimeLock::LOCATION_MARKER);
+    if ($rootLockSelected) {
+        $filesystem->touch($root . '/' . RuntimeLock::LOCATION_MARKER);
+    }
     $filesystem->dumpFile($root . '/config.php', '<?php throw new LogicException("Config was loaded before Composer");');
     $filesystem->dumpFile($root . '/vendor/autoload.php', <<<'PHP'
         <?php
@@ -138,7 +159,8 @@ test('read-only code boots with a provisioned root lock and cannot use it for ex
         echo "booted\n";
         $check = new FOSSBilling\Core\Update\ReadinessCheck(PATH_ROOT, PATH_ROOT . '/data', PATH_ROOT . '/config.php');
         $blockedPaths = array_column($check->check()['issues'], 'path');
-        if (in_array(PATH_ROOT, $blockedPaths, true) && in_array(PATH_ROOT . '/.update-runtime.lock', $blockedPaths, true)) {
+        $lockFilename = FOSSBilling\Core\Update\RuntimeLock::filename(PATH_ROOT);
+        if (in_array(PATH_ROOT, $blockedPaths, true) && in_array(PATH_ROOT . '/' . $lockFilename, $blockedPaths, true)) {
             echo "in-place update blocked\n";
         }
         try {
@@ -164,12 +186,13 @@ test('read-only code boots with a provisioned root lock and cannot use it for ex
         $filesystem->chmod($root, 0o555);
         $process->mustRun();
         expect($process->getOutput())->toBe("booted\nin-place update blocked\nUnable to open the application update lock for writing.")
-            ->and($filesystem->exists($root . '/' . RuntimeLock::FILENAME))->toBeFalse();
+            ->and($filesystem->exists($root . '/' . RuntimeLock::LOCATION_MARKER))->toBe($rootLockSelected)
+            ->and($filesystem->exists($root . '/' . ($rootLockSelected ? RuntimeLock::FILENAME : RuntimeLock::ROOT_FILENAME)))->toBeFalse();
     } finally {
         $filesystem->chmod($root, 0o755);
         $filesystem->remove($root);
     }
-});
+})->with(['legacy lock fallback' => [false], 'root lock provisioned by deployment' => [true]]);
 
 test('stale marker takeover preserves its inode and excludes competing updaters', function (): void {
     $root = sys_get_temp_dir() . '/fb-marker-takeover-' . bin2hex(random_bytes(6));

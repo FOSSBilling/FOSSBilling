@@ -110,7 +110,8 @@ test('the current bootstrap waits on the bridge updater before cutover', functio
         $hold->close();
         expect($writer->wait())->toBe(0);
         $reader->mustRun();
-        expect($reader->getOutput())->toBe('booted');
+        expect($reader->getOutput())->toBe('booted')
+            ->and($filesystem->exists($root . '/' . RuntimeLock::LOCATION_MARKER))->toBeFalse();
     } finally {
         $hold->close();
         $reader->stop();

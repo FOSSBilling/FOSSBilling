@@ -20,6 +20,38 @@ final class RuntimeLock
         return file_exists($root . '/' . self::LOCATION_MARKER) ? self::ROOT_FILENAME : self::FILENAME;
     }
 
+    /** @param resource $legacyLock The legacy bootstrap handle, with its shared lock held. */
+    public static function promoteLegacyLock(string $root, mixed $legacyLock): void
+    {
+        $legacyPath = $root . '/' . self::FILENAME;
+        $rootPath = $root . '/' . self::ROOT_FILENAME;
+        if (!is_writable($root) || !is_file($legacyPath) || is_link($legacyPath) || is_link($rootPath)) {
+            return;
+        }
+
+        $opened = fstat($legacyLock);
+        if ($opened === false || $opened['ino'] === 0) {
+            return;
+        }
+
+        // Keep the legacy name so older code and the root path lock the same file.
+        // Separate mounts or filesystems without hard links continue using it.
+        if (!file_exists($rootPath) && (!function_exists('link') || !@link($legacyPath, $rootPath))) {
+            return;
+        }
+
+        clearstatcache(true, $rootPath);
+        $linked = @stat($rootPath);
+        if ($linked === false || $opened['dev'] !== $linked['dev'] || $opened['ino'] !== $linked['ino']) {
+            return;
+        }
+
+        $selector = @fopen($root . '/' . self::LOCATION_MARKER, 'x');
+        if ($selector !== false) {
+            fclose($selector);
+        }
+    }
+
     /** @return resource|false */
     private static function open(string $root, bool $allowReadOnly = false): mixed
     {

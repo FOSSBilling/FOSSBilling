@@ -294,6 +294,7 @@ function preInit(): void
     // Lock before loading even the helper: an update may replace its API too.
     // Keep this bootstrap-safe path selection in sync with RuntimeLock::filename().
     $bootstrapLock = null;
+    $rootLockSelected = false;
     if (getenv('APP_ENV') !== 'test') {
         $rootLockSelected = file_exists(PATH_ROOT . '/.update-lock-location');
         $lockPath = PATH_ROOT . ($rootLockSelected ? '/.update-runtime.lock' : '/data/uploads/.update-runtime.lock');
@@ -321,6 +322,9 @@ function preInit(): void
     require_once PATH_ROOT . '/core/Update/RuntimeLock.php';
     if (is_resource($bootstrapLock)) {
         FOSSBilling\Core\Update\RuntimeLock::acquire(PATH_ROOT, $bootstrapLock);
+        if (!$rootLockSelected) {
+            FOSSBilling\Core\Update\RuntimeLock::promoteLegacyLock(PATH_ROOT, $bootstrapLock);
+        }
     }
 
     // Check vendor folder exists and load Composer autoloader.

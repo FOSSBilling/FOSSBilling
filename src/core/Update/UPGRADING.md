@@ -31,26 +31,27 @@ coordinated rollout appropriate to their infrastructure.
 
 ## Using the application-root bootstrap lock
 
-By default, upgraded installations continue using `data/uploads/.update-runtime.lock`
-under the application root. A built-in upgrade keeps using this path unless the
-installation has already selected the root lock. The path is independent of
-`path_data`.
+On a writable installation, bootstrap selects `.update-runtime.lock` at the
+application root automatically when it can hard-link the existing
+`data/uploads/.update-runtime.lock` to it. Both paths then refer to the same file,
+so older processes keep coordinating with the new release. Keep the legacy
+name in place for compatibility. Bootstrap continues to use the legacy path
+when the application root is read-only or the filesystem cannot create the
+hard link. Both paths are independent of `path_data`.
 
-To select the application-root lock on a fresh deployment, provision
-`.update-runtime.lock` and `.update-lock-location` as empty regular files in the
-application root before serving traffic. For an existing installation,
-stop incoming web requests and scheduled jobs, let active web, CLI, cron and
-update processes finish, then provision the two files and resume work. If
-rolling back to a release that only understands the legacy path, drain processes
-again and remove `.update-lock-location`. Before starting that release, verify
-that PHP can open `data/uploads/.update-runtime.lock` for reading and writing
-under the application root. Restore the directory and lock file if needed.
+The Docker runtime image provisions the root lock and its selector. For other
+read-only deployments, provision `.update-runtime.lock` and
+`.update-lock-location` as regular files before mounting a fresh application
+tree read-only. If provisioning a separate root lock on an existing
+installation, drain web, CLI, cron and update processes before selecting it.
+Give PHP read access to the selected lock. Deploy replacement code through the
+deployment system when the built-in updater cannot write the application tree.
 
-On a read-only deployment, provision both files before mounting the code
-read-only and give PHP read access to them. Bootstrap can take a shared lock on a
-readable file. Deploy replacement code through the deployment system when the
-built-in updater cannot write the application tree. If the selector is present,
-the root lock must exist and be readable for bootstrap to proceed.
+To roll back to a release that only understands the legacy path after selecting
+a separate root lock, drain processes and remove `.update-lock-location`.
+Before starting that release, verify that PHP can open
+`data/uploads/.update-runtime.lock` for reading and writing under the application
+root. Restore the directory and lock file if needed.
 
 Replacing the code with a new version still requires FOSSBilling update
 finalization. Through completion, PHP must be able to back up and replace
