@@ -700,8 +700,8 @@ class Service implements InjectionAwareInterface
                     && isset($invoice['client']['id'])
                 ) {
                     $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id']);
+                    $this->extendInvoiceHashLifetime($invoiceModel);
                 }
-                $this->extendInvoiceHashLifetime($invoiceModel);
                 if ($event->retryOnFailure) {
                     $invoiceModel->setIssueNotificationState($invoiceModel->getIssueNotificationState() | 4);
                     $this->di['em']->flush();
@@ -2015,6 +2015,10 @@ class Service implements InjectionAwareInterface
 
             if (!$invoice->isIssued()) {
                 $invoice->setIssueNotificationState(!empty($data['deferred_issue_use_credits']) && !$invoice->isSubscriptionPaymentDraft() ? 1 : 2);
+                $notBefore = $data['issue_notification_not_before'] ?? null;
+                if ($notBefore instanceof \DateTimeImmutable) {
+                    $invoice->setIssueNotificationNotBefore($notBefore);
+                }
             }
             $invoice->setIssued(true);
             $this->di['em']->persist($invoice);
@@ -2185,6 +2189,7 @@ class Service implements InjectionAwareInterface
             // notification listener has successfully queued the email.
             $this->notifyInvoiceIssued($invoice, true);
             $invoice->setIssueNotificationState(0);
+            $invoice->setIssueNotificationNotBefore(null);
             $this->di['em']->flush();
         } finally {
             NamedLock::release($connection, $name);
@@ -2196,9 +2201,10 @@ class Service implements InjectionAwareInterface
     {
         $invoices = $this->getInvoiceRepository()->findBy(['issueNotificationState' => [1, 2, 5, 6]]);
         $invoiceIds = array_map(static fn (Invoice $invoice): int => (int) $invoice->getId(), $invoices);
-        $deferRenewalNotifications = $invoiceIds !== []
+        $now = new \DateTimeImmutable();
+        $holdScheduledNotifications = $invoiceIds !== []
             && !empty($this->di['is_cron'])
-            && !$this->isRenewalInvoiceSendTimeReached();
+            && $this->hasRenewalInvoiceSendTime();
         foreach ($invoiceIds as $invoiceId) {
             try {
                 // A prior failure may have replaced the manager and detached the selection.
@@ -2206,7 +2212,10 @@ class Service implements InjectionAwareInterface
                 if (!$invoice instanceof Invoice) {
                     continue;
                 }
-                if ($deferRenewalNotifications && $invoice->getCronRenewalExpiries() !== null) {
+                $notBefore = $invoice->getIssueNotificationNotBefore();
+                if ($holdScheduledNotifications && $notBefore !== null && $notBefore > $now) {
+                    $this->recoverDeferredRenewalCredit($invoice);
+
                     continue;
                 }
                 $this->notifyDeferredInvoiceIssued($invoice, true);
@@ -2219,6 +2228,19 @@ class Service implements InjectionAwareInterface
         }
 
         return true;
+    }
+
+    private function recoverDeferredRenewalCredit(Invoice $invoice): void
+    {
+        if (($invoice->getIssueNotificationState() & 3) !== 1
+            || $invoice->isSubscriptionPaymentDraft()
+            || $invoice->getStatus() !== Invoice::STATUS_UNPAID) {
+            return;
+        }
+
+        $this->tryPayWithCredits($invoice);
+        $invoice->setIssueNotificationState(($invoice->getIssueNotificationState() & ~1) | 2);
+        $this->di['em']->flush();
     }
 
     public function validatePaymentAmount(float $received, float $expected): void
@@ -6097,7 +6119,7 @@ class Service implements InjectionAwareInterface
         });
     }
 
-    private function retryUnissuedRenewalInvoices(bool $deferIssueEvent): void
+    private function retryUnissuedRenewalInvoices(?\DateTimeImmutable $notificationNotBefore): void
     {
         $ids = $this->di['em']->getConnection()->fetchFirstColumn(
             'SELECT DISTINCT i.id FROM invoice i INNER JOIN invoice_item ii ON ii.invoice_id = i.id WHERE EXISTS (SELECT 1 FROM client_order o WHERE o.unpaid_invoice_id = i.id) AND i.issued = :issued AND i.subscription_payment_draft = :issued AND i.status = :status AND ii.type = :type AND ii.task = :task ORDER BY i.id',
@@ -6108,7 +6130,12 @@ class Service implements InjectionAwareInterface
             try {
                 $invoice = $this->getInvoiceRepository()->find((int) $id);
                 if ($invoice instanceof Invoice) {
-                    $this->issueInvoice($invoice, ['use_credits' => true, 'deferred_issue_use_credits' => true, 'defer_issue_event' => $deferIssueEvent]);
+                    $this->issueInvoice($invoice, [
+                        'use_credits' => true,
+                        'deferred_issue_use_credits' => true,
+                        'defer_issue_event' => $notificationNotBefore !== null,
+                        'issue_notification_not_before' => $notificationNotBefore,
+                    ]);
                 }
             } catch (\Throwable $e) {
                 $this->di['logger']->warning('Could not issue renewal draft #{id}: {message}', ['id' => $id, 'message' => $e->getMessage()]);
@@ -6123,9 +6150,9 @@ class Service implements InjectionAwareInterface
     {
         // Issue renewals on schedule so orders keep their payment path; only
         // the automatic invoice-created notification waits for the send time.
-        $deferIssueEvent = !empty($this->di['is_cron']) && !$this->isRenewalInvoiceSendTimeReached();
+        $notificationNotBefore = !empty($this->di['is_cron']) ? $this->getRenewalInvoiceNotificationNotBefore() : null;
 
-        $this->retryUnissuedRenewalInvoices($deferIssueEvent);
+        $this->retryUnissuedRenewalInvoices($notificationNotBefore);
         $orderService = $this->di['mod_service']('Order');
         $orders = $orderService->getSoonExpiringActiveOrders();
 
@@ -6169,7 +6196,13 @@ class Service implements InjectionAwareInterface
             if (!$mergeable) {
                 try {
                     $invoice = $this->generateForOrder($model, expectedMergeKey: $mergeKey);
-                    $this->issueInvoice($invoice, ['id' => $invoice->getId(), 'use_credits' => true, 'deferred_issue_use_credits' => true, 'defer_issue_event' => $deferIssueEvent]);
+                    $this->issueInvoice($invoice, [
+                        'id' => $invoice->getId(),
+                        'use_credits' => true,
+                        'deferred_issue_use_credits' => true,
+                        'defer_issue_event' => $notificationNotBefore !== null,
+                        'issue_notification_not_before' => $notificationNotBefore,
+                    ]);
                 } catch (\Exception $e) {
                     $this->di['logger']->warning($e->getMessage());
                 }
@@ -6232,7 +6265,13 @@ class Service implements InjectionAwareInterface
                     if (!$invoice instanceof Invoice) {
                         continue;
                     }
-                    $this->issueInvoice($invoice, ['id' => $invoice->getId(), 'use_credits' => true, 'deferred_issue_use_credits' => true, 'defer_issue_event' => $deferIssueEvent]);
+                    $this->issueInvoice($invoice, [
+                        'id' => $invoice->getId(),
+                        'use_credits' => true,
+                        'deferred_issue_use_credits' => true,
+                        'defer_issue_event' => $notificationNotBefore !== null,
+                        'issue_notification_not_before' => $notificationNotBefore,
+                    ]);
                 } catch (\Exception $e) {
                     $this->di['logger']->warning($e->getMessage());
                 }
@@ -6900,8 +6939,7 @@ class Service implements InjectionAwareInterface
     /**
      * Whether automatic reminders may be sent yet today. An empty or invalid
      * `invoice_reminder_send_time` means disabled (legacy behavior); otherwise
-     * true once local time reaches `HH:MM` or the next cron catches that time
-     * after midnight.
+     * true once local time reaches `HH:MM`.
      */
     public function isReminderSendTimeReached(?\DateTimeImmutable $now = null): bool
     {
@@ -6909,10 +6947,8 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * Whether automatic renewal invoice emails may be sent yet today. An empty
-     * or invalid `invoice_renewal_send_time` means disabled (legacy behavior);
-     * otherwise true once local time reaches `HH:MM` or the next cron catches
-     * that time after midnight.
+     * Whether the configured renewal invoice email send time has been reached.
+     * An empty or invalid `invoice_renewal_send_time` imposes no restriction.
      */
     public function isRenewalInvoiceSendTimeReached(?\DateTimeImmutable $now = null): bool
     {
@@ -6920,61 +6956,67 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * Whether a configured HH:MM send time has been reached. A time that fell
-     * between the previous and current cron runs also counts as reached, so a
-     * schedule whose last tick is before midnight still catches a missed
-     * window after midnight instead of deferring forever.
+     * The next renewal notification send time for a newly issued invoice, or
+     * null when delivery should happen immediately. Persisting this on the
+     * invoice keeps later delivery independent of Cron completion timestamps.
      */
+    public function getRenewalInvoiceNotificationNotBefore(?\DateTimeImmutable $now = null): ?\DateTimeImmutable
+    {
+        $configured = $this->getConfiguredSendTime('invoice_renewal_send_time');
+        if ($configured === null) {
+            return null;
+        }
+
+        [$hour, $minute] = $configured;
+        $now ??= new \DateTimeImmutable();
+        $nowMinutes = ((int) $now->format('H')) * 60 + ((int) $now->format('i'));
+        if ($nowMinutes >= $hour * 60 + $minute) {
+            return null;
+        }
+
+        return $now->setTime($hour, $minute);
+    }
+
+    private function hasRenewalInvoiceSendTime(): bool
+    {
+        return $this->getConfiguredSendTime('invoice_renewal_send_time') !== null;
+    }
+
     private function isSendTimeReached(string $param, ?\DateTimeImmutable $now): bool
+    {
+        $configured = $this->getConfiguredSendTime($param);
+        if ($configured === null) {
+            return true;
+        }
+
+        [$hour, $minute] = $configured;
+        $now ??= new \DateTimeImmutable();
+
+        return ((int) $now->format('H')) * 60 + ((int) $now->format('i')) >= $hour * 60 + $minute;
+    }
+
+    /** @return array{int, int}|null */
+    private function getConfiguredSendTime(string $param): ?array
     {
         try {
             $systemService = $this->di['mod_service']('system');
             $configured = $systemService->getParamValue($param, '');
         } catch (\Throwable) {
-            return true;
+            return null;
         }
 
         $configured = trim((string) ($configured ?? ''));
-        if ($configured === '') {
-            return true;
-        }
-
-        if (!preg_match('/^(\d{1,2}):(\d{2})$/', $configured, $matches)) {
-            return true;
+        if ($configured === '' || !preg_match('/^(\d{1,2}):(\d{2})$/', $configured, $matches)) {
+            return null;
         }
 
         $hour = (int) $matches[1];
         $minute = (int) $matches[2];
         if ($hour > 23 || $minute > 59) {
-            return true;
+            return null;
         }
 
-        $now ??= new \DateTimeImmutable();
-
-        $nowMinutes = ((int) $now->format('H')) * 60 + ((int) $now->format('i'));
-        if ($nowMinutes >= $hour * 60 + $minute) {
-            return true;
-        }
-
-        try {
-            $lastCron = $systemService->getParamValue('last_cron_exec', '');
-        } catch (\Throwable) {
-            return false;
-        }
-        if (!is_string($lastCron) || trim($lastCron) === '') {
-            return false;
-        }
-        $lastCronTimestamp = strtotime($lastCron);
-        if ($lastCronTimestamp === false) {
-            return false;
-        }
-
-        $scheduledAt = $now->setTime($hour, $minute);
-        if ($scheduledAt > $now) {
-            $scheduledAt = $scheduledAt->modify('-1 day');
-        }
-
-        return (new \DateTimeImmutable())->setTimestamp($lastCronTimestamp) < $scheduledAt;
+        return [$hour, $minute];
     }
 
     private function _isAutoIssued(): bool
