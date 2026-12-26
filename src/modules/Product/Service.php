@@ -346,14 +346,9 @@ class Service implements InjectionAwareInterface
         // cannot reopen admin-controlled product config keys, including
         // service-read keys that are absent from the stored product config.
         if (method_exists($service, 'clientSettableConfigKeys')) {
-            $adminControlledKeys = array_keys($product->getConfig() ?? []);
-            if (method_exists($service, 'adminControlledConfigKeys')) {
-                $adminControlledKeys = array_merge($adminControlledKeys, $service->adminControlledConfigKeys());
-            }
-
             $allowedKeys = array_merge(
                 $service->clientSettableConfigKeys(),
-                array_diff($this->getOrderFormFieldNames($product), $adminControlledKeys)
+                array_diff($this->getOrderFormFieldNames($product), $this->getAdminControlledConfigKeys($product, $service))
             );
             $config = $this->stripUnauthorizedConfigKeys($config, $allowedKeys);
         }
@@ -381,13 +376,20 @@ class Service implements InjectionAwareInterface
      */
     private function getOrderFormFieldNames(Product $product): array
     {
-        $formId = $product->getFormId();
+        return $this->getFormFieldNames($product->getFormId());
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getFormFieldNames(?int $formId): array
+    {
         if (!$formId) {
             return [];
         }
 
         try {
-            $form = $this->di['mod_service']('formbuilder')->getForm((int) $formId);
+            $form = $this->di['mod_service']('formbuilder')->getForm($formId);
         } catch (\FOSSBilling\Core\Exception\InformationException) {
             return [];
         }
@@ -396,6 +398,84 @@ class Service implements InjectionAwareInterface
             fn (array $field): mixed => $field['name'] ?? null,
             $form['fields'] ?? []
         ), is_string(...)));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getAdminControlledConfigKeys(Product $product, object $service): array
+    {
+        $keys = array_map(strval(...), array_keys($product->getConfig() ?? []));
+        if (method_exists($service, 'adminControlledConfigKeys')) {
+            $keys = array_merge($keys, $service->adminControlledConfigKeys());
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * Reject an attached order form whose fields collide with admin-controlled
+     * product config keys, since those answers would be stripped at cart time.
+     *
+     * @throws \FOSSBilling\Core\Exception\InformationException
+     */
+    public function assertOrderFormFieldsCompatible(Product $product): void
+    {
+        $formId = $product->getFormId();
+        if (!$formId) {
+            return;
+        }
+
+        $conflicts = $this->findConflictingFormFieldNames($product, $this->getFormFieldNames((int) $formId));
+        if ($conflicts !== []) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Order form fields conflict with product configuration keys: :fields', [':fields' => implode(', ', $conflicts)]);
+        }
+    }
+
+    /**
+     * Reject a form field name that collides with an admin-controlled config
+     * key of any product currently using the form.
+     *
+     * @throws \FOSSBilling\Core\Exception\InformationException
+     */
+    public function assertFormFieldNameCompatible(int $formId, string $fieldName): void
+    {
+        $products = $this->getProductRepository()->findBy(['formId' => $formId]);
+        if (!is_array($products)) {
+            return;
+        }
+
+        foreach ($products as $product) {
+            if (!$product instanceof Product) {
+                continue;
+            }
+
+            if ($this->findConflictingFormFieldNames($product, [$fieldName]) === []) {
+                continue;
+            }
+
+            throw new \FOSSBilling\Core\Exception\InformationException('Field name ":field" conflicts with a configuration key of product ":product".', [':field' => $fieldName, ':product' => (string) $product->getTitle()]);
+        }
+    }
+
+    /**
+     * @param list<string> $fieldNames
+     *
+     * @return list<string>
+     */
+    private function findConflictingFormFieldNames(Product $product, array $fieldNames, ?object $service = null): array
+    {
+        $type = $product->getType();
+        if ($type === null || $type === '') {
+            return [];
+        }
+
+        $service ??= $this->getProductModuleService($product);
+        if (!method_exists($service, 'clientSettableConfigKeys')) {
+            return [];
+        }
+
+        return array_values(array_intersect($fieldNames, $this->getAdminControlledConfigKeys($product, $service)));
     }
 
     /**
@@ -582,6 +662,8 @@ class Service implements InjectionAwareInterface
         $model->setPlugin($data['plugin'] ?? $model->getPlugin());
         $model->setUpdatedAt(new \DateTimeImmutable());
 
+        $this->assertOrderFormFieldsCompatible($model);
+
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated product #{model_id} configuration', ['model_id' => $model->getId()]);
@@ -632,6 +714,7 @@ class Service implements InjectionAwareInterface
 
         $model->setConfig($config);
         $model->setUpdatedAt(new \DateTimeImmutable());
+        $this->assertOrderFormFieldsCompatible($model);
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated product #{model_id} configuration', ['model_id' => $model->getId()]);

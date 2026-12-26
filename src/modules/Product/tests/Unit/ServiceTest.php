@@ -3448,6 +3448,142 @@ test('prepareCartProductConfig does not let form fields override admin-controlle
         ->and($result)->not->toHaveKey('validate_ip');
 });
 
+test('assertOrderFormFieldsCompatible rejects an order form with conflicting field names', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return [
+                'id' => $formId,
+                'fields' => [
+                    ['name' => 'end_user'],
+                    ['name' => 'validate_ip'],
+                ],
+            ];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->assertOrderFormFieldsCompatible($product))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order form fields conflict with product configuration keys: validate_ip');
+});
+
+test('assertOrderFormFieldsCompatible accepts an order form with client-settable fields', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'end_user']]];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->assertOrderFormFieldsCompatible($product))
+        ->not->toThrow(Throwable::class);
+});
+
+test('assertFormFieldNameCompatible rejects a field colliding with an attached product config', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setTitle('License Product')
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('findBy')->once()->with(['formId' => 5])->andReturn([$product]);
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->assertFormFieldNameCompatible(5, 'validate_ip'))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "validate_ip" conflicts with a configuration key of product "License Product".');
+});
+
+test('updateProduct rejects attaching a form with conflicting field names', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setConfig(['plugin' => 'Simple']);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'validate_ip']]];
+        }
+    };
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->updateProduct($product, ['form_id' => 5]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order form fields conflict with product configuration keys: validate_ip');
+});
+
+test('updateConfig rejects adding a config key that conflicts with an attached form field', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig([]);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'end_user']]];
+        }
+    };
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->updateConfig($product, ['new_config_name' => 'end_user', 'new_config_value' => 'ACME']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order form fields conflict with product configuration keys: end_user');
+});
+
 test('enrich promo redemption builds invoice serie_nr from serie and nr', function (): void {
     $service = new Service();
 
