@@ -26,6 +26,11 @@ $content = $scenario === 'extraction_failure' ? 'invalid zip' : Tests\Helpers\zi
 if ($scenario === 'protected_runtime') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/.update-runtime.lock' => 'must not replace']);
 }
+if ($scenario === 'uploads_creation_failure') {
+    $filesystem->remove(PATH_DATA . '/uploads');
+    $filesystem->dumpFile(PATH_DATA . '/uploads', 'blocks directory creation');
+    $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/index.html' => 'uploads']);
+}
 if ($scenario === 'partial_extraction') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'blocked.txt' => 'cannot replace symlink']);
     $filesystem->dumpFile(PATH_ROOT . '/target.txt', 'original');

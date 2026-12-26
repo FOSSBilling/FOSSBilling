@@ -51,7 +51,7 @@ test('native extraction restores archived and default modes despite a restrictiv
     $umask = umask(0o077);
 
     try {
-        (new ZipExtractor())->extract($this->archive, $this->destination, $this->validate);
+        (new ZipExtractor())->extract($this->archive, $this->destination, $this->validate, prepareDirectory: 'private');
     } finally {
         umask($umask);
     }

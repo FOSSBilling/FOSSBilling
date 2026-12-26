@@ -21,9 +21,10 @@ final class ZipExtractor
      * The caller supplies the path/type policy for core or extension packages.
      *
      * @param callable(string, int): void $validateEntry
-     * @param (callable(): void)|null     $beforeWrite   Called once after validation and before changing any destination path
+     * @param (callable(): void)|null     $beforeWrite      Called after validation and directory preparation, before extracting archive entries
+     * @param string|null                 $prepareDirectory Trusted destination-relative directory to prepare
      */
-    public function extract(string $archive, string $destination, callable $validateEntry, int $maxEntries = PHP_INT_MAX, int $maxBytes = PHP_INT_MAX, ?callable $beforeWrite = null): void
+    public function extract(string $archive, string $destination, callable $validateEntry, int $maxEntries = PHP_INT_MAX, int $maxBytes = PHP_INT_MAX, ?callable $beforeWrite = null, ?string $prepareDirectory = null): void
     {
         if (!class_exists(\ZipArchive::class)) {
             throw new \RuntimeException('The PHP ZIP extension must be installed and enabled to extract archives.');
@@ -74,13 +75,16 @@ final class ZipExtractor
                 throw new \RuntimeException('The ZIP extraction destination must be a writable directory.');
             }
 
-            // Core updates publish a durable recovery marker only after archive
-            // validation succeeds, but before any application path is changed.
+            $directories = [];
+            if ($prepareDirectory !== null && $entries !== []) {
+                $this->createDirectory($destination . '/' . $prepareDirectory, rtrim($destination, '/'), $filesystem, $directories);
+            }
+
+            // Core updates publish the recovery marker after preparation and before extraction.
             if ($beforeWrite !== null && $entries !== []) {
                 $beforeWrite();
             }
 
-            $directories = [];
             foreach ($entries as $entry) {
                 // Core updates skip symlinks; extension validation rejects them.
                 if (($entry['mode'] & 0o170000) === 0o120000) {

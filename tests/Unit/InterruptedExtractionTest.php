@@ -25,7 +25,7 @@ test('only interrupted writes retain the durable extraction recovery marker', fu
             ->and($result['extracted'])->toBe($extracted)
             ->and($result['locked'])->toBeFalse()
             ->and($result['archives'])->toBe([]);
-        if ($incomplete) {
+        if ($incomplete || $scenario === 'uploads_creation_failure') {
             expect($result['error'])->not->toBeNull();
         }
     } finally {
@@ -36,6 +36,7 @@ test('only interrupted writes retain the durable extraction recovery marker', fu
     'invalid archive before writes' => ['extraction_failure', false, false],
     'protected state before writes' => ['protected_extraction_marker', false, false],
     'previous interrupted update cannot be retried blindly' => ['recovery_pending', true, false],
+    'uploads cannot be created before extraction' => ['uploads_creation_failure', false, false],
     'failure after the first file' => ['partial_extraction', true, true],
     'failure handing off to finalization' => ['pending_state_failure', true, true],
 ]);
