@@ -46,9 +46,9 @@
                         </div>
                     </div>
                     <div class="col-lg-6">
-                        <label class="form-label" for="invoice_renewal_send_time">{{ 'Generate Renewal Invoices At'|trans }}</label>
+                        <label class="form-label" for="invoice_renewal_send_time">{{ 'Send Renewal Invoice Emails At'|trans }}</label>
                         <input class="form-control" id="invoice_renewal_send_time" type="time" name="invoice_renewal_send_time" value="{{ params.invoice_renewal_send_time|default('') }}">
-                        <small class="form-text">{{ 'Time of day automatic renewal invoices are generated and issued, using your configured timezone. Generation runs on the first cron execution at or after this time. Leave empty to generate on the first cron run after midnight.'|trans }}</small>
+                        <small class="form-text">{{ 'Time of day automatic renewal invoice emails are sent, using your configured timezone. Invoices are still generated and issued on schedule; the Invoice Created email waits for the first cron execution at or after this time. Leave empty to send on the first cron run after issuance.'|trans }}</small>
                     </div>
                     <div class="col-lg-6">
                         <label class="form-label" for="invoice_due_days">{{ 'Invoice Due Days'|trans }}</label>

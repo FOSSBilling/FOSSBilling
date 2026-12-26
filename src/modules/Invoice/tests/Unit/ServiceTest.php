@@ -4451,48 +4451,76 @@ test('throws exception when generating invoice for negative amount order', funct
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Invoices are not generated for negative amount orders.');
 });
 
-test('cron renewal generation defers before the configured send time', function (): void {
-    $service = Mockery::mock(Service::class)->makePartial();
-    $service->shouldReceive('isRenewalInvoiceSendTimeReached')->once()->andReturnFalse();
+test('renewal generation defers only the created email outside the send time', function (bool $isCron, bool $reached, bool $expectedDefer): void {
+    $order = createEntity(Order::class, ['id' => 1, 'client_id' => 7]);
+    $invoiceModel = createEntity(Invoice::class);
+    $subscriptionService = Mockery::mock(ServiceSubscription::class);
+
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1]]);
+
+    $orderRepoMock = Mockery::mock(OrderRepository::class);
+    $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$order]);
+    $orderRepoMock->shouldReceive('find')->andReturn($order);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->once()->with($order)->andReturn(false);
+    $serviceMock->shouldReceive('generateForOrder')->once()->with($order, null, true, false, Mockery::type('string'))->andReturn($invoiceModel);
+    $serviceMock->shouldReceive('issueInvoice')->once()->with($invoiceModel, Mockery::on(
+        fn (array $data): bool => $data['defer_issue_event'] === $expectedDefer
+    ))->andReturnTrue();
+    if ($isCron) {
+        $serviceMock->shouldReceive('isRenewalInvoiceSendTimeReached')->once()->andReturn($reached);
+    } else {
+        $serviceMock->shouldReceive('isRenewalInvoiceSendTimeReached')->never();
+    }
 
     $di = container();
-    $di['is_cron'] = true;
-    $di['mod_service'] = $di->protect(function (): never {
-        throw new RuntimeException('Renewal generation must not run before the configured send time.');
+    $di['is_cron'] = $isCron;
+    $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
+    $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
+        ['Order', ''] => $orderService,
+        ['Invoice', 'Subscription'] => $subscriptionService,
+        default => throw new RuntimeException("Unexpected service: {$name}/{$sub}"),
     });
-    $service->setDi($di);
+    $di['logger'] = new Tests\Helpers\TestLogger();
 
-    expect($service->generateInvoicesForExpiringOrders())->toBeTrue();
-});
+    $serviceMock->setDi($di);
+    expect($serviceMock->generateInvoicesForExpiringOrders())->toBeTrue();
+})->with([
+    'cron before send time' => [true, false, true],
+    'cron at send time' => [true, true, false],
+    'non-cron' => [false, false, false],
+]);
 
-test('cron renewal generation proceeds once the configured send time is reached', function (): void {
-    $service = Mockery::mock(Service::class)->makePartial();
-    $service->shouldReceive('isRenewalInvoiceSendTimeReached')->once()->andReturnTrue();
+test('renewal draft retries defer only the created email before send time', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 5]);
 
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('fetchFirstColumn')->once()->andReturn([5]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->once()->with(5)->andReturn($invoice);
     $orderService = Mockery::mock(OrderService::class);
     $orderService->shouldReceive('getSoonExpiringActiveOrders')->once()->andReturn([]);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('isRenewalInvoiceSendTimeReached')->once()->andReturnFalse();
+    $serviceMock->shouldReceive('issueInvoice')->once()->with($invoice, Mockery::on(
+        fn (array $data): bool => $data['defer_issue_event'] === true
+    ))->andReturnTrue();
 
     $di = container();
     $di['is_cron'] = true;
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderService);
-    $service->setDi($di);
+    $di['em']->shouldReceive('getConnection')->andReturn($connection);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $di['mod_service'] = $di->protect(fn ($name) => match ($name) {
+        'Order' => $orderService,
+        default => throw new RuntimeException("Unexpected service: {$name}"),
+    });
+    $di['logger'] = new Tests\Helpers\TestLogger();
 
-    expect($service->generateInvoicesForExpiringOrders())->toBeTrue();
-});
-
-test('explicit renewal generation ignores the configured send time outside cron', function (): void {
-    $service = Mockery::mock(Service::class)->makePartial();
-    $service->shouldReceive('isRenewalInvoiceSendTimeReached')->never();
-
-    $orderService = Mockery::mock(OrderService::class);
-    $orderService->shouldReceive('getSoonExpiringActiveOrders')->once()->andReturn([]);
-
-    $di = container();
-    $di['is_cron'] = false;
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderService);
-    $service->setDi($di);
-
-    expect($service->generateInvoicesForExpiringOrders())->toBeTrue();
+    $serviceMock->setDi($di);
+    expect($serviceMock->generateInvoicesForExpiringOrders())->toBeTrue();
 });
 
 test('returns true when no expiring orders found', function (): void {
@@ -9262,6 +9290,9 @@ test('reminder and renewal send times gate on the first cron at or after the con
         $systemService->shouldReceive('getParamValue')
             ->with($param, '')
             ->andReturn('09:00');
+        $systemService->shouldReceive('getParamValue')
+            ->with('last_cron_exec', '')
+            ->andReturn('2026-01-01 08:55:00');
 
         $di = container();
         $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
@@ -9270,6 +9301,32 @@ test('reminder and renewal send times gate on the first cron at or after the con
         expect($service->{$method}(new DateTimeImmutable('2026-01-01 08:59:00')))->toBeFalse()
             ->and($service->{$method}(new DateTimeImmutable('2026-01-01 09:00:00')))->toBeTrue()
             ->and($service->{$method}(new DateTimeImmutable('2026-01-01 09:05:00')))->toBeTrue();
+    }
+});
+
+test('send times catch a window missed between cron ticks across midnight', function (): void {
+    foreach ([
+        ['invoice_reminder_send_time', 'isReminderSendTimeReached'],
+        ['invoice_renewal_send_time', 'isRenewalInvoiceSendTimeReached'],
+    ] as [$param, $method]) {
+        $service = new Service();
+
+        $systemService = Mockery::mock(SystemService::class);
+        $systemService->shouldReceive('getParamValue')
+            ->twice()
+            ->with($param, '')
+            ->andReturn('23:59');
+        $systemService->shouldReceive('getParamValue')
+            ->twice()
+            ->with('last_cron_exec', '')
+            ->andReturn('2026-01-01 23:55:00', '2026-01-02 00:00:00');
+
+        $di = container();
+        $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+        $service->setDi($di);
+
+        expect($service->{$method}(new DateTimeImmutable('2026-01-02 00:00:00')))->toBeTrue()
+            ->and($service->{$method}(new DateTimeImmutable('2026-01-02 00:05:00')))->toBeFalse();
     }
 });
 

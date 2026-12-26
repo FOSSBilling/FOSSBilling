@@ -33,6 +33,24 @@ test('deferred invoice issuance survives listener failure and is retried', funct
     expect($calls)->toBe(2);
 });
 
+test('renewal created email waits for the configured send time during cron recovery', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2);
+    $invoice->setCronRenewalExpiries([1 => '2026-01-01 00:00:00']);
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $service->shouldReceive('isRenewalInvoiceSendTimeReached')->twice()->andReturn(false, true);
+    $service->shouldReceive('notifyDeferredInvoiceIssued')->once()->with($invoice, true);
+    $di = $service->getDi();
+    $di['is_cron'] = true;
+
+    $service->doBatchDeliverIssuedNotifications();
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2);
+    $service->doBatchDeliverIssuedNotifications();
+});
+
 test('checkout issuance persists pending notification and credit intent in its transaction', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)->setNr('42')->setIssueNotificationState(1);
