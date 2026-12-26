@@ -75,6 +75,43 @@ test('module icon assets still fail cleanly when the icon file is missing', func
         ->toThrow(LoaderError::class);
 });
 
+test('module svg assets resolve within the module directory', function (): void {
+    $name = 'Svg' . bin2hex(random_bytes(4));
+    $directory = PATH_MODS . '/' . $name;
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($directory);
+
+    try {
+        $filesystem->dumpFile($directory . '/banner-dark.svg', 'svg asset fixture');
+
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+        $source = $loader->getSourceContext('mod_' . $name . '_banner-dark.svg');
+
+        expect($source->getCode())->toBe('svg asset fixture');
+    } finally {
+        $filesystem->remove($directory);
+    }
+});
+
+test('module svg asset names cannot escape the module directory', function (): void {
+    $root = Path::join(sys_get_temp_dir(), 'fossbilling-twig-loader-traversal-' . bin2hex(random_bytes(8)));
+    $fixture = Path::join($root, 'fixture.svg');
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($root);
+    $filesystem->dumpFile($fixture, 'outside fixture');
+
+    try {
+        $base = Path::join(PATH_MODS, 'page', 'x.');
+        $templateName = 'mod_page_x./' . Path::makeRelative($fixture, $base);
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+
+        expect(fn (): Twig\Source => $loader->getSourceContext($templateName))
+            ->toThrow(LoaderError::class);
+    } finally {
+        $filesystem->remove($root);
+    }
+});
+
 function makeFixturePackage(string $areaName, bool $withShared): array
 {
     $root = Path::join(sys_get_temp_dir(), 'fossbilling-twig-loader-test-' . bin2hex(random_bytes(8)));
