@@ -46,6 +46,7 @@ use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendReminderEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendRemindersEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceUpdateEvent;
 use Box\Mod\Invoice\Event\BeforeInvoiceIsDueEvent;
+use Box\Mod\Invoice\Event\BeforeInvoicePdfRenderEvent;
 use Box\Mod\Invoice\Repository\InvoiceCreditRepository;
 use Box\Mod\Invoice\Repository\InvoiceEventRepository;
 use Box\Mod\Invoice\Repository\InvoiceItemRepository;
@@ -6686,9 +6687,10 @@ class Service implements InjectionAwareInterface
         $this->checkInvoiceAuth($invoiceModel, InvoiceOperation::READ);
 
         $invoice = $this->toApiArray($invoiceModel, false, $identity);
-        $content = $this->renderInvoicePdfContent($invoiceModel, $invoice);
+        $content = $this->resolveInvoicePdfContent($invoiceModel, $invoice);
+        $fileName = $this->buildInvoicePdfBaseName((string) $invoice['serie_nr'], $invoiceModel->getId());
 
-        return $this->createPdfResponse($content, $invoice['serie_nr']);
+        return $this->createPdfResponse($content, $fileName);
     }
 
     /**
@@ -6707,11 +6709,11 @@ class Service implements InjectionAwareInterface
 
         try {
             $invoice = $this->toApiArray($invoiceModel, false);
-            $content = $this->renderInvoicePdfContent($invoiceModel, $invoice);
+            $content = $this->resolveInvoicePdfContent($invoiceModel, $invoice);
 
             return [
                 'content' => $content,
-                'name' => $this->sanitizePdfFileName((string) $invoice['serie_nr']) . '.pdf',
+                'name' => $this->buildInvoicePdfAttachmentName((string) $invoice['serie_nr'], $invoiceModel->getId()),
                 'mime' => 'application/pdf',
             ];
         } catch (\Exception $e) {
@@ -6719,6 +6721,14 @@ class Service implements InjectionAwareInterface
 
             return null;
         }
+    }
+
+    private function resolveInvoicePdfContent(Invoice $invoiceModel, array $invoice): string
+    {
+        $event = new BeforeInvoicePdfRenderEvent((int) $invoiceModel->getId());
+        $this->di['event_dispatcher']->dispatch($event);
+
+        return $event->getContent() ?? $this->renderInvoicePdfContent($invoiceModel, $invoice);
     }
 
     protected function renderInvoicePdfContent(Invoice $invoiceModel, array $invoice): string
@@ -7389,6 +7399,33 @@ class Service implements InjectionAwareInterface
         $options->setChroot(PATH_ROOT);
 
         return new Dompdf($options);
+    }
+
+    private function buildInvoicePdfBaseName(string $serieNr, ?int $invoiceId): string
+    {
+        $baseName = trim($serieNr);
+        if ($baseName === '' || $this->sanitizePdfFileName($baseName) === 'invoice') {
+            $baseName = 'invoice';
+        }
+
+        return $invoiceId !== null ? $baseName . '-' . $invoiceId : $baseName;
+    }
+
+    /**
+     * Fit the attachment name within the email queue's VARCHAR(255)
+     * attachment_name column while keeping the invoice ID suffix and extension.
+     */
+    private function buildInvoicePdfAttachmentName(string $serieNr, ?int $invoiceId): string
+    {
+        $baseName = $this->sanitizePdfFileName($this->buildInvoicePdfBaseName($serieNr, $invoiceId));
+        $maxBaseLength = 255 - strlen('.pdf');
+        if (strlen($baseName) > $maxBaseLength) {
+            $suffix = $invoiceId !== null ? '-' . $invoiceId : '';
+            $prefix = rtrim(substr($baseName, 0, $maxBaseLength - strlen($suffix)), '.-');
+            $baseName = ($prefix !== '' ? $prefix : 'invoice') . $suffix;
+        }
+
+        return $baseName . '.pdf';
     }
 
     protected function createPdfResponse(string $content, string $fileName): Response

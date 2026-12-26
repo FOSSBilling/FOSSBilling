@@ -546,10 +546,17 @@ class Updater implements InjectionAwareInterface
 
         // A release must never replace live lock inodes, finalization state,
         // or an installation's configuration and encryption key.
-        return !in_array($canonical, [
+        foreach ([
             '.update-lock', RuntimeLock::FILENAME, RuntimeLock::EXTRACTION_MARKER_FILENAME,
+            RuntimeLock::ROOT_FILENAME, RuntimeLock::LOCATION_MARKER,
             'data/update-finalization.lock', 'data/update-finalization.json',
             'config.php', 'config.old.php',
-        ], true);
+        ] as $protectedPath) {
+            if ($canonical === $protectedPath || str_starts_with($canonical, $protectedPath . '/')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

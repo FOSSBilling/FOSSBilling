@@ -33,14 +33,14 @@
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
     "autoprefixer": "10.7.1",
-    "ckeditor5": "49.2.1",
+    "ckeditor5": "49.3.2",
     "esbuild": "0.28.2",
     "github-markdown-css": "5.9.0",
     "postcss": "8.5.35",
     "purgecss": "9.1.0",
-    "sass": "1.109.0",
+    "sass": "2.3.0",
     "svg-sprite": "2.0.4",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "config": {
     "platform": {

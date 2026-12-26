@@ -106,6 +106,65 @@ test('adds a new field', function (): void {
     expect($result)->toBeInt()->toBe($newFieldId);
 });
 
+test('addNewField rejects a field name conflicting with an attached product config', function (): void {
+    $service = new Service();
+
+    $countResult = Mockery::mock(Result::class);
+    $countResult->shouldReceive('fetchOne')->once()->andReturn(0);
+
+    $dbal = Mockery::mock(Connection::class);
+    $dbal->shouldReceive('executeQuery')->once()->andReturn($countResult);
+    $dbal->shouldNotReceive('insert');
+
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('assertFormFieldNameCompatible')
+        ->once()
+        ->with(1, 'validate_ip')
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Field name "validate_ip" conflicts with a configuration key of product "License".'));
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
+    $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'product' ? $productService : throw new RuntimeException('Unexpected service request ' . $name));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    expect(fn () => $service->addNewField(['form_id' => 1, 'type' => 'text', 'name' => 'validate_ip']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "validate_ip" conflicts with a configuration key of product "License".');
+});
+
+test('updateField rejects a field name conflicting with an attached product config', function (): void {
+    $service = new Service();
+
+    $fieldResult = Mockery::mock(Result::class);
+    $fieldResult->shouldReceive('fetchAssociative')->once()->andReturn([
+        'id' => 2,
+        'form_id' => 1,
+        'options' => '[]',
+    ]);
+    $existsResult = Mockery::mock(Result::class);
+    $existsResult->shouldReceive('fetchOne')->once()->andReturn(0);
+
+    $dbal = Mockery::mock(Connection::class);
+    $dbal->shouldReceive('executeQuery')->twice()->andReturn($fieldResult, $existsResult);
+    $dbal->shouldNotReceive('update');
+
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('assertFormFieldNameCompatible')
+        ->once()
+        ->with(1, 'plugin')
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Field name "plugin" conflicts with a configuration key of product "License".'));
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
+    $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'product' ? $productService : throw new RuntimeException('Unexpected service request ' . $name));
+    $di['validator'] = Mockery::mock(FOSSBilling\Core\Validation\Validator::class)->shouldIgnoreMissing();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    expect(fn () => $service->updateField(['id' => 2, 'form_id' => 1, 'name' => 'plugin', 'type' => 'text']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "plugin" conflicts with a configuration key of product "License".');
+});
+
 test('updates a field', function (string $fieldType, int|string $fieldId): void {
     $service = new Service();
     $updateFieldId = 2;
