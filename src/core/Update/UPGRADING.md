@@ -39,13 +39,18 @@ name in place for compatibility. Bootstrap continues to use the legacy path
 when the application root is read-only or the filesystem cannot create the
 hard link. Both paths are independent of `path_data`.
 
-The Docker runtime image provisions the root lock and its selector. For other
-read-only deployments, provision `.update-runtime.lock` and
-`.update-lock-location` as regular files before mounting a fresh application
-tree read-only. If provisioning a separate root lock on an existing
-installation, drain web, CLI, cron and update processes before selecting it.
-Give PHP read access to the selected lock. Deploy replacement code through the
-deployment system when the built-in updater cannot write the application tree.
+The Docker runtime image leaves lock selection to bootstrap. If containers
+with private application roots use a shared uploads volume for in-place
+updates, mount the same volume in every web, CLI, cron and updater container.
+If those processes cannot share a lock file, drain them and coordinate code
+replacement through the deployment system.
+
+To use a separate root lock on a fresh read-only application tree, provision
+`.update-runtime.lock` and `.update-lock-location` as regular files before
+mounting the tree read-only. For an existing installation, drain web, CLI,
+cron and update processes before selecting a separate root lock. Give PHP read
+access to the selected lock. Deploy replacement code through the deployment
+system when the built-in updater cannot write the application tree.
 
 To roll back to a release that only understands the legacy path after selecting
 a separate root lock, drain processes and remove `.update-lock-location`.
