@@ -6115,6 +6115,12 @@ class Service implements InjectionAwareInterface
 
     public function generateInvoicesForExpiringOrders(): bool
     {
+        // Check before retrying unissued drafts too: issuing either path can
+        // send the invoice-created email overnight.
+        if (!empty($this->di['is_cron']) && !$this->isRenewalInvoiceSendTimeReached()) {
+            return true;
+        }
+
         $this->retryUnissuedRenewalInvoices();
         $orderService = $this->di['mod_service']('Order');
         $orders = $orderService->getSoonExpiringActiveOrders();
@@ -6895,9 +6901,24 @@ class Service implements InjectionAwareInterface
      */
     public function isReminderSendTimeReached(?\DateTimeImmutable $now = null): bool
     {
+        return $this->isSendTimeReached('invoice_reminder_send_time', $now);
+    }
+
+    /**
+     * Whether automatic renewal invoices may be generated yet today. An empty
+     * or invalid `invoice_renewal_send_time` means disabled (legacy behavior);
+     * otherwise true once local time reaches `HH:MM`.
+     */
+    public function isRenewalInvoiceSendTimeReached(?\DateTimeImmutable $now = null): bool
+    {
+        return $this->isSendTimeReached('invoice_renewal_send_time', $now);
+    }
+
+    private function isSendTimeReached(string $param, ?\DateTimeImmutable $now): bool
+    {
         try {
             $systemService = $this->di['mod_service']('system');
-            $configured = $systemService->getParamValue('invoice_reminder_send_time', '');
+            $configured = $systemService->getParamValue($param, '');
         } catch (\Throwable) {
             return true;
         }
