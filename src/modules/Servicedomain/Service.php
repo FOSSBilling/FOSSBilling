@@ -88,6 +88,24 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         ];
     }
 
+    /**
+     * Top-level cart-config keys controlled by the product configuration.
+     * Order-form field names colliding with these keys are never accepted
+     * from client input, even when absent from the stored product config.
+     *
+     * @return list<string>
+     */
+    public function adminControlledConfigKeys(): array
+    {
+        return [
+            'free_domain',
+            'free_transfer',
+            'free_tlds',
+            'free_domain_periods',
+            'free_domain_renewals',
+        ];
+    }
+
     public function getModulePermissions(): array
     {
         return [
