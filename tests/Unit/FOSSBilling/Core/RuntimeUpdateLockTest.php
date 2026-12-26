@@ -87,7 +87,7 @@ test('bootstrap cannot load application classes while extraction owns the select
     $helperSource = $filesystem->readFile(PATH_ROOT . '/core/Update/RuntimeLock.php');
     $filesystem->dumpFile($root . '/core/Update/RuntimeLock.php', $helperSource . PHP_EOL . 'file_put_contents(__DIR__ . "/../../helper-loaded", "old");');
     $filesystem->dumpFile($root . '/vendor/autoload.php', '<?php file_put_contents(__DIR__ . "/../autoloaded", "ready"); exit(0);');
-    $process = new Process([PHP_BINARY, '-r', 'file_put_contents($argv[1] . "/entering", "ready"); require $argv[1] . "/load.php";', $root], env: ['APP_ENV' => 'prod']);
+    $process = new Process([PHP_BINARY, '-d', 'display_errors=stderr', '-r', 'file_put_contents($argv[1] . "/entering", "ready"); require $argv[1] . "/load.php";', $root], env: ['APP_ENV' => 'prod']);
 
     $process->setTimeout(5);
 
