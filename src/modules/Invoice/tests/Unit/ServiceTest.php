@@ -2751,7 +2751,7 @@ test('zero-total invoices skip payment and issue emails', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('toApiArray')
         ->andReturn(['id' => 20, 'total' => 0, 'status' => Invoice::STATUS_UNPAID]);
-    $serviceMock->shouldNotReceive('extendInvoiceHashLifetime');
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
     $serviceMock->setDi($di);
 
     // Zero-total invoices have nothing to pay and nothing to announce.
@@ -2780,7 +2780,7 @@ test('issued invoices that are already paid skip the created email', function ()
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('toApiArray')
         ->andReturn(['id' => 21, 'total' => 50.0, 'status' => Invoice::STATUS_PAID, 'client' => ['id' => 3]]);
-    $serviceMock->shouldNotReceive('extendInvoiceHashLifetime');
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
     $serviceMock->setDi($di);
 
     // The client already paid (e.g. instant credit cover during issuance);
@@ -2800,7 +2800,7 @@ test('typed invoice issue listener emails an unpaid invoice and extends its link
     $emailService = Mockery::mock(EmailService::class);
     $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
         && $email['code'] === 'mod_invoice_created'
-        && $email['invoice'] === $invoiceData));
+        && $email['invoice'] === $invoiceData))->andReturn(true);
 
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
@@ -2815,6 +2815,33 @@ test('typed invoice issue listener emails an unpaid invoice and extends its link
     $service->setDi($di);
 
     $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(14));
+});
+
+test('created invoice email does not extend the link when the template does not queue', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 15]);
+    $invoiceData = ['id' => 15, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(15)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once()->andReturnFalse();
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+    $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
+    $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(15));
 });
 
 test('gets total with tax', function (): void {
@@ -4451,7 +4478,7 @@ test('throws exception when generating invoice for negative amount order', funct
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Invoices are not generated for negative amount orders.');
 });
 
-test('renewal generation defers only the created email outside the send time', function (bool $isCron, ?DateTimeImmutable $notBefore, bool $expectedDefer): void {
+test('renewal generation defers only the created email outside the send time', function (bool $isCron, ?DateTimeImmutable $notBefore): void {
     $order = createEntity(Order::class, ['id' => 1, 'client_id' => 7]);
     $invoiceModel = createEntity(Invoice::class);
     $subscriptionService = Mockery::mock(ServiceSubscription::class);
@@ -4467,13 +4494,12 @@ test('renewal generation defers only the created email outside the send time', f
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->once()->with($order)->andReturn(false);
     $serviceMock->shouldReceive('generateForOrder')->once()->with($order, null, true, false, Mockery::type('string'))->andReturn($invoiceModel);
-    $serviceMock->shouldReceive('issueInvoice')->once()->with($invoiceModel, Mockery::on(function (array $data) use ($expectedDefer, $expectedNotBefore): bool {
+    $serviceMock->shouldReceive('issueInvoice')->once()->with($invoiceModel, Mockery::on(function (array $data) use ($expectedNotBefore): bool {
         $stored = $data['issue_notification_not_before'] ?? null;
 
-        return $data['defer_issue_event'] === $expectedDefer
-            && ($expectedNotBefore === null
-                ? $stored === null
-                : $stored instanceof DateTimeImmutable && $stored->format('c') === $expectedNotBefore->format('c'));
+        return $expectedNotBefore === null
+            ? $stored === null
+            : $stored instanceof DateTimeImmutable && $stored->format('c') === $expectedNotBefore->format('c');
     }))->andReturnTrue();
     if ($isCron) {
         $serviceMock->shouldReceive('getRenewalInvoiceNotificationNotBefore')->once()->andReturn($notBefore);
@@ -4494,10 +4520,55 @@ test('renewal generation defers only the created email outside the send time', f
     $serviceMock->setDi($di);
     expect($serviceMock->generateInvoicesForExpiringOrders())->toBeTrue();
 })->with([
-    'cron before send time' => [true, new DateTimeImmutable('2026-01-01 09:00:00'), true],
-    'cron at send time' => [true, null, false],
-    'non-cron' => [false, null, false],
+    'cron before send time' => [true, new DateTimeImmutable('2026-01-01 09:00:00')],
+    'cron at send time' => [true, null],
+    'non-cron' => [false, null],
 ]);
+
+test('renewal generation recalculates the notification deadline for each issuance', function (): void {
+    $first = createEntity(Order::class, ['id' => 1, 'client_id' => 7]);
+    $second = createEntity(Order::class, ['id' => 2, 'client_id' => 7]);
+    $firstInvoice = createEntity(Invoice::class, ['id' => 10]);
+    $secondInvoice = createEntity(Invoice::class, ['id' => 11]);
+    $firstNotBefore = new DateTimeImmutable('2026-01-01 09:00:00');
+    $subscriptionService = Mockery::mock(ServiceSubscription::class);
+
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getSoonExpiringActiveOrders')->once()->andReturn([['id' => 1], ['id' => 2]]);
+
+    $orderRepoMock = Mockery::mock(OrderRepository::class);
+    $orderRepoMock->shouldReceive('findBy')->once()->andReturn([$first, $second]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(
+        fn (int $id): Order => $id === 1 ? $first : $second
+    );
+
+    $issued = [];
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->twice()->andReturn(false);
+    $serviceMock->shouldReceive('generateForOrder')->twice()->andReturnUsing(
+        fn (Order $order): Invoice => $order->getId() === 1 ? $firstInvoice : $secondInvoice
+    );
+    $serviceMock->shouldReceive('getRenewalInvoiceNotificationNotBefore')->twice()->andReturn($firstNotBefore, null);
+    $serviceMock->shouldReceive('issueInvoice')->twice()->andReturnUsing(function (Invoice $invoice, array $data) use (&$issued): bool {
+        $issued[] = [$invoice->getId(), $data['issue_notification_not_before'] ?? null];
+
+        return true;
+    });
+
+    $di = container();
+    $di['is_cron'] = true;
+    $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
+    $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
+        ['Order', ''] => $orderService,
+        ['Invoice', 'Subscription'] => $subscriptionService,
+        default => throw new RuntimeException("Unexpected service: {$name}/{$sub}"),
+    });
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+    expect($serviceMock->generateInvoicesForExpiringOrders())->toBeTrue()
+        ->and($issued)->toBe([[10, $firstNotBefore], [11, null]]);
+});
 
 test('renewal draft retries defer only the created email before send time', function (): void {
     $invoice = createEntity(Invoice::class, ['id' => 5]);
@@ -4513,7 +4584,7 @@ test('renewal draft retries defer only the created email before send time', func
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('getRenewalInvoiceNotificationNotBefore')->once()->andReturn($notBefore);
     $serviceMock->shouldReceive('issueInvoice')->once()->with($invoice, Mockery::on(
-        fn (array $data): bool => $data['defer_issue_event'] === true
+        fn (array $data): bool => !array_key_exists('defer_issue_event', $data)
             && ($data['issue_notification_not_before'] ?? null) === $notBefore
     ))->andReturnTrue();
 
