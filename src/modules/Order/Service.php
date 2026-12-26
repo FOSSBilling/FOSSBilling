@@ -3046,14 +3046,10 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * Remove discounts on sibling orders sharing the deleted order's unpaid
-     * invoice when their condition depended on the deleted order: a promo
-     * requiring its product in the same checkout, or a free domain bundled
-     * with its hosting order. Without this the discount line survives on
-     * the shared invoice and can settle a sibling order for free.
-     *
-     * Must be called inside a transaction; the invoice row is locked so a
-     * concurrent settlement cannot act on the pre-adjustment total.
+     * Remove discounts on siblings sharing the deleted order's unpaid invoice
+     * whose condition depended on the deleted order, so the discount line
+     * cannot settle a sibling for free. Locks the invoice row; call inside
+     * a transaction.
      */
     private function removeDependentDiscountsForDeletedOrder(Order $deletedOrder, ?int $invoiceId): void
     {
@@ -3115,9 +3111,6 @@ class Service implements InjectionAwareInterface
 
         foreach ($siblings as $siblingId => $sibling) {
             $em->refresh($sibling);
-            if (!in_array($sibling->getStatus(), [Order::STATUS_PENDING_SETUP, Order::STATUS_FAILED_SETUP], true)) {
-                continue;
-            }
             $discount = (float) ($sibling->getDiscount() ?? 0);
             if ($discount <= 0) {
                 continue;
@@ -3138,7 +3131,6 @@ class Service implements InjectionAwareInterface
             if (!$line instanceof InvoiceItem || $line->getStatus() !== InvoiceItem::STATUS_PENDING_PAYMENT) {
                 continue;
             }
-            $em->refresh($line);
 
             $removed = 0.0;
             $promoRemoved = false;
@@ -3151,7 +3143,7 @@ class Service implements InjectionAwareInterface
                 'status' => \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
             ]);
             foreach ($redemptions as $redemption) {
-                $promo = $redemption instanceof \Box\Mod\Product\Entity\PromoRedemption ? $redemption->getPromo() : null;
+                $promo = $redemption->getPromo();
                 if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
                     continue;
                 }
@@ -3170,17 +3162,7 @@ class Service implements InjectionAwareInterface
 
             $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
             if ($relatedPortion > 0 && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
-                $sourcedElsewhere = false;
-                foreach ($siblings as $otherId => $other) {
-                    if ($otherId !== $siblingId && $productService->isFreeDomainDiscountSource($sibling, $other)) {
-                        $sourcedElsewhere = true;
-
-                        break;
-                    }
-                }
-                if (!$sourcedElsewhere) {
-                    $removed += $relatedPortion;
-                }
+                $removed += $relatedPortion;
             }
 
             $removed = round(min($removed, $discount), 2);
@@ -3198,7 +3180,7 @@ class Service implements InjectionAwareInterface
                 ], ['id' => 'ASC']);
                 $remainingPromos = [];
                 foreach ($remainingRedemptions as $remainingRedemption) {
-                    $remainingPromo = $remainingRedemption instanceof \Box\Mod\Product\Entity\PromoRedemption ? $remainingRedemption->getPromo() : null;
+                    $remainingPromo = $remainingRedemption->getPromo();
                     if ($remainingPromo instanceof \Box\Mod\Product\Entity\Promo) {
                         $remainingPromos[(int) $remainingPromo->getId()] = $remainingPromo;
                     }

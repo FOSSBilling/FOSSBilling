@@ -41,12 +41,7 @@ function dependentDiscountContext(): array
         PromoRedemption::class,
     ]));
 
-    $backend = new class extends Box\Mod\Servicelicense\Service {
-        public function action_delete(Order $order, bool $forceDelete = false): void
-        {
-            parent::action_delete($order, $forceDelete);
-        }
-    };
+    $backend = new Box\Mod\Servicelicense\Service();
 
     $subscription = new class {
         public function cancelForOrder(Order $order, bool $force = false): int
@@ -76,7 +71,7 @@ function dependentDiscountContext(): array
         'order' => $service, 'servicelicense' => $backend, 'invoice' => $subscription, 'product' => $productService, 'system' => $system,
     });
 
-    return compact('connection', 'em', 'di', 'service');
+    return compact('connection', 'em', 'service');
 }
 
 function dependentDiscountOrder(EntityManager $em, array $attributes): Order
@@ -100,17 +95,14 @@ function dependentDiscountOrder(EntityManager $em, array $attributes): Order
 
 /**
  * @param list<array{order: Order, price: float}> $lines
- *
- * @return array{0: Invoice, 1: list<InvoiceItem>}
  */
-function dependentDiscountInvoice(EntityManager $em, array $lines, ?Order $discountOrder = null, float $discount = 0.0): array
+function dependentDiscountInvoice(EntityManager $em, array $lines, ?Order $discountOrder = null, float $discount = 0.0): Invoice
 {
     $invoice = (new Invoice())->setClientId(7)->setCurrency('USD')
         ->setStatus(Invoice::STATUS_UNPAID)->setIssued(true);
     $em->persist($invoice);
     $em->flush();
 
-    $items = [];
     foreach ($lines as $line) {
         $item = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_ORDER)
             ->setTask(InvoiceItem::TASK_ACTIVATE)->setRelId((string) $line['order']->getId())
@@ -118,23 +110,21 @@ function dependentDiscountInvoice(EntityManager $em, array $lines, ?Order $disco
             ->setPrice($line['price'])->setQuantity(1)->setTaxed(false)
             ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
         $em->persist($item);
-        $items[] = $item;
         $line['order']->setUnpaidInvoiceId((int) $invoice->getId());
         $em->persist($line['order']);
     }
 
     if ($discountOrder !== null && $discount > 0) {
-        $items[] = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+        $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
             ->setUnit('discount')->setRelId((string) $discountOrder->getId())
             ->setOrderId($discountOrder->getId())->setTitle('Discount')
             ->setPrice($discount * -1)->setQuantity(1)->setTaxed(false)
-            ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
-        $em->persist($items[array_key_last($items)]);
+            ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
     }
 
     $em->flush();
 
-    return [$invoice, $items];
+    return $invoice;
 }
 
 function dependentDiscountProduct(EntityManager $em, string $title, string $type, array $config = []): Product
@@ -181,7 +171,7 @@ test('deleting the required product order removes the dependent promo discount',
         'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
         'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
     ]);
-    [$invoice] = dependentDiscountInvoice($em, [
+    $invoice = dependentDiscountInvoice($em, [
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
@@ -227,7 +217,7 @@ test('deleting the hosting order removes the free domain discount', function ():
         'Period' => '1Y', 'GroupId' => 'family-1', 'Discount' => 11.99,
         'Config' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
     ]);
-    [$invoice] = dependentDiscountInvoice($em, [
+    $invoice = dependentDiscountInvoice($em, [
         ['order' => $hosting, 'price' => 100],
         ['order' => $domain, 'price' => 11.99],
     ], $domain, 11.99);
@@ -258,7 +248,7 @@ test('deleting an unrelated order leaves an unconditional promo discount intact'
         'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
         'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
     ]);
-    [$invoice] = dependentDiscountInvoice($em, [
+    $invoice = dependentDiscountInvoice($em, [
         ['order' => $gate, 'price' => 50],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
@@ -290,7 +280,7 @@ test('deleting one of two required product orders keeps the promo discount', fun
         'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
         'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
     ]);
-    [$invoice] = dependentDiscountInvoice($em, [
+    $invoice = dependentDiscountInvoice($em, [
         ['order' => $gateOne, 'price' => 200],
         ['order' => $gateTwo, 'price' => 200],
         ['order' => $prize, 'price' => 80],
@@ -322,7 +312,7 @@ test('deleting the required product order removes only the dependent stacked pro
         'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
         'Discount' => 80, 'PromoId' => $gatedPromo->getId(), 'PromoUsed' => 1,
     ]);
-    [$invoice] = dependentDiscountInvoice($em, [
+    $invoice = dependentDiscountInvoice($em, [
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
