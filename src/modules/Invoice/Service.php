@@ -686,6 +686,9 @@ class Service implements InjectionAwareInterface
             if (!$invoiceModel instanceof Invoice) {
                 return;
             }
+            if ($event->suppressCreatedEmail) {
+                return;
+            }
 
             // Deferred delivery records its email checkpoint in the same
             // transaction as the queued message. A later listener failure can
@@ -695,7 +698,7 @@ class Service implements InjectionAwareInterface
                     return;
                 }
                 $notBefore = $invoiceModel->getIssueNotificationNotBefore();
-                if ($notBefore !== null && $notBefore > new \DateTimeImmutable()) {
+                if (!$event->ignoreNotBefore && $notBefore !== null && $notBefore > new \DateTimeImmutable()) {
                     return;
                 }
                 $invoice = $this->toApiArray($invoiceModel, true, null, true);
@@ -703,11 +706,7 @@ class Service implements InjectionAwareInterface
                     && ($invoice['status'] ?? null) === Invoice::STATUS_UNPAID
                     && isset($invoice['client']['id'])
                 ) {
-                    if ($this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id'])) {
-                        $this->extendInvoiceHashLifetime($invoiceModel);
-                    }
-                } elseif (!$event->emailOnly) {
-                    $this->extendInvoiceHashLifetime($invoiceModel);
+                    $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id']);
                 }
                 if ($event->retryOnFailure) {
                     $invoiceModel->setIssueNotificationState($invoiceModel->getIssueNotificationState() | 4);
@@ -762,7 +761,7 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    private function sendInvoiceEmail(Invoice $invoice, array $invoiceData, string $templateCode, ?int $clientId = null, array $extraVars = []): bool
+    private function sendInvoiceEmail(Invoice $invoice, array $invoiceData, string $templateCode, ?int $clientId = null, array $extraVars = []): void
     {
         $email = [
             'to_client' => $clientId ?? $invoice->getClientId(),
@@ -776,7 +775,7 @@ class Service implements InjectionAwareInterface
             $email['attachment'] = $attachment;
         }
 
-        return (bool) $this->di['mod_service']('email')->sendTemplate($email);
+        $this->di['mod_service']('email')->sendTemplate($email);
     }
 
     /**
@@ -1971,7 +1970,8 @@ class Service implements InjectionAwareInterface
         $renewalBlocked = false;
         $subscriptionHold = null;
         $quoteChanged = false;
-        $issued = $this->di['em']->wrapInTransaction(function () use ($invoice, $data, $renewalOrderIds, $subscriptionOrderId, &$renewalBlocked, &$quoteChanged, &$subscriptionHold): bool {
+        $freshlyIssued = false;
+        $issued = $this->di['em']->wrapInTransaction(function () use ($invoice, $data, $renewalOrderIds, $subscriptionOrderId, &$renewalBlocked, &$quoteChanged, &$subscriptionHold, &$freshlyIssued): bool {
             $this->lockAndRefreshInvoice($invoice);
             if ($subscriptionOrderId !== null && !$this->isSingleOrderRenewal($invoice, $subscriptionOrderId)) {
                 $subscriptionHold = 'The linked invoice is not a single-order subscription renewal.';
@@ -2022,10 +2022,15 @@ class Service implements InjectionAwareInterface
 
             if (!$invoice->isIssued()) {
                 $invoice->setIssueNotificationState(!empty($data['deferred_issue_use_credits']) && !$invoice->isSubscriptionPaymentDraft() ? 1 : 2);
-                $notBefore = $data['issue_notification_not_before'] ?? null;
-                if ($notBefore instanceof \DateTimeImmutable) {
-                    $invoice->setIssueNotificationNotBefore($notBefore);
+                if (!empty($data['defer_renewal_notification'])) {
+                    $notBefore = $this->getRenewalInvoiceNotificationNotBefore();
+                    if ($notBefore instanceof \DateTimeImmutable) {
+                        $invoice->setIssueNotificationNotBefore($notBefore);
+                    }
+                } elseif (($data['issue_notification_not_before'] ?? null) instanceof \DateTimeImmutable) {
+                    $invoice->setIssueNotificationNotBefore($data['issue_notification_not_before']);
                 }
+                $freshlyIssued = true;
             }
             $invoice->setIssued(true);
             $this->di['em']->persist($invoice);
@@ -2064,19 +2069,32 @@ class Service implements InjectionAwareInterface
             }
         }
 
+        if ($freshlyIssued) {
+            $this->extendInvoiceHashLifetime($invoice);
+        }
+
         $notBefore = $invoice->getIssueNotificationNotBefore();
         $dispatched = false;
-        if ($notBefore !== null && $notBefore > new \DateTimeImmutable()) {
-            $invoiceData = $this->toApiArray($invoice, true, null, true);
-            if (($invoiceData['total'] ?? 0) > 0
-                && ($invoiceData['status'] ?? null) === Invoice::STATUS_UNPAID
-                && isset($invoiceData['client']['id'])
-            ) {
-                $this->notifyInvoiceIssued($invoice);
+        if ($notBefore !== null) {
+            $alreadyDispatched = ($invoice->getIssueNotificationState() & 8) !== 0;
+            if ($notBefore > new \DateTimeImmutable()) {
+                if ($alreadyDispatched) {
+                    $dispatched = true;
+                } else {
+                    $invoiceData = $this->toApiArray($invoice, true, null, true);
+                    $qualifies = ($invoiceData['total'] ?? 0) > 0
+                        && ($invoiceData['status'] ?? null) === Invoice::STATUS_UNPAID
+                        && isset($invoiceData['client']['id']);
+                    if ($qualifies || !$freshlyIssued) {
+                        $this->dispatchScheduledInvoiceIssuance($invoice);
+                        $dispatched = true;
+                    } else {
+                        $invoice->setIssueNotificationNotBefore(null);
+                        $this->di['em']->flush();
+                    }
+                }
+            } elseif ($alreadyDispatched) {
                 $dispatched = true;
-            } else {
-                $invoice->setIssueNotificationNotBefore(null);
-                $this->di['em']->flush();
             }
         }
 
@@ -2192,7 +2210,7 @@ class Service implements InjectionAwareInterface
     }
 
     /** Deliver deferred checkout events at least once, serialized per invoice. */
-    public function notifyDeferredInvoiceIssued(Invoice $invoice, bool $retryCredit = false, bool $emailOnly = false): void
+    public function notifyDeferredInvoiceIssued(Invoice $invoice, bool $retryCredit = false, bool $emailOnly = false, bool $ignoreNotBefore = false): void
     {
         $connection = $this->di['em']->getConnection();
         $name = 'fb:invoice-issued:' . $invoice->getId();
@@ -2205,15 +2223,20 @@ class Service implements InjectionAwareInterface
             if ($invoice->getIssueNotificationState() === 0) {
                 return;
             }
+            $notBefore = $invoice->getIssueNotificationNotBefore();
+            if (!$ignoreNotBefore && $notBefore !== null && $notBefore > new \DateTimeImmutable()) {
+                return;
+            }
             if ($retryCredit && !$invoice->isSubscriptionPaymentDraft() && ($invoice->getIssueNotificationState() & 3) === 1 && $invoice->getStatus() === Invoice::STATUS_UNPAID) {
                 $this->tryPayWithCredits($invoice);
             }
             // A deferred event is acknowledged only after its built-in
             // notification listener has successfully queued the email.
+            $event = new AfterAdminInvoiceIssueEvent((int) $invoice->getId(), true, $emailOnly, false, $ignoreNotBefore);
             if ($emailOnly) {
-                $this->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent((int) $invoice->getId(), true, true));
+                $this->sendIssuedInvoiceEmail($event);
             } else {
-                $this->notifyInvoiceIssued($invoice, true);
+                $this->di['event_dispatcher']->dispatch($event);
             }
             $invoice->setIssueNotificationState(0);
             $invoice->setIssueNotificationNotBefore(null);
@@ -2223,10 +2246,33 @@ class Service implements InjectionAwareInterface
         }
     }
 
+    private function dispatchScheduledInvoiceIssuance(Invoice $invoice): void
+    {
+        $em = $this->di['em'];
+        $connection = $em->getConnection();
+        $name = 'fb:invoice-issued:' . $invoice->getId();
+        if (!NamedLock::acquire($connection, $name, 30)) {
+            throw new InformationException('Invoice issuance notification is already being processed.');
+        }
+
+        try {
+            $em->refresh($invoice);
+            $state = $invoice->getIssueNotificationState();
+            if ($state === 0 || ($state & 8) !== 0) {
+                return;
+            }
+            $this->di['event_dispatcher']->dispatch(new AfterAdminInvoiceIssueEvent((int) $invoice->getId(), false, false, true));
+            $invoice->setIssueNotificationState($invoice->getIssueNotificationState() | 8);
+            $em->flush();
+        } finally {
+            NamedLock::release($connection, $name);
+        }
+    }
+
     /** Retry deferred invoice issue notifications left pending by interruption, listener failure, or the renewal send time. */
     public function doBatchDeliverIssuedNotifications(): bool
     {
-        $invoices = $this->getInvoiceRepository()->findBy(['issueNotificationState' => [1, 2, 5, 6]]);
+        $invoices = $this->getInvoiceRepository()->findBy(['issueNotificationState' => [1, 2, 5, 6, 9, 10, 13, 14]]);
         $invoiceIds = array_map(static fn (Invoice $invoice): int => (int) $invoice->getId(), $invoices);
         $now = new \DateTimeImmutable();
         $holdScheduledNotifications = $invoiceIds !== []
@@ -2240,12 +2286,28 @@ class Service implements InjectionAwareInterface
                     continue;
                 }
                 $notBefore = $invoice->getIssueNotificationNotBefore();
-                if ($holdScheduledNotifications && $notBefore !== null && $notBefore > $now) {
-                    $this->recoverDeferredRenewalCredit($invoice);
+                if ($notBefore === null) {
+                    $this->notifyDeferredInvoiceIssued($invoice, true);
 
                     continue;
                 }
-                $this->notifyDeferredInvoiceIssued($invoice, true, $notBefore !== null);
+                $held = $holdScheduledNotifications && $notBefore > $now;
+                $dispatchComplete = ($invoice->getIssueNotificationState() & 8) !== 0;
+                if ($held) {
+                    $this->recoverDeferredRenewalCredit($invoice);
+                    if (!$dispatchComplete) {
+                        $this->dispatchScheduledInvoiceIssuance($invoice);
+                    }
+
+                    continue;
+                }
+                $ignoreDeadline = $notBefore > $now;
+                if (!$dispatchComplete) {
+                    $this->notifyDeferredInvoiceIssued($invoice, true, false, $ignoreDeadline);
+
+                    continue;
+                }
+                $this->notifyDeferredInvoiceIssued($invoice, true, true, $ignoreDeadline);
             } catch (\Throwable $e) {
                 $this->di['logger']->warning('Could not deliver deferred invoice issuance #{id}: {error}', ['id' => $invoiceId, 'error' => $e->getMessage()]);
                 if (!$this->di['em']->isOpen()) {
@@ -6174,7 +6236,7 @@ class Service implements InjectionAwareInterface
                     $this->issueInvoice($invoice, [
                         'use_credits' => true,
                         'deferred_issue_use_credits' => true,
-                        'issue_notification_not_before' => $this->renewalNotificationNotBefore(),
+                        'defer_renewal_notification' => !empty($this->di['is_cron']),
                     ]);
                 }
             } catch (\Throwable $e) {
@@ -6238,7 +6300,7 @@ class Service implements InjectionAwareInterface
                         'id' => $invoice->getId(),
                         'use_credits' => true,
                         'deferred_issue_use_credits' => true,
-                        'issue_notification_not_before' => $this->renewalNotificationNotBefore(),
+                        'defer_renewal_notification' => !empty($this->di['is_cron']),
                     ]);
                 } catch (\Exception $e) {
                     $this->di['logger']->warning($e->getMessage());
@@ -6306,7 +6368,7 @@ class Service implements InjectionAwareInterface
                         'id' => $invoice->getId(),
                         'use_credits' => true,
                         'deferred_issue_use_credits' => true,
-                        'issue_notification_not_before' => $this->renewalNotificationNotBefore(),
+                        'defer_renewal_notification' => !empty($this->di['is_cron']),
                     ]);
                 } catch (\Exception $e) {
                     $this->di['logger']->warning($e->getMessage());
@@ -7011,11 +7073,6 @@ class Service implements InjectionAwareInterface
         }
 
         return $now->setTime($hour, $minute);
-    }
-
-    private function renewalNotificationNotBefore(): ?\DateTimeImmutable
-    {
-        return !empty($this->di['is_cron']) ? $this->getRenewalInvoiceNotificationNotBefore() : null;
     }
 
     private function hasRenewalInvoiceSendTime(): bool

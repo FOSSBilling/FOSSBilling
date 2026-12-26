@@ -188,7 +188,7 @@ class Invoice implements TimestampInterface
         $this->cronRenewalExpiries = $expiries;
     }
 
-    // 0: no pending event; 1: retry credit first; 2: event only; bit 4: email queued.
+    // 0: no pending event; 1: retry credit first; 2: event only; bit 4: email queued; bit 8: issuance event dispatched.
     #[ORM\Column(name: 'issue_notification_state', type: Types::SMALLINT, options: ['default' => 0])]
     private int $issueNotificationState = 0;
 

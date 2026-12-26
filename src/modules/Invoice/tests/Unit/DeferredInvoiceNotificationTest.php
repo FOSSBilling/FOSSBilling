@@ -37,12 +37,12 @@ test('deferred invoice issuance survives listener failure and is retried', funct
 test('persisted renewal notification waits for its due time and retries after it passes', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
-        ->setIssueNotificationState(2);
+        ->setIssueNotificationState(2 | 8);
     $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('+1 hour'));
     $em->persist($invoice);
     $em->flush();
     $service = gatewayDepositTestService($em);
-    $service->shouldReceive('notifyDeferredInvoiceIssued')->once()->with($invoice, true, true);
+    $service->shouldReceive('notifyDeferredInvoiceIssued')->once()->with($invoice, true, true, false);
     $di = $service->getDi();
     $di['is_cron'] = true;
     $baseModService = $di['mod_service'];
@@ -53,7 +53,7 @@ test('persisted renewal notification waits for its due time and retries after it
         : $baseModService($module, $sub));
 
     $service->doBatchDeliverIssuedNotifications();
-    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2);
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8);
 
     $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('-1 minute'));
     $em->flush();
@@ -63,12 +63,16 @@ test('persisted renewal notification waits for its due time and retries after it
 test('cleared renewal send time releases a held notification', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
-        ->setIssueNotificationState(2);
+        ->setIssueNotificationState(2 | 8);
     $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('+1 hour'));
     $em->persist($invoice);
     $em->flush();
     $service = gatewayDepositTestService($em);
-    $service->shouldReceive('notifyDeferredInvoiceIssued')->once()->with($invoice, true, true);
+    $service->shouldReceive('sendIssuedInvoiceEmail')->once()->with(Mockery::on(
+        fn (Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent $event): bool => $event->emailOnly
+            && $event->ignoreNotBefore
+            && !$event->suppressCreatedEmail
+    ));
     $di = $service->getDi();
     $di['is_cron'] = true;
     $baseModService = $di['mod_service'];
@@ -79,18 +83,38 @@ test('cleared renewal send time releases a held notification', function (): void
         : $baseModService($module, $sub));
 
     $service->doBatchDeliverIssuedNotifications();
+
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(0)
+        ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBeNull();
+});
+
+test('held renewal notification is not acknowledged before its deadline', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $notBefore = (new DateTimeImmutable())->modify('+1 hour');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore($notBefore);
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $service->shouldNotReceive('sendIssuedInvoiceEmail');
+
+    $service->notifyDeferredInvoiceIssued($invoice, false, true);
+
+    expect($invoice->getIssueNotificationState())->toBe(2 | 8)
+        ->and($invoice->getIssueNotificationNotBefore()?->format('Y-m-d H:i:s'))->toBe($notBefore->format('Y-m-d H:i:s'));
 });
 
 test('failed renewal notification remains eligible on the next batch', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
-        ->setIssueNotificationState(2);
+        ->setIssueNotificationState(2 | 8);
     $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('-1 minute'));
     $em->persist($invoice);
     $em->flush();
     $service = gatewayDepositTestService($em);
     $attempts = 0;
-    $service->shouldReceive('notifyDeferredInvoiceIssued')->twice()->with($invoice, true, true)->andReturnUsing(function () use (&$attempts): void {
+    $service->shouldReceive('notifyDeferredInvoiceIssued')->twice()->with($invoice, true, true, false)->andReturnUsing(function () use (&$attempts): void {
         if (++$attempts === 1) {
             throw new RuntimeException('temporary failure');
         }
@@ -113,7 +137,7 @@ test('failed renewal notification remains eligible on the next batch', function 
 test('held renewal notification still retries pending credit recovery', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
-        ->setIssueNotificationState(1);
+        ->setIssueNotificationState(1 | 8);
     $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('+1 hour'));
     $em->persist($invoice);
     $em->flush();
@@ -130,16 +154,49 @@ test('held renewal notification still retries pending credit recovery', function
         : $baseModService($module, $sub));
 
     $service->doBatchDeliverIssuedNotifications();
-    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(1);
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(1 | 8);
 
     $service->doBatchDeliverIssuedNotifications();
-    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2);
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8);
+});
+
+test('scheduled renewal recovers unfinished issuance dispatch without sending the email', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $notBefore = (new DateTimeImmutable())->modify('+1 hour');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2);
+    $invoice->setIssueNotificationNotBefore($notBefore);
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $di = $service->getDi();
+    $di['is_cron'] = true;
+    $baseModService = $di['mod_service'];
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_renewal_send_time', '')->andReturn('09:00');
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $module === 'system' && $sub === ''
+        ? $systemService
+        : $baseModService($module, $sub));
+    $events = new Symfony\Component\EventDispatcher\EventDispatcher();
+    $received = 0;
+    $events->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, function (Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent $event) use (&$received): void {
+        ++$received;
+        expect($event->suppressCreatedEmail)->toBeTrue();
+    });
+    $di['event_dispatcher'] = $events;
+
+    $service->doBatchDeliverIssuedNotifications();
+    expect($received)->toBe(1)
+        ->and((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8);
+
+    $service->doBatchDeliverIssuedNotifications();
+    expect($received)->toBe(1);
 });
 
 test('deferred credit recovery does not resurrect an acknowledged notification', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
-        ->setIssueNotificationState(1);
+        ->setIssueNotificationState(1 | 8);
     $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('+1 hour'));
     $em->persist($invoice);
     $em->flush();
@@ -218,7 +275,7 @@ test('a deferred issued invoice email is retried after the built-in listener fai
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('toApiArray')->twice()->andReturn(['id' => $invoice->getId(), 'total' => 15.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => $client->getId()]]);
     $service->shouldReceive('getInvoicePdfAttachment')->twice()->with($invoice)->andReturnNull();
-    $service->shouldReceive('extendInvoiceHashLifetime')->once()->with($invoice);
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
     $dispatcher = new Symfony\Component\EventDispatcher\EventDispatcher();
     $dispatcher->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, [$service, 'sendIssuedInvoiceEmail']);
     $di = container();
@@ -247,7 +304,7 @@ test('issuance retries preserve the queued email checkpoint after a later listen
     $service->shouldReceive('recordJournalEvent')->zeroOrMoreTimes();
     $service->shouldReceive('toApiArray')->once()->andReturn(['id' => $invoice->getId(), 'total' => 15.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => $client->getId()]]);
     $service->shouldReceive('getInvoicePdfAttachment')->once()->andReturnNull();
-    $service->shouldReceive('extendInvoiceHashLifetime')->once();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
     $dispatcher = new Symfony\Component\EventDispatcher\EventDispatcher();
     $dispatcher->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, [$service, 'sendIssuedInvoiceEmail']);
     $dispatcher->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, function (): void { throw new RuntimeException('later listener failed'); }, -10);
@@ -272,7 +329,7 @@ test('a canceled invoice does not send a deferred issue email', function (): voi
     $email->shouldNotReceive('sendTemplate');
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('toApiArray')->once()->andReturn(['id' => $invoice->getId(), 'total' => 15.0, 'status' => Invoice::STATUS_CANCELED, 'client' => ['id' => $client->getId()]]);
-    $service->shouldReceive('extendInvoiceHashLifetime')->once();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
     $dispatcher = new Symfony\Component\EventDispatcher\EventDispatcher();
     $dispatcher->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, [$service, 'sendIssuedInvoiceEmail']);
     $di = container();
@@ -291,23 +348,22 @@ test('a failure after queue insertion rolls back the email checkpoint and permit
     $em->persist($invoice);
     $em->flush();
     (new SchemaTool($em))->createSchema([$em->getClassMetadata(Box\Mod\Email\Entity\QueuedEmail::class)]);
+    $attempt = 0;
     $email = Mockery::mock(Box\Mod\Email\Service::class);
-    $email->shouldReceive('sendTemplate')->twice()->andReturnUsing(function () use ($em): bool {
+    $email->shouldReceive('sendTemplate')->twice()->andReturnUsing(function () use ($em, &$attempt): bool {
         $queue = (new Box\Mod\Email\Entity\QueuedEmail())->setRecipient('client@example.test')->setSender('admin@example.test')->setSubject('test')->setContent('content');
         $em->persist($queue);
         $em->flush();
+        if (++$attempt === 1) {
+            throw new RuntimeException('queue failure');
+        }
 
         return true;
     });
-    $attempt = 0;
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('toApiArray')->twice()->andReturn(['id' => $invoice->getId(), 'total' => 15.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => $client->getId()]]);
     $service->shouldReceive('getInvoicePdfAttachment')->twice()->andReturnNull();
-    $service->shouldReceive('extendInvoiceHashLifetime')->twice()->andReturnUsing(function () use (&$attempt): void {
-        if (++$attempt === 1) {
-            throw new RuntimeException('hash update failed');
-        }
-    });
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
     $dispatcher = new Symfony\Component\EventDispatcher\EventDispatcher();
     $dispatcher->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, [$service, 'sendIssuedInvoiceEmail']);
     $di = container();
@@ -316,7 +372,7 @@ test('a failure after queue insertion rolls back the email checkpoint and permit
     $di['event_dispatcher'] = $dispatcher;
     $di['mod_service'] = $di->protect(fn (): object => $email);
     $service->setDi($di);
-    expect(fn () => $service->notifyDeferredInvoiceIssued($invoice))->toThrow(RuntimeException::class, 'hash update failed');
+    expect(fn () => $service->notifyDeferredInvoiceIssued($invoice))->toThrow(RuntimeException::class, 'queue failure');
     expect((int) $em->getConnection()->fetchOne('SELECT COUNT(*) FROM email_queue'))->toBe(0)
         ->and($invoice->getIssueNotificationState())->toBe(2);
     $service->notifyDeferredInvoiceIssued($invoice);
@@ -338,7 +394,7 @@ test('deferred email rechecks invoice status after acquiring its row lock', func
         return ['status' => Invoice::STATUS_CANCELED, 'issued' => true];
     });
     $service->shouldReceive('toApiArray')->once()->andReturnUsing(fn (): array => ['id' => $invoice->getId(), 'total' => 15.0, 'status' => $invoice->getStatus(), 'client' => ['id' => $client->getId()]]);
-    $service->shouldReceive('extendInvoiceHashLifetime')->once();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
     $dispatcher = new Symfony\Component\EventDispatcher\EventDispatcher();
     $dispatcher->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, [$service, 'sendIssuedInvoiceEmail']);
     $di = container();
@@ -417,18 +473,24 @@ test('scheduled renewal email deferral still dispatches issuance listeners', fun
     $service = firstIssuanceTestService($em);
     $service->shouldReceive('getNextInvoiceNumber')->once()->andReturn(42);
     $notBefore = (new DateTimeImmutable())->modify('+1 hour');
+    $service->shouldReceive('getRenewalInvoiceNotificationNotBefore')->once()->andReturn($notBefore);
     $events = new Symfony\Component\EventDispatcher\EventDispatcher();
     $received = 0;
     $events->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, function (Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent $event) use (&$received): void {
         ++$received;
-        expect($event->retryOnFailure)->toBeFalse();
+        expect($event->retryOnFailure)->toBeFalse()
+            ->and($event->suppressCreatedEmail)->toBeTrue();
     });
     $service->getDi()['event_dispatcher'] = $events;
 
-    expect($service->issueInvoice($invoice, ['use_credits' => false, 'issue_notification_not_before' => $notBefore]))->toBeTrue()
+    expect($service->issueInvoice($invoice, ['use_credits' => false, 'defer_renewal_notification' => true]))->toBeTrue()
         ->and($received)->toBe(1)
-        ->and((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->not->toBe(0)
-        ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($notBefore->format('Y-m-d H:i:s'));
+        ->and(((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()])) & 8)->toBe(8)
+        ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($notBefore->format('Y-m-d H:i:s'))
+        ->and($em->getConnection()->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = ?', [$invoice->getId()]))->not->toBeNull();
+
+    expect($service->issueInvoice($invoice, ['use_credits' => false]))->toBeTrue()
+        ->and($received)->toBe(1);
 });
 
 test('first issuance commits notification intent from a draft with the default checkpoint', function (bool $deferred): void {
@@ -439,6 +501,7 @@ test('first issuance commits notification intent from a draft with the default c
     expect($invoice->isIssued())->toBeFalse()->and($invoice->getIssueNotificationState())->toBe(0);
     $service = firstIssuanceTestService($em);
     $service->shouldReceive('getNextInvoiceNumber')->once()->andReturn(42);
+    $service->shouldReceive('extendInvoiceHashLifetime')->once();
     if (!$deferred) {
         $service->shouldReceive('tryPayWithCredits')->once()->andReturnUsing(function () use ($em, $invoice): never {
             expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2);
