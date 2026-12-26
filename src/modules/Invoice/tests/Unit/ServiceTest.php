@@ -6260,7 +6260,7 @@ test('an invoice PDF listener can supply the attachment without rendering', func
 
     expect($service->getInvoicePdfAttachment($invoice))->toBe([
         'content' => '%PDF-1.4 supplied',
-        'name' => '42.pdf',
+        'name' => '42-42.pdf',
         'mime' => 'application/pdf',
     ]);
 });
@@ -6301,12 +6301,12 @@ test('generatePDF authorizes each invoice before resolving PDFs with colliding f
 
         $response = $service->generatePDF("hash-$id", null);
         expect($calls)->toBe([['auth', $id], ['pdf', $id]])
-            ->and($response->headers->get('Content-Disposition'))->toBe('inline; filename=INV-0007.pdf')
+            ->and($response->headers->get('Content-Disposition'))->toBe("inline; filename=INV-0007-{$id}.pdf")
             ->and($response->getContent())->toBe($bytes);
 
         expect($service->getInvoicePdfAttachment($invoice))->toBe([
             'content' => $bytes,
-            'name' => 'INV-0007.pdf',
+            'name' => "INV-0007-{$id}.pdf",
             'mime' => 'application/pdf',
         ]);
     }
@@ -6316,7 +6316,7 @@ test('an invoice PDF listener cannot supply empty content', function (): void {
     (new BeforeInvoicePdfRenderEvent(42))->setContent('');
 })->throws(InvalidArgumentException::class);
 
-test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', function (): void {
+test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', function (string $serieNr, string $expectedName): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
 
     $systemService = Mockery::mock(SystemService::class);
@@ -6333,25 +6333,30 @@ test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', f
     });
     $serviceMock->setDi($di);
 
-    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel = createEntity(Invoice::class, ['id' => 42]);
+    $invoiceData = ['serie_nr' => $serieNr];
 
     $serviceMock->shouldReceive('toApiArray')
         ->once()
         ->with($invoiceModel, false)
-        ->andReturn(['serie_nr' => 'BB/2026/00042']);
+        ->andReturn($invoiceData);
     $serviceMock->shouldReceive('renderInvoicePdfContent')
         ->once()
-        ->with($invoiceModel, ['serie_nr' => 'BB/2026/00042'])
+        ->with($invoiceModel, $invoiceData)
         ->andReturn('%PDF-1.4 fake invoice contents');
 
     $result = $serviceMock->getInvoicePdfAttachment($invoiceModel);
 
     expect($result)->toBe([
         'content' => '%PDF-1.4 fake invoice contents',
-        'name' => 'BB-2026-00042.pdf',
+        'name' => $expectedName,
         'mime' => 'application/pdf',
     ]);
-});
+})->with([
+    'slash in series' => ['BB/2026/00042', 'BB-2026-00042-42.pdf'],
+    'blank series' => ['   ', 'invoice-42.pdf'],
+    'unusable series' => ['/ %', 'invoice-42.pdf'],
+]);
 
 test('getInvoicePdfAttachment returns null and logs when PDF generation fails', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
