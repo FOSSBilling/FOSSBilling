@@ -42,13 +42,24 @@ application root before serving traffic. For an existing installation,
 stop incoming web requests and scheduled jobs, let active web, CLI, cron and
 update processes finish, then provision the two files and resume work. If
 rolling back to a release that only understands the legacy path, drain processes
-again and remove `.update-lock-location` before starting that release.
+again and remove `.update-lock-location`. Before starting that release, verify
+that PHP can open `data/uploads/.update-runtime.lock` for reading and writing
+under the application root. Restore the directory and lock file if needed.
 
 On a read-only deployment, provision both files before mounting the code
 read-only and give PHP read access to them. Bootstrap can take a shared lock on a
 readable file. Deploy replacement code through the deployment system when the
 built-in updater cannot write the application tree. If the selector is present,
 the root lock must exist and be readable for bootstrap to proceed.
+
+Replacing the code with a new version still requires FOSSBilling update
+finalization. Through completion, PHP must be able to back up and replace
+`config.php` in its containing directory when enabling and restoring
+maintenance mode. For an existing installation, omit `install/` from the
+served replacement or keep it removable during finalization. If needed,
+complete finalization with the deployment's
+configuration, data directory and database in a writable phase before serving
+the read-only release.
 
 ## Transition from older releases
 
