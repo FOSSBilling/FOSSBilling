@@ -71,7 +71,7 @@
         "pimple/pimple": "^3.6",
         "prinsfrank/standards": "^3.15",
         "sentry/sentry": "^5.0.0",
-        "stripe/stripe-php": "^23.0.0",
+        "stripe/stripe-php": "^24.0.0",
         "symfony/cache": "^7.4.1",
         "symfony/clock": "^7.4",
         "symfony/console": "^7.4.1",
