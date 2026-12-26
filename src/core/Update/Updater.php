@@ -462,7 +462,7 @@ class Updater implements InjectionAwareInterface
                             }
                         }, beforeWrite: function (): void {
                             $this->filesystem->dumpFile(PATH_ROOT . '/' . RuntimeLock::EXTRACTION_MARKER_FILENAME, 'Core update extraction has started. Remove only after restoring a complete verified release.');
-                        }, prepareDirectory: 'data/uploads');
+                        }, prepareFile: 'data/uploads/index.html');
                     } catch (\RuntimeException $e) {
                         $this->di['logger']->withChannel('update')->error($e->getMessage());
 

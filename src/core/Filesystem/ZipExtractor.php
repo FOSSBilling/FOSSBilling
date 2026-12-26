@@ -25,10 +25,10 @@ final readonly class ZipExtractor
      * The caller supplies the path/type policy for core or extension packages.
      *
      * @param callable(string, int): void $validateEntry
-     * @param (callable(): void)|null     $beforeWrite      Called after validation and directory preparation, before extracting archive entries
-     * @param string|null                 $prepareDirectory Trusted destination-relative directory to create and check for write access if missing
+     * @param (callable(): void)|null     $beforeWrite   Called after validation and preparation, before extracting the remaining archive entries
+     * @param string|null                 $prepareFile   Trusted destination-relative file safe to install before the write callback if missing
      */
-    public function extract(string $archive, string $destination, callable $validateEntry, int $maxEntries = PHP_INT_MAX, int $maxBytes = PHP_INT_MAX, ?callable $beforeWrite = null, ?string $prepareDirectory = null): void
+    public function extract(string $archive, string $destination, callable $validateEntry, int $maxEntries = PHP_INT_MAX, int $maxBytes = PHP_INT_MAX, ?callable $beforeWrite = null, ?string $prepareFile = null): void
     {
         if (!class_exists(\ZipArchive::class)) {
             throw new \RuntimeException('The PHP ZIP extension must be installed and enabled to extract archives.');
@@ -80,11 +80,26 @@ final readonly class ZipExtractor
             }
 
             $directories = [];
-            if ($prepareDirectory !== null && $entries !== []) {
-                $directory = $destination . '/' . $prepareDirectory;
+            $hasEntries = $entries !== [];
+            if ($prepareFile !== null && $hasEntries) {
+                $path = $destination . '/' . $prepareFile;
+                $directory = Path::getDirectory($path);
                 $this->createDirectory($directory, rtrim($destination, '/'), $filesystem, $directories);
 
-                if (isset($directories[$directory])) {
+                if (!$filesystem->exists($path) && !is_link($path)) {
+                    foreach ($entries as $index => $entry) {
+                        if (!$entry['directory'] && ($entry['mode'] & 0o170000) !== 0o120000
+                            && str_replace('\\', '/', $entry['name']) === $prepareFile) {
+                            $this->extractFile($zip, $entry, $path, $filesystem, overwrite: false);
+                            unset($entries[$index]);
+
+                            break;
+                        }
+                    }
+                }
+
+                if (isset($directories[$directory]) && !$filesystem->exists($path)) {
+                    // The archive may omit the prepared file.
                     // A suffix keeps Symfony from falling back to the system temp directory.
                     $probe = $filesystem->tempnam($directory, '.fossbilling-zip-', '.tmp');
 
@@ -96,8 +111,8 @@ final readonly class ZipExtractor
                 }
             }
 
-            // Core updates publish the recovery marker after preparation and before extraction.
-            if ($beforeWrite !== null && $entries !== []) {
+            // Core updates publish the recovery marker before writing the remaining entries.
+            if ($beforeWrite !== null && $hasEntries) {
                 $beforeWrite();
             }
 
@@ -138,7 +153,7 @@ final readonly class ZipExtractor
     }
 
     /** @param array{index: int, size: int, crc: int, mode: int, mtime: int} $entry */
-    private function extractFile(\ZipArchive $zip, array $entry, string $path, Filesystem $filesystem): void
+    private function extractFile(\ZipArchive $zip, array $entry, string $path, Filesystem $filesystem, bool $overwrite = true): void
     {
         $temporary = $filesystem->tempnam(Path::getDirectory($path), '.fossbilling-zip-');
 
@@ -171,7 +186,7 @@ final readonly class ZipExtractor
 
             $filesystem->chmod($temporary, $entry['mode'] & 0o7777);
             $filesystem->touch($temporary, $entry['mtime']);
-            $filesystem->rename($temporary, $path, true);
+            $filesystem->rename($temporary, $path, $overwrite);
         } finally {
             $filesystem->remove($temporary);
         }
