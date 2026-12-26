@@ -14,15 +14,19 @@ namespace FOSSBilling\Core\Filesystem;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 
-final class ZipExtractor
+final readonly class ZipExtractor
 {
+    public function __construct(private Filesystem $filesystem = new Filesystem())
+    {
+    }
+
     /**
      * Validate the entire archive before writing, then restore its Unix modes.
      * The caller supplies the path/type policy for core or extension packages.
      *
      * @param callable(string, int): void $validateEntry
      * @param (callable(): void)|null     $beforeWrite      Called after validation and directory preparation, before extracting archive entries
-     * @param string|null                 $prepareDirectory Trusted destination-relative directory to prepare
+     * @param string|null                 $prepareDirectory Trusted destination-relative directory to create and check for write access if missing
      */
     public function extract(string $archive, string $destination, callable $validateEntry, int $maxEntries = PHP_INT_MAX, int $maxBytes = PHP_INT_MAX, ?callable $beforeWrite = null, ?string $prepareDirectory = null): void
     {
@@ -36,7 +40,7 @@ final class ZipExtractor
             throw new \RuntimeException(sprintf('Unable to open ZIP archive (error %s).', $result));
         }
 
-        $filesystem = new Filesystem();
+        $filesystem = $this->filesystem;
 
         try {
             if ($zip->numFiles > $maxEntries) {
@@ -77,7 +81,19 @@ final class ZipExtractor
 
             $directories = [];
             if ($prepareDirectory !== null && $entries !== []) {
-                $this->createDirectory($destination . '/' . $prepareDirectory, rtrim($destination, '/'), $filesystem, $directories);
+                $directory = $destination . '/' . $prepareDirectory;
+                $this->createDirectory($directory, rtrim($destination, '/'), $filesystem, $directories);
+
+                if (isset($directories[$directory])) {
+                    // A suffix keeps Symfony from falling back to the system temp directory.
+                    $probe = $filesystem->tempnam($directory, '.fossbilling-zip-', '.tmp');
+
+                    try {
+                        $filesystem->appendToFile($probe, 'probe');
+                    } finally {
+                        $filesystem->remove($probe);
+                    }
+                }
             }
 
             // Core updates publish the recovery marker after preparation and before extraction.

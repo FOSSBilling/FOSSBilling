@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use FOSSBilling\Core\Update\Updater;
+use Symfony\Component\Filesystem\Exception\IOException;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -26,10 +27,12 @@ $content = $scenario === 'extraction_failure' ? 'invalid zip' : Tests\Helpers\zi
 if ($scenario === 'protected_runtime') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/.update-runtime.lock' => 'must not replace']);
 }
-if ($scenario === 'uploads_creation_failure') {
+if (in_array($scenario, ['uploads_creation_failure', 'uploads_write_failure'], true)) {
     $filesystem->remove(PATH_DATA . '/uploads');
-    $filesystem->dumpFile(PATH_DATA . '/uploads', 'blocks directory creation');
-    $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/index.html' => 'uploads']);
+    if ($scenario === 'uploads_creation_failure') {
+        $filesystem->dumpFile(PATH_DATA . '/uploads', 'blocks directory creation');
+    }
+    $content = Tests\Helpers\zipArchive(['data/uploads/index.html' => 'uploads', 'updated.txt' => 'updated']);
 }
 if ($scenario === 'partial_extraction') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'blocked.txt' => 'cannot replace symlink']);
@@ -73,7 +76,16 @@ $finalization = new class {
     }
 };
 $di = new Pimple\Container();
-$di['filesystem'] = $filesystem;
+$di['filesystem'] = $scenario === 'uploads_write_failure' ? new class extends Filesystem {
+    public function tempnam(string $dir, string $prefix, string $suffix = ''): string
+    {
+        if ($dir === PATH_ROOT . '/data/uploads' && is_dir($dir)) {
+            throw new IOException('Cannot create files in the uploads directory.');
+        }
+
+        return parent::tempnam($dir, $prefix, $suffix);
+    }
+} : $filesystem;
 $di['update_finalization'] = $finalization;
 $di['update_readiness'] = new class {
     public function check(): array

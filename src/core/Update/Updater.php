@@ -456,7 +456,7 @@ class Updater implements InjectionAwareInterface
 
                     // Extract latest version archive on top of the current version.
                     try {
-                        (new ZipExtractor())->extract($archiveFile, PATH_ROOT, static function (string $entryName): void {
+                        (new ZipExtractor($this->filesystem))->extract($archiveFile, PATH_ROOT, static function (string $entryName): void {
                             if (!self::isSafeArchiveEntry($entryName)) {
                                 throw new BaseException('The update archive contains an unsafe file path and cannot be extracted.');
                             }
