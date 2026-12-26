@@ -69,6 +69,7 @@ use FOSSBilling\Core\I18n\I18n;
 use FOSSBilling\Core\Payment\ProcessingFence;
 use FOSSBilling\Core\System\Environment;
 use FOSSBilling\Core\Validation\PriceValidator;
+use Symfony\Component\Clock\Clock;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
@@ -2884,6 +2885,149 @@ class Service implements InjectionAwareInterface
     public function getBalanceDue(Invoice $invoice): float
     {
         return max(0.0, round($this->getTotalWithTax($invoice) - $this->getAmountPaid($invoice), 2));
+    }
+
+    /**
+     * What clients owe on issued invoices, grouped by currency and client and
+     * split by how many days past the due date each invoice is today.
+     *
+     * Invoices whose payments cannot be totalled are listed in `unresolved`
+     * rather than counted at a guessed amount.
+     *
+     * @return array{as_of: string, currencies: list<array<string, mixed>>, unresolved: list<int>}
+     */
+    public function getAgedReceivables(): array
+    {
+        $today = strtotime('today', Clock::get()->now()->getTimestamp());
+        $rows = $this->getInvoiceRepository()->findReceivableRows();
+        $balances = $this->getBalancesDue($rows);
+
+        $empty = [
+            'invoices' => 0,
+            'buckets' => ['not_due' => 0.0, 'days_1_30' => 0.0, 'days_31_60' => 0.0, 'days_61_90' => 0.0, 'days_over_90' => 0.0, 'no_due_date' => 0.0],
+            'total' => 0.0,
+        ];
+        $currencies = [];
+        $unresolved = [];
+        foreach ($rows as $row) {
+            $balance = $balances[$row['id']];
+            if ($balance === null) {
+                $unresolved[] = $row['id'];
+
+                continue;
+            }
+            if ($balance <= 0.0) {
+                continue;
+            }
+
+            $currency = strtoupper((string) $row['currency']);
+            $client = $row['client_id'] ?? 'none';
+            $bucket = $this->getAgeBucket($row['due_at'], $today);
+            $currencies[$currency] ??= ['currency' => $currency, ...$empty, 'clients' => []];
+            $currencies[$currency]['clients'][$client] ??= [
+                'client_id' => $row['client_id'],
+                'name' => trim($row['first_name'] . ' ' . $row['last_name']),
+                'company' => $row['company'],
+                ...$empty,
+            ];
+
+            foreach ([&$currencies[$currency], &$currencies[$currency]['clients'][$client]] as &$group) {
+                ++$group['invoices'];
+                $group['buckets'][$bucket] = round($group['buckets'][$bucket] + $balance, 2);
+                $group['total'] = round($group['total'] + $balance, 2);
+            }
+            unset($group);
+        }
+
+        ksort($currencies);
+        foreach ($currencies as &$currency) {
+            usort($currency['clients'], static fn (array $a, array $b): int => $b['total'] <=> $a['total']);
+        }
+        unset($currency);
+
+        return ['as_of' => date('Y-m-d', $today), 'currencies' => array_values($currencies), 'unresolved' => $unresolved];
+    }
+
+    /**
+     * Compares calendar days, so an invoice due today is not overdue yet.
+     */
+    private function getAgeBucket(?\DateTimeImmutable $dueAt, int $today): string
+    {
+        if ($dueAt === null) {
+            return 'no_due_date';
+        }
+
+        $due = $dueAt->format('Y-m-d');
+        $daysAgo = static fn (int $days): string => date('Y-m-d', strtotime("-{$days} days", $today));
+
+        return match (true) {
+            $due >= $daysAgo(0) => 'not_due',
+            $due >= $daysAgo(30) => 'days_1_30',
+            $due >= $daysAgo(60) => 'days_31_60',
+            $due >= $daysAgo(90) => 'days_61_90',
+            default => 'days_over_90',
+        };
+    }
+
+    /**
+     * getBalanceDue() for many unpaid invoices. Lines are added up here and not
+     * in SQL: an exact decimal sum can round the tax one cent away from the
+     * amount shown on the invoice.
+     *
+     * @param list<array{id: int, taxrate: string|null}> $rows
+     *
+     * @return array<int, float|null> keyed by invoice id; null when a payment is in another currency
+     */
+    private function getBalancesDue(array $rows): array
+    {
+        $balances = [];
+        foreach (array_chunk($rows, 500) as $chunk) {
+            $ids = array_column($chunk, 'id');
+            $lines = $this->getInvoiceItemRepository()->getLineAmountsByInvoiceIds($ids);
+            $credits = $this->getInvoiceCreditRepository()->getSumsByInvoiceIds($ids);
+            $payments = $this->getProcessedPayments($ids);
+
+            foreach ($chunk as ['id' => $id, 'taxrate' => $taxRate]) {
+                if ($payments[$id] === null) {
+                    $balances[$id] = null;
+
+                    continue;
+                }
+
+                $total = 0.0;
+                $taxable = 0.0;
+                foreach ($lines[$id] ?? [] as $line) {
+                    $amount = (float) ($line['price'] ?? 0) * ($line['quantity'] ?? 1);
+                    $total += $amount;
+                    $taxable += $line['taxed'] ? $amount : 0.0;
+                }
+                $tax = (float) $taxRate > 0 ? round($taxable * (float) $taxRate / 100, 2) : 0.0;
+                $paid = round($payments[$id] + ($credits[$id] ?? 0.0), 2);
+                $balances[$id] = max(0.0, round($total + $tax - $paid, 2));
+            }
+        }
+
+        return $balances;
+    }
+
+    /**
+     * @param list<int> $invoiceIds
+     *
+     * @return array<int, float|null> keyed by invoice id; null when a payment is in another currency
+     */
+    private function getProcessedPayments(array $invoiceIds): array
+    {
+        try {
+            return $this->getTransactionRepository()->getProcessedSumsByInvoiceIds($invoiceIds) + array_fill_keys($invoiceIds, 0.0);
+        } catch (InformationException) {
+            // One mismatched payment rejects the whole batch: split it to find which invoice it is.
+            if (count($invoiceIds) === 1) {
+                return [$invoiceIds[0] => null];
+            }
+            [$first, $second] = array_chunk($invoiceIds, (int) ceil(count($invoiceIds) / 2));
+
+            return $this->getProcessedPayments($first) + $this->getProcessedPayments($second);
+        }
     }
 
     /**
