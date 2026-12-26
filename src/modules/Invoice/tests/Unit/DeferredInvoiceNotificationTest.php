@@ -461,6 +461,73 @@ function firstIssuanceTestService(Doctrine\ORM\EntityManager $em, bool $autoIssu
     return $service;
 }
 
+test('manual notification batch still honors a held renewal deadline', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $notBefore = (new DateTimeImmutable())->modify('+1 hour');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore($notBefore);
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $service->shouldReceive('notifyDeferredInvoiceIssued')->never();
+    $di = $service->getDi();
+    $di['is_cron'] = false;
+    $baseModService = $di['mod_service'];
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_renewal_send_time', '')->andReturn('09:00');
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $module === 'system' && $sub === ''
+        ? $systemService
+        : $baseModService($module, $sub));
+
+    $service->doBatchDeliverIssuedNotifications();
+
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8)
+        ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($notBefore->format('Y-m-d H:i:s'));
+});
+
+test('notification delivery derives email-only mode after refreshing under lock', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('-1 minute'));
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $service->shouldReceive('sendIssuedInvoiceEmail')->once()->with(Mockery::on(
+        fn (Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent $event): bool => $event->emailOnly
+            && !$event->ignoreNotBefore
+            && !$event->suppressCreatedEmail
+    ));
+    $events = new Symfony\Component\EventDispatcher\EventDispatcher();
+    $listeners = 0;
+    $events->addListener(Box\Mod\Invoice\Event\AfterAdminInvoiceIssueEvent::class, function () use (&$listeners): void {
+        ++$listeners;
+    });
+    $service->getDi()['event_dispatcher'] = $events;
+
+    $service->notifyDeferredInvoiceIssued($invoice, false, false);
+
+    expect($listeners)->toBe(0)
+        ->and($invoice->getIssueNotificationState())->toBe(0)
+        ->and($invoice->getIssueNotificationNotBefore())->toBeNull();
+});
+
+test('issuance rollback keeps link expiry in the first-issuance transaction', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID);
+    $em->persist($invoice);
+    $em->flush();
+    $service = firstIssuanceTestService($em);
+    $service->shouldReceive('getNextInvoiceNumber')->once()->andReturn(42);
+    $service->shouldReceive('extendInvoiceHashLifetime')->once()->andThrow(new RuntimeException('expiry failed'));
+
+    expect(fn () => $service->issueInvoice($invoice, ['use_credits' => false]))->toThrow(RuntimeException::class, 'expiry failed');
+
+    expect((int) $em->getConnection()->fetchOne('SELECT issued FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(0)
+        ->and($em->getConnection()->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = ?', [$invoice->getId()]))->toBeNull();
+});
+
 test('scheduled renewal email deferral still dispatches issuance listeners', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus('unpaid');

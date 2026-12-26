@@ -2037,8 +2037,12 @@ class Service implements InjectionAwareInterface
             $this->di['em']->flush();
 
             // Commits atomically with the issuance above: a crash can no
-            // longer leave an issued invoice without its journal entry.
+            // longer leave an issued invoice without its journal entry or
+            // with the draft's stale guest-link expiration.
             $this->recordJournalEvent($invoice, InvoiceEvent::TYPE_ISSUED);
+            if ($freshlyIssued) {
+                $this->extendInvoiceHashLifetime($invoice);
+            }
 
             return true;
         });
@@ -2067,10 +2071,6 @@ class Service implements InjectionAwareInterface
                     $invoice = $this->getInvoiceRepository()->find($id) ?? throw new InformationException('Invoice not found');
                 }
             }
-        }
-
-        if ($freshlyIssued) {
-            $this->extendInvoiceHashLifetime($invoice);
         }
 
         $notBefore = $invoice->getIssueNotificationNotBefore();
@@ -2224,6 +2224,9 @@ class Service implements InjectionAwareInterface
                 return;
             }
             $notBefore = $invoice->getIssueNotificationNotBefore();
+            if ($notBefore !== null) {
+                $emailOnly = ($invoice->getIssueNotificationState() & 8) !== 0;
+            }
             if (!$ignoreNotBefore && $notBefore !== null && $notBefore > new \DateTimeImmutable()) {
                 return;
             }
@@ -2276,7 +2279,6 @@ class Service implements InjectionAwareInterface
         $invoiceIds = array_map(static fn (Invoice $invoice): int => (int) $invoice->getId(), $invoices);
         $now = new \DateTimeImmutable();
         $holdScheduledNotifications = $invoiceIds !== []
-            && !empty($this->di['is_cron'])
             && $this->hasRenewalInvoiceSendTime();
         foreach ($invoiceIds as $invoiceId) {
             try {
