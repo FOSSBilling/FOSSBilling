@@ -47,8 +47,10 @@ test('Stripe keeps the canonical receipt through post-commit failure and competi
     $setups = Mockery::mock();
     $setups->shouldReceive('retrieve')->andReturn($setup);
     $sdk = Mockery::mock(Stripe\StripeClient::class);
-    $sdk->subscriptions = $subscriptions;
-    $sdk->setupIntents = $setups;
+    $sdkV1 = Mockery::mock();
+    $sdk->v1 = $sdkV1;
+    $sdkV1->subscriptions = $subscriptions;
+    $sdkV1->setupIntents = $setups;
     $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_recovery', 'gateway_id' => $gatewayId]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $api = Mockery::mock();
@@ -209,7 +211,9 @@ test('Stripe replay keeps a legacy invoice link when provenance was not yet reco
         'id' => 'sub_legacy', 'metadata' => (object) ['invoice_id' => $source->getId(), 'client_id' => $client->getId()],
     ]);
     $sdk = Mockery::mock(Stripe\StripeClient::class);
-    $sdk->subscriptions = $subscriptions;
+    $sdkV1 = Mockery::mock();
+    $sdk->v1 = $sdkV1;
+    $sdkV1->subscriptions = $subscriptions;
     $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'gateway_id' => $gateway->getId()]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $adapter->setDi($di);
