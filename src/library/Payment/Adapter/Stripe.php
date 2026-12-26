@@ -249,22 +249,22 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
 
     public function cancelSubscription(string $subscriptionId): void
     {
-        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
         if ($subscription->status === Stripe\Subscription::STATUS_CANCELED) {
             return;
         }
 
-        $this->stripe->subscriptions->cancel($subscriptionId, []);
+        $this->stripe->v1->subscriptions->cancel($subscriptionId, []);
     }
 
     public function cancelSubscriptionAtPeriodEnd(string $subscriptionId): void
     {
-        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
         if ($subscription->status === Stripe\Subscription::STATUS_CANCELED || ($subscription->cancel_at_period_end ?? false)) {
             return;
         }
 
-        $this->stripe->subscriptions->update($subscriptionId, ['cancel_at_period_end' => true]);
+        $this->stripe->v1->subscriptions->update($subscriptionId, ['cancel_at_period_end' => true]);
     }
 
     public static function supportsRefunds(): bool
@@ -306,7 +306,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $idempotencyKey = 'refund_' . hash('sha256', implode('|', [$txnId, (string) $minorUnits, strtoupper($currency), json_encode($params['metadata'])]));
 
         try {
-            $refund = $this->stripe->refunds->create($params, ['idempotency_key' => $idempotencyKey]);
+            $refund = $this->stripe->v1->refunds->create($params, ['idempotency_key' => $idempotencyKey]);
         } catch (Stripe\Exception\ApiErrorException $e) {
             $this->debugLog('Stripe refund failed for ' . $txnId . ': ' . $e->getMessage());
 
@@ -337,7 +337,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $cursors = [];
         while (true) {
             try {
-                $refunds = $this->stripe->refunds->all($filter);
+                $refunds = $this->stripe->v1->refunds->all($filter);
             } catch (Stripe\Exception\ApiErrorException $e) {
                 throw new Payment_Exception('Could not list Stripe refunds: :error', [':error' => $e->getMessage()]);
             }
@@ -405,7 +405,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             // Newer Stripe API versions only populate the payments list, so
             // expand it; legacy payment_intent/charge fields are checked first
             // for accounts that still return them.
-            $stripeInvoice = $this->stripe->invoices->retrieve($stripeInvoiceId, ['expand' => ['payments']]);
+            $stripeInvoice = $this->stripe->v1->invoices->retrieve($stripeInvoiceId, ['expand' => ['payments']]);
         } catch (Stripe\Exception\ApiErrorException $e) {
             throw new Payment_Exception('Could not load the Stripe invoice :invoice: :error', [':invoice' => $stripeInvoiceId, ':error' => $e->getMessage()]);
         }
@@ -611,7 +611,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         if (!str_starts_with($reference, 'pi_')) {
             return ['state' => 'unknown', 'reference' => $reference];
         }
-        $intent = $this->stripe->paymentIntents->retrieve($reference, []);
+        $intent = $this->stripe->v1->paymentIntents->retrieve($reference, []);
         if ($intent->id !== $reference || (string) ($intent->metadata->invoice_id ?? '') !== (string) $invoiceId
             || (string) ($intent->metadata->gateway_id ?? '') !== (string) $this->gatewayId()) {
             throw new Payment_Exception('Payment does not belong to this invoice and gateway');
@@ -632,7 +632,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
 
     private function processPaymentIntent(Transaction $tx, ?Invoice $invoice, array $data): void
     {
-        $charge = $this->stripe->paymentIntents->retrieve($data['get']['payment_intent'], []);
+        $charge = $this->stripe->v1->paymentIntents->retrieve($data['get']['payment_intent'], []);
         $this->validateRedirectPaymentIntent($tx, $invoice, $charge);
 
         $this->withStripeObjectLock(
@@ -712,7 +712,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
 
     private function processSetupIntent($api_admin, Transaction $tx, ?Invoice $invoice, array $data, int $gateway_id): void
     {
-        $setupIntent = $this->stripe->setupIntents->retrieve($data['get']['setup_intent'], []);
+        $setupIntent = $this->stripe->v1->setupIntents->retrieve($data['get']['setup_intent'], []);
 
         $tx->setTxnStatus($setupIntent->status);
         $tx->setTxnId($setupIntent->id);
@@ -824,7 +824,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
 
         $latestInvoice = is_string($latestInvoiceId)
-            ? $this->stripe->invoices->retrieve($latestInvoiceId, [])
+            ? $this->stripe->v1->invoices->retrieve($latestInvoiceId, [])
             : $latestInvoiceId;
 
         if (($latestInvoice->status ?? '') !== 'paid') {
@@ -1029,7 +1029,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             if ($subscriptionId !== null) {
                 $eventGatewayId = $this->getLocalSubscriptionGatewayId($subscriptionId);
                 if ($eventGatewayId === null) {
-                    $stripeSubscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+                    $stripeSubscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
                     $eventGatewayId = $this->getGatewayIdFromStripeObject($stripeSubscription)
                         ?? $this->getInvoiceGatewayId($stripeSubscription->metadata->invoice_id ?? null);
                 }
@@ -1105,7 +1105,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
 
     public function getSubscriptionStatus(string $subscriptionId): string
     {
-        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
 
         return in_array($subscription->status, ['canceled', 'incomplete_expired'], true)
             ? 'canceled'
@@ -1182,7 +1182,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             return false;
         }
 
-        $stripeSubscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        $stripeSubscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
         $invoiceId = $stripeSubscription->metadata->invoice_id ?? null;
         $clientId = $stripeSubscription->metadata->client_id ?? null;
 
@@ -1442,7 +1442,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         if ($attempt) {
             // Failure events may arrive after this PaymentIntent was retried.
             // Only the provider's current terminal answer may release the barrier.
-            $current = $this->stripe->paymentIntents->retrieve((string) $paymentIntent->id, []);
+            $current = $this->stripe->v1->paymentIntents->retrieve((string) $paymentIntent->id, []);
             if ($current->id !== $paymentIntent->id || !in_array($current->status, ['requires_payment_method', 'canceled'], true)) {
                 return false;
             }
@@ -1741,7 +1741,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $charge = null;
         if ($chargeId !== null) {
             try {
-                $charge = $this->stripe->charges->retrieve($chargeId, []);
+                $charge = $this->stripe->v1->charges->retrieve($chargeId, []);
             } catch (Stripe\Exception\ApiErrorException) {
                 $charge = null;
             }
@@ -1774,7 +1774,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
 
         try {
-            $invoicePayments = $this->stripe->invoicePayments->all([
+            $invoicePayments = $this->stripe->v1->invoicePayments->all([
                 'payment' => ['type' => 'payment_intent', 'payment_intent' => $paymentIntentId],
                 'limit' => 1,
             ]);
@@ -1879,7 +1879,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                 return null;
             }
 
-            return $this->stripe->invoices->retrieve($paymentObject->invoice, []);
+            return $this->stripe->v1->invoices->retrieve($paymentObject->invoice, []);
         }
 
         return $paymentObject;
@@ -1971,7 +1971,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $validatedEmail = filter_var($invoice->getBuyerEmail(), FILTER_VALIDATE_EMAIL);
 
         if ($validatedEmail !== false) {
-            $customers = $this->stripe->customers->search([
+            $customers = $this->stripe->v1->customers->search([
                 'query' => "email:'" . $this->escapeStripeSearchValue($validatedEmail) . "'",
                 'limit' => 1,
             ]);
@@ -1981,7 +1981,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             }
         }
 
-        return $this->stripe->customers->create([
+        return $this->stripe->v1->customers->create([
             'email' => $invoice->getBuyerEmail(),
             'name' => trim($invoice->getBuyerFirstName() . ' ' . $invoice->getBuyerLastName()),
             'address' => [
@@ -2103,7 +2103,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         ];
 
         try {
-            $intent = $this->stripe->paymentIntents->create($params, ['idempotency_key' => sprintf('saved_card_invoice_%d_%s_%s', $invoice->getId(), $attempt, hash('sha256', json_encode($params, JSON_THROW_ON_ERROR)))]);
+            $intent = $this->stripe->v1->paymentIntents->create($params, ['idempotency_key' => sprintf('saved_card_invoice_%d_%s_%s', $invoice->getId(), $attempt, hash('sha256', json_encode($params, JSON_THROW_ON_ERROR)))]);
         } catch (Stripe\Exception\CardException $e) {
             throw new FOSSBilling\Core\Exception\InformationException('The card was declined: :reason', [':reason' => $e->getMessage()]);
         }
@@ -2126,13 +2126,13 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $default = $this->savedCard($clientId)['payment_method'] ?? '';
         $cards = [];
         foreach ($this->methodTypes($clientId) as $type) {
-            foreach ($this->stripe->customers->allPaymentMethods($customerId, ['type' => $type, 'limit' => 20])->data as $method) {
+            foreach ($this->stripe->v1->customers->allPaymentMethods($customerId, ['type' => $type, 'limit' => 20])->data as $method) {
                 $cards[] = ['id' => $method->id, 'card' => $this->cardLabel($method), 'default' => $method->id === $default];
             }
         }
         // A bank account saved before saved bank accounts was turned off still pays: it stays listed, so the client can remove it.
         if ($default !== '' && !in_array($default, array_column($cards, 'id'), true)) {
-            $method = $this->stripe->paymentMethods->retrieve($default, []);
+            $method = $this->stripe->v1->paymentMethods->retrieve($default, []);
             if ($method->customer === $customerId) {
                 $cards[] = ['id' => $method->id, 'card' => $this->cardLabel($method), 'default' => true];
             }
@@ -2170,14 +2170,14 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         ];
 
         try {
-            $intent = $this->stripe->setupIntents->create($params);
+            $intent = $this->stripe->v1->setupIntents->create($params);
         } catch (Stripe\Exception\InvalidRequestException $e) {
             if ($params['payment_method_types'] === ['card']) {
                 throw $e;
             }
             // The bank debit is not turned on in the Stripe dashboard: cards only.
             $this->di['logger']->warning('Stripe: {method} is not available, saving cards only: {message}', ['method' => $params['payment_method_types'][1], 'message' => $e->getMessage()]);
-            $intent = $this->stripe->setupIntents->create(['payment_method_types' => ['card']] + $params);
+            $intent = $this->stripe->v1->setupIntents->create(['payment_method_types' => ['card']] + $params);
         }
 
         return ['client_secret' => $intent->client_secret, 'pub_key' => $this->testMode() ? $this->config['test_pub_key'] : $this->config['pub_key']];
@@ -2186,7 +2186,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
     /** After the page confirmed a setup: keeps its card, the default one when the client has none. */
     public function cardAdded(int $clientId, string $setupIntentId): void
     {
-        $intent = $this->stripe->setupIntents->retrieve($setupIntentId, []);
+        $intent = $this->stripe->v1->setupIntents->retrieve($setupIntentId, []);
         $customerId = $this->ownedCustomer($clientId);
         if (!in_array($intent->status, ['succeeded', 'processing'], true) || $customerId === null || $intent->customer !== $customerId || empty($intent->payment_method)) {
             throw new FOSSBilling\Core\Exception\InformationException('The payment method was not saved. Please try again.');
@@ -2205,7 +2205,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
     public function cardRemove(int $clientId, string $paymentMethodId): void
     {
         $this->clientMethod($clientId, $paymentMethodId);
-        $this->stripe->paymentMethods->detach($paymentMethodId, []);
+        $this->stripe->v1->paymentMethods->detach($paymentMethodId, []);
         $row = $this->di['em']->getRepository(PayGatewayCustomer::class)->findOneByGatewayAndClient($this->gatewayId(), $clientId, $this->testMode());
         if ($row instanceof PayGatewayCustomer && $row->getDefaultPaymentMethod() === $paymentMethodId) {
             $row->setDefaultPaymentMethod(null);
@@ -2237,10 +2237,10 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             if ($customerId === null) {
                 continue;
             }
-            $customer = $this->stripe->customers->retrieve($customerId, []);
+            $customer = $this->stripe->v1->customers->retrieve($customerId, []);
             $default = $customer->invoice_settings->default_payment_method ?? null;
             $method = is_string($default) ? $default : ($default->id ?? null);
-            $method ??= $this->stripe->customers->allPaymentMethods($customerId, ['type' => 'card', 'limit' => 1])->data[0]->id ?? null;
+            $method ??= $this->stripe->v1->customers->allPaymentMethods($customerId, ['type' => 'card', 'limit' => 1])->data[0]->id ?? null;
             if ($method !== null) {
                 ++$found;
             }
@@ -2252,7 +2252,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
     /** The client's "Save this card" choice (and "Use this card for automatic payments") on invoice $invoiceId's card form, set on the payment before it is confirmed. */
     public function cardSaveChoice(int $clientId, int $invoiceId, string $paymentIntentId, bool $save, bool $makeDefault): void
     {
-        $intent = $this->stripe->paymentIntents->retrieve($paymentIntentId, []);
+        $intent = $this->stripe->v1->paymentIntents->retrieve($paymentIntentId, []);
         $customerId = $this->ownedCustomer($clientId);
         if (($intent->metadata['invoice_id'] ?? null) !== (string) $invoiceId || ($intent->metadata['gateway_id'] ?? null) !== (string) $this->gatewayId()
             || $customerId === null || $intent->customer !== $customerId
@@ -2260,7 +2260,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             throw new FOSSBilling\Core\Exception\InformationException('This payment cannot be changed. Reload the page and try again.');
         }
         // The metadata only the server sets tells rememberPaidCard() to make the paid card the automatic one.
-        $this->stripe->paymentIntents->update($paymentIntentId, ['payment_method_options' => ['card' => ['setup_future_usage' => $save ? 'off_session' : '']], 'metadata' => ['make_default' => $makeDefault ? '1' : '']]);
+        $this->stripe->v1->paymentIntents->update($paymentIntentId, ['payment_method_options' => ['card' => ['setup_future_usage' => $save ? 'off_session' : '']], 'metadata' => ['make_default' => $makeDefault ? '1' : '']]);
     }
 
     /** A successful payment the client chose to save the card with: keeps the card (default when none, or when the client chose it). */
@@ -2292,7 +2292,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
     /** Keeps a card as the client's default: always with $makeDefault, else only when there is none. */
     private function rememberCard(int $clientId, string $paymentMethodId, bool $makeDefault): void
     {
-        $method = $this->stripe->paymentMethods->retrieve($paymentMethodId, []);
+        $method = $this->stripe->v1->paymentMethods->retrieve($paymentMethodId, []);
         // A method Stripe did not save (paid with another way than the card the client chose to save) cannot be charged later.
         if ($method->customer !== $this->ownedCustomer($clientId)) {
             return;
@@ -2315,7 +2315,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
     private function clientMethod(int $clientId, string $paymentMethodId): void
     {
         $customerId = $this->ownedCustomer($clientId);
-        $method = $customerId === null ? null : $this->stripe->paymentMethods->retrieve($paymentMethodId, []);
+        $method = $customerId === null ? null : $this->stripe->v1->paymentMethods->retrieve($paymentMethodId, []);
         if ($method === null || $method->customer !== $customerId) {
             throw new FOSSBilling\Core\Exception\InformationException('Payment method not found.');
         }
@@ -2351,7 +2351,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         if (!$client instanceof Client) {
             throw new FOSSBilling\Core\Exception\InformationException('Client not found');
         }
-        $customerId = $this->stripe->customers->create([
+        $customerId = $this->stripe->v1->customers->create([
             'email' => $client->getEmail(),
             'name' => trim($client->getFirstName() . ' ' . $client->getLastName()),
             'metadata' => ['client_id' => (string) $clientId],
@@ -2393,7 +2393,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
     private function createStripeSubscription(string $customerId, string $priceId, Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): Stripe\Subscription
     {
         if ($transaction?->getSId()) {
-            $subscription = $this->stripe->subscriptions->retrieve($transaction->getSId(), []);
+            $subscription = $this->stripe->v1->subscriptions->retrieve($transaction->getSId(), []);
             if ((int) ($subscription->metadata->invoice_id ?? 0) !== $invoice->getId()
                 || (int) ($subscription->metadata->gateway_id ?? 0) !== $this->gatewayId()) {
                 throw new FOSSBilling\Core\Exception\InformationException('The recorded Stripe subscription does not match this invoice and gateway.');
@@ -2432,7 +2432,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             hash('sha256', json_encode($subscriptionParams, JSON_THROW_ON_ERROR))
         );
 
-        return $this->stripe->subscriptions->create($subscriptionParams, ['idempotency_key' => $idempotencyKey]);
+        return $this->stripe->v1->subscriptions->create($subscriptionParams, ['idempotency_key' => $idempotencyKey]);
     }
 
     /**
@@ -2538,14 +2538,14 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
      */
     private function resolvePriceFromStripe(string $productName, int $amount, string $currency, array $recurring, Invoice $invoice): array
     {
-        $products = $this->stripe->products->search([
+        $products = $this->stripe->v1->products->search([
             'query' => "name:'" . $this->escapeStripeSearchValue($productName) . "'",
             'limit' => 1,
         ]);
 
         $product = count($products->data) > 0
             ? $products->data[0]
-            : $this->stripe->products->create([
+            : $this->stripe->v1->products->create([
                 'name' => $productName,
                 'description' => $this->getInvoiceTitle($invoice),
             ]);
@@ -2554,7 +2554,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         // 'recurring', so the match below must also compare interval_count explicitly -
         // otherwise a monthly price could be reused for a quarterly/yearly one with the
         // same unit_amount.
-        $prices = $this->stripe->prices->all([
+        $prices = $this->stripe->v1->prices->all([
             'product' => $product->id,
             'recurring' => ['interval' => $recurring['interval']],
             'currency' => $currency,
@@ -2567,7 +2567,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             }
         }
 
-        $price = $this->stripe->prices->create([
+        $price = $this->stripe->v1->prices->create([
             'product' => $product->id,
             'unit_amount' => $amount,
             'currency' => $currency,
@@ -2707,7 +2707,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             try {
                 $customerId = $this->clientCustomer((int) $invoice->getClientId());
                 $autoCard = $this->savedCard((int) $invoice->getClientId());
-                $customerSession = $this->stripe->customerSessions->create([
+                $customerSession = $this->stripe->v1->customerSessions->create([
                     'customer' => $customerId,
                     'components' => ['payment_element' => ['enabled' => true, 'features' => [
                         'payment_method_redisplay' => 'enabled',
@@ -2732,7 +2732,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             $this->config['gateway_id'],
             hash('sha256', json_encode($intentParams, JSON_THROW_ON_ERROR))
         );
-        $intent = $this->stripe->paymentIntents->create($intentParams, ['idempotency_key' => $idempotencyKey]);
+        $intent = $this->stripe->v1->paymentIntents->create($intentParams, ['idempotency_key' => $idempotencyKey]);
 
         $pubKey = ($this->config['test_mode']) ? $this->config['test_pub_key'] : $this->config['pub_key'];
 
@@ -2903,7 +2903,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             $this->config['gateway_id'],
             hash('sha256', json_encode($setupIntentParams, JSON_THROW_ON_ERROR))
         );
-        $setupIntent = $this->stripe->setupIntents->create($setupIntentParams, ['idempotency_key' => $idempotencyKey]);
+        $setupIntent = $this->stripe->v1->setupIntents->create($setupIntentParams, ['idempotency_key' => $idempotencyKey]);
 
         $pubKey = ($this->config['test_mode']) ? $this->config['test_pub_key'] : $this->config['pub_key'];
 
