@@ -1,7 +1,7 @@
 {% set periods = guest.system_periods %}
 {% set pricing = product.pricing %}
-{% set tlds = guest.serviceDomain_tlds({"allow_register":1}) %}
-{% set transfer_tlds = guest.serviceDomain_tlds({"allow_transfer":1}) %}
+{% set tlds = guest.serviceDomain_tlds({ "allow_register": 1, "include_additional_fields": true }) %}
+{% set transfer_tlds = guest.serviceDomain_tlds({ "allow_transfer": 1, "include_additional_fields": true }) %}
 
 {# Domain configuration settings default to enabled when unset. #}
 {% set allow_register = product.config.allow_domain_register ?? true %}
@@ -75,7 +75,7 @@
                                        placeholder="{{ 'Enter new domain name to register'|trans }}">
                                 <select class="form-select form-select-sm" name="domain[register_tld]" style="width: 30%; max-width: 90px;">
                                     {% for tld in tlds %}
-                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}">{{ tld.tld }}</option>
+                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|default([])|json_encode }}">{{ tld.tld }}</option>
                                     {% endfor %}
                                 </select>
                             </div>
@@ -106,7 +106,7 @@
                                        placeholder="{{ 'Enter your domain name to transfer'|trans }}">
                                 <select class="form-select form-select-sm" name="domain[transfer_tld]" style="width: 30%; max-width: 90px;">
                                     {% for tld in transfer_tlds %}
-                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-require-transfer-code="{{ tld.require_transfer_code ? '1' : '0' }}">{{ tld.tld }}</option>
+                                        <option value="{{ tld.tld }}" label="{{ tld.tld }}" data-registrant-fields="{{ tld.additional_fields|default([])|json_encode }}" data-require-transfer-code="{{ tld.require_transfer_code ? '1' : '0' }}">{{ tld.tld }}</option>
                                     {% endfor %}
                                 </select>
                             </div>
@@ -166,6 +166,7 @@
     </div>
 </div>
 
+<div id="registrant-fields"></div>
 <input type="hidden" name="domain[action]" value="{{ default_action }}" id="domain-action">
 {% endif %}
 
@@ -179,6 +180,7 @@
     }
 
     document.addEventListener('DOMContentLoaded', function() {
+        {% include 'partial_servicedomain_registrant_fields.html.twig' with { bundled: true } %}
         const currencyFormat = JSON.parse('{{ currency|json_encode|e('js') }}');
         const notAvailableMessage = '{{ 'Domain is not available.'|trans|e('js') }}';
         const cannotBeTransferredMessage = '{{ 'Domain cannot be transferred.'|trans|e('js') }}';
@@ -191,6 +193,7 @@
                 if (actionInput) {
                     actionInput.value = action;
                 }
+                renderRegistrantFields();
                 updateTransferCodeRequirement();
             });
         });
@@ -385,5 +388,6 @@
                 return false;
             });
         }
+        renderRegistrantFields();
     });
 </script>

@@ -18,6 +18,7 @@ use Doctrine\DBAL\Logging\Middleware as DBALLoggingMiddleware;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMSetup;
 use Doctrine\ORM\Tools\SchemaTool;
+use FOSSBilling\Core\Doctrine\SchemaSynchronizer;
 use Psr\Log\AbstractLogger;
 use Symfony\Component\Filesystem\Path;
 
@@ -35,6 +36,33 @@ function tldRepositoryEntityManager(?AbstractLogger $logger = null): EntityManag
 
     return new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true], $connectionConfig), $config);
 }
+
+test('adds registrant definitions to an existing tld table and persists them', function (): void {
+    $em = tldRepositoryEntityManager();
+    $entities = [TldRegistrar::class, Tld::class];
+    $metadata = array_map($em->getClassMetadata(...), $entities);
+    (new SchemaTool($em))->createSchema($metadata);
+
+    $tld = (new Tld())->setTld('.co.uk')->setPriceRenew('10.00');
+    $em->persist($tld);
+    $em->flush();
+    $id = $tld->getId();
+    $em->clear();
+
+    $em->getConnection()->executeStatement('ALTER TABLE tld DROP COLUMN additional_fields');
+    SchemaSynchronizer::syncEntities($em, $entities);
+
+    $tld = $em->find(Tld::class, $id);
+    expect($tld->getAdditionalFields())->toBe([])
+        ->and((float) $tld->getPriceRenew())->toBe(10.0);
+
+    $definitions = [['key' => 'company_number', 'label' => 'Company number', 'type' => 'text', 'required' => false]];
+    $tld->setAdditionalFields($definitions);
+    $em->flush();
+    $em->clear();
+
+    expect($em->find(Tld::class, $id)->getAdditionalFields())->toBe($definitions);
+});
 
 test('builds the legacy domain pricing array keyed by tld', function (): void {
     $registrar = (new TldRegistrar())->setName('Registrar A');

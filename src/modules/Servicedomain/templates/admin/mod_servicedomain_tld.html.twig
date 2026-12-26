@@ -24,7 +24,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="card">
+<div class="card mb-3">
     <form method="post" action="{{ 'servicedomain/tld_update'|api_url }}" {{ fb_api_form({message: 'Top Level Domain Settings Updated'|trans}) }}>
         {% embed 'partial_admin_form_card.html.twig' with {
             title: tld.tld,
@@ -125,4 +125,5 @@
         {% endembed %}
     </form>
 </div>
+{% include 'partial_servicedomain_tld_fields.html.twig' %}
 {% endblock %}
