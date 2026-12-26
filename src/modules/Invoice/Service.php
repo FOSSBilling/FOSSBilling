@@ -5281,6 +5281,215 @@ class Service implements InjectionAwareInterface
         return $amount;
     }
 
+    /**
+     * Remove discounts on siblings sharing the deleted order's unpaid invoice
+     * whose condition depended on the deleted order, so the discount line
+     * cannot settle a sibling for free. This is the Invoice-owned counterpart
+     * to order deletion removing the deleted order's own lines: it only ever
+     * removes a dependent discount share, under the invoice row lock, in the
+     * caller's transaction. The deleted order is refreshed first so the
+     * invoice that currently owns its lines is reconciled even when the
+     * invoice was reissued during deletion. Throws when a gateway payment
+     * is still processing for the invoice, matching the PendingPayments
+     * contract that such invoices' orders are not removed.
+     */
+    public function removeDependentDiscountsForDeletedOrder(Order $deletedOrder): void
+    {
+        $em = $this->di['em'];
+        $em->refresh($deletedOrder);
+        $invoiceId = $deletedOrder->getUnpaidInvoiceId();
+        if ($invoiceId === null) {
+            return;
+        }
+
+        /** @var OrderRepository $orderRepository */
+        $orderRepository = $em->getRepository(Order::class);
+
+        /** @var InvoiceRepository $invoiceRepository */
+        $invoiceRepository = $em->getRepository(Invoice::class);
+        if ($invoiceRepository->lockAndGetStatus($invoiceId) !== Invoice::STATUS_UNPAID) {
+            return;
+        }
+
+        if (PendingPayments::forInvoice($em->getConnection(), $invoiceId) !== null) {
+            throw new InformationException('This order cannot be deleted while a payment for its invoice is being processed.');
+        }
+
+        $invoice = $invoiceRepository->find($invoiceId);
+        if (!$invoice instanceof Invoice) {
+            return;
+        }
+
+        $deletedId = (int) $deletedOrder->getId();
+        $siblings = [];
+        foreach ($orderRepository->findByUnpaidInvoiceId($invoiceId) as $sibling) {
+            $siblingId = (int) $sibling->getId();
+            if ($siblingId !== $deletedId) {
+                $siblings[$siblingId] = $sibling;
+            }
+        }
+
+        /** @var InvoiceItemRepository $itemRepository */
+        $itemRepository = $em->getRepository(InvoiceItem::class);
+        $items = $itemRepository->findByInvoiceId($invoiceId);
+        foreach ($items as $item) {
+            if ($item->getType() !== InvoiceItem::TYPE_ORDER) {
+                continue;
+            }
+            $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
+            if ($linkedId === null || $linkedId === $deletedId || isset($siblings[$linkedId])) {
+                continue;
+            }
+            $linked = $orderRepository->find($linkedId);
+            if ($linked instanceof Order) {
+                $siblings[$linkedId] = $linked;
+            }
+        }
+
+        if ($siblings === []) {
+            return;
+        }
+
+        $remainingProductIds = [];
+        foreach ($siblings as $sibling) {
+            if ($sibling->getProductId() !== null) {
+                $remainingProductIds[] = (int) $sibling->getProductId();
+            }
+        }
+
+        $productService = $this->di['mod_service']('Product');
+        $redemptionRepository = $em->getRepository(\Box\Mod\Product\Entity\PromoRedemption::class);
+
+        foreach ($siblings as $siblingId => $sibling) {
+            $em->refresh($sibling);
+            $discount = (float) ($sibling->getDiscount() ?? 0);
+            if ($discount <= 0) {
+                continue;
+            }
+
+            $line = null;
+            foreach ($items as $item) {
+                if ($item->getUnit() !== 'discount') {
+                    continue;
+                }
+                $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
+                if ($linkedId === $siblingId) {
+                    $line = $item;
+
+                    break;
+                }
+            }
+            if (!$line instanceof InvoiceItem || $line->getStatus() !== InvoiceItem::STATUS_PENDING_PAYMENT) {
+                continue;
+            }
+
+            $isCheckoutLine = false;
+            foreach ($items as $item) {
+                if ($item->getType() !== InvoiceItem::TYPE_ORDER) {
+                    continue;
+                }
+                $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
+                if ($linkedId === $siblingId) {
+                    $isCheckoutLine = $item->getTask() === InvoiceItem::TASK_ACTIVATE;
+
+                    break;
+                }
+            }
+
+            $removed = 0.0;
+            $promoRemoved = false;
+            $shares = [];
+            $promos = [];
+            $redemptions = $redemptionRepository->findBy([
+                'clientOrderId' => $siblingId,
+                'invoiceId' => $invoiceId,
+                'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                'status' => \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
+            ]);
+            $snapshots = [];
+            foreach ($redemptions as $redemption) {
+                $promo = $redemption->getPromo();
+                if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
+                    continue;
+                }
+                $promoId = (int) $promo->getId();
+                $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
+                $promos[$promoId] = $promo;
+                $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
+            }
+            foreach ($promos as $promoId => $promo) {
+                // Judge the condition by the requirements recorded at checkout
+                // when present, not by later edits to the promotion. Rows
+                // recorded before the snapshot existed fall back to the
+                // promotion's current requirements.
+                $required = $snapshots[$promoId] ?? $productService->getPromoRequiredProducts($promo);
+                if ($required === [] || array_diff($required, $remainingProductIds) === []) {
+                    continue;
+                }
+                $productService->releaseCheckoutPromoRedemptions($sibling, $promo, 'required_product_deleted', $invoice);
+                $removed += $shares[$promoId];
+                $promoRemoved = true;
+            }
+
+            $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
+            if ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
+                $removed += $relatedPortion;
+            }
+
+            $removed = round(min($removed, $discount), 2);
+
+            if ($promoRemoved) {
+                $remainingRedemptions = $redemptionRepository->findBy([
+                    'clientOrderId' => $siblingId,
+                    'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                    'status' => [\Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED, \Box\Mod\Product\Entity\PromoRedemption::STATUS_COMMITTED],
+                ], ['id' => 'ASC']);
+                $remainingPromos = [];
+                foreach ($remainingRedemptions as $remainingRedemption) {
+                    $remainingPromo = $remainingRedemption->getPromo();
+                    if ($remainingPromo instanceof \Box\Mod\Product\Entity\Promo) {
+                        $remainingPromos[(int) $remainingPromo->getId()] = $remainingPromo;
+                    }
+                }
+
+                if ($remainingPromos === []) {
+                    $sibling->setPromoId(null);
+                    $sibling->setPromoRecurring(false);
+                    $sibling->setPromoUsed(0);
+                } else {
+                    $primaryId = (int) $sibling->getPromoId();
+                    if (!isset($remainingPromos[$primaryId])) {
+                        $primaryId = array_key_first($remainingPromos);
+                    }
+                    $sibling->setPromoId($primaryId);
+                    $sibling->setPromoRecurring($remainingPromos[$primaryId]->isRecurring());
+                    $sibling->setPromoUsed(1);
+                }
+            }
+
+            if ($removed <= 0) {
+                if ($promoRemoved) {
+                    $em->persist($sibling);
+                }
+
+                continue;
+            }
+
+            $sibling->setDiscount(max(0.0, $discount - $removed));
+            $em->persist($sibling);
+
+            $newPrice = (float) ($line->getPrice() ?? 0) + $removed;
+            if ($newPrice >= 0) {
+                $em->remove($line);
+            } else {
+                $line->setPrice($newPrice);
+                $em->persist($line);
+            }
+        }
+
+        $em->flush();
+    }
+
     private function findPromoTargetOrder(Invoice $invoice, ?Order $order): Order
     {
         if ($order instanceof Order) {

@@ -2997,7 +2997,8 @@ class Service implements InjectionAwareInterface
             ->setPhase($phase)
             ->setStatus($status)
             ->setDiscountAmount($discountAmount)
-            ->setCurrency($currency);
+            ->setCurrency($currency)
+            ->setRequiredProductIds($this->getPromoRequiredProducts($promo));
         $redemption->setCreatedAt($dateTime);
         $redemption->setUpdatedAt(clone $dateTime);
         if ($status === PromoRedemption::STATUS_COMMITTED) {
@@ -3495,6 +3496,52 @@ class Service implements InjectionAwareInterface
     public function hasFreeDomainRenewal(int $orderId): bool
     {
         return $this->freeDomainRenewalUntil($orderId) !== null;
+    }
+
+    /**
+     * Whether the hosting order supplied the free-domain offer behind the
+     * domain order's initial discount: same checkout group and matching
+     * domain config. Offer settings are deliberately not re-checked,
+     * because the discount was granted under the settings in effect at
+     * checkout; later edits to the offer must not orphan it. Unlike the
+     * renewal check this also does not require a paid hosting term,
+     * because at checkout both orders are still pending on their invoice.
+     */
+    public function isFreeDomainDiscountSource(Order $domainOrder, Order $hostingOrder): bool
+    {
+        $domainConfig = $domainOrder->getConfig() ?? [];
+        $action = $domainConfig['action'] ?? null;
+        if (!in_array($action, ['register', 'transfer'], true)) {
+            return false;
+        }
+
+        $groupId = $domainOrder->getGroupId();
+        if ($groupId === null || $groupId === '' || $groupId !== $hostingOrder->getGroupId()) {
+            return false;
+        }
+
+        $sld = (string) ($domainConfig[$action . '_sld'] ?? '');
+        $tld = (string) ($domainConfig[$action . '_tld'] ?? '');
+        if ($sld === '' || $tld === '') {
+            return false;
+        }
+
+        $domainProduct = $domainOrder->getProductId() !== null ? $this->getProductRepository()->find($domainOrder->getProductId()) : null;
+        if (!$domainProduct instanceof Product || $domainProduct->getType() !== self::DOMAIN) {
+            return false;
+        }
+
+        $hostingProduct = $hostingOrder->getProductId() !== null ? $this->getProductRepository()->find($hostingOrder->getProductId()) : null;
+        if (!$hostingProduct instanceof Product || $hostingProduct->getType() !== self::HOSTING) {
+            return false;
+        }
+
+        $hostingConfig = $hostingOrder->getConfig() ?? [];
+        $domain = $hostingConfig['domain'] ?? null;
+
+        return is_array($domain) && ($domain['action'] ?? null) === $action
+            && (string) ($domain[$action . '_sld'] ?? '') === $sld
+            && (string) ($domain[$action . '_tld'] ?? '') === $tld;
     }
 
     private function isDomainActionNameSet(array $item, string $actionName): bool

@@ -68,6 +68,10 @@ function deletionRecoveryContext(?string $databasePath = null): array
         public int $calls = 0;
         public bool $fail = true;
 
+        public function removeDependentDiscountsForDeletedOrder(Order $order): void
+        {
+        }
+
         public function cancelForOrder(Order $order, bool $force = false): int
         {
             ++$this->calls;

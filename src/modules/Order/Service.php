@@ -3144,12 +3144,16 @@ class Service implements InjectionAwareInterface
         // Keep subscription links until cancellation succeeds. A failure must
         // leave both the hold and the confirmed backend outcome available.
         $this->di['mod_service']('Invoice', 'Subscription')->cancelForOrder($order, $forceDelete);
-        if ($order->getStatus() === Order::STATUS_PENDING_SETUP) {
-            $this->rmInvoiceItemByOrder($order);
-        }
 
         // Keep the recovery hold until the order is removed in the same commit.
+        // The invoice is locked by the discount cleanup before the deleted
+        // order's own lines are removed, in the same transaction, so a
+        // concurrent settlement cannot act on the partially deleted invoice.
         $this->di['em']->wrapInTransaction(function () use ($order, $orderId): void {
+            $this->di['mod_service']('Invoice')->removeDependentDiscountsForDeletedOrder($order);
+            if ($order->getStatus() === Order::STATUS_PENDING_SETUP) {
+                $this->rmInvoiceItemByOrder($order);
+            }
             $productService = $this->di['mod_service']('Product');
             $productService->releaseReservedPromoRedemptionsForOrder($order, 'order_deleted');
             $productService->releaseReservedStockForOrder($order, 'order_deleted');
