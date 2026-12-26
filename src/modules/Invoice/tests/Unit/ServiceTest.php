@@ -6356,6 +6356,7 @@ test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', f
     'slash in series' => ['BB/2026/00042', 'BB-2026-00042-42.pdf'],
     'blank series' => ['   ', 'invoice-42.pdf'],
     'unusable series' => ['/ %', 'invoice-42.pdf'],
+    'long series' => [str_repeat('A', 251), str_repeat('A', 248) . '-42.pdf'],
 ]);
 
 test('getInvoicePdfAttachment returns null and logs when PDF generation fails', function (): void {

@@ -6710,11 +6710,10 @@ class Service implements InjectionAwareInterface
         try {
             $invoice = $this->toApiArray($invoiceModel, false);
             $content = $this->resolveInvoicePdfContent($invoiceModel, $invoice);
-            $fileName = $this->buildInvoicePdfBaseName((string) $invoice['serie_nr'], $invoiceModel->getId());
 
             return [
                 'content' => $content,
-                'name' => $this->sanitizePdfFileName($fileName) . '.pdf',
+                'name' => $this->buildInvoicePdfAttachmentName((string) $invoice['serie_nr'], $invoiceModel->getId()),
                 'mime' => 'application/pdf',
             ];
         } catch (\Exception $e) {
@@ -7410,6 +7409,23 @@ class Service implements InjectionAwareInterface
         }
 
         return $invoiceId !== null ? $baseName . '-' . $invoiceId : $baseName;
+    }
+
+    /**
+     * Fit the attachment name within the email queue's VARCHAR(255)
+     * attachment_name column while keeping the invoice ID suffix and extension.
+     */
+    private function buildInvoicePdfAttachmentName(string $serieNr, ?int $invoiceId): string
+    {
+        $baseName = $this->sanitizePdfFileName($this->buildInvoicePdfBaseName($serieNr, $invoiceId));
+        $maxBaseLength = 255 - strlen('.pdf');
+        if (strlen($baseName) > $maxBaseLength) {
+            $suffix = $invoiceId !== null ? '-' . $invoiceId : '';
+            $prefix = rtrim(substr($baseName, 0, $maxBaseLength - strlen($suffix)), '.-');
+            $baseName = ($prefix !== '' ? $prefix : 'invoice') . $suffix;
+        }
+
+        return $baseName . '.pdf';
     }
 
     protected function createPdfResponse(string $content, string $fileName): Response
