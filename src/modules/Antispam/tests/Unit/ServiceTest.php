@@ -46,6 +46,11 @@ test('before client signup checks spam and disposable email without re-verifying
         ->with($input['ip'])
         ->ordered()
         ->andReturnFalse();
+    $spamCheckerService->shouldReceive('isAnonymousIp')
+        ->once()
+        ->with($input['ip'])
+        ->ordered()
+        ->andReturnFalse();
     $spamCheckerService->shouldReceive('isATempEmail')
         ->once()
         ->with($input['email'], true)
@@ -59,6 +64,7 @@ test('before client signup checks spam and disposable email without re-verifying
         'block_ips' => false,
         'sfs' => true,
         'abuseipdb_enabled' => true,
+        'vpndetection_enabled' => true,
         'check_temp_emails' => true,
         'honeypot_enabled' => true,
         'captcha_enabled' => true,
@@ -460,3 +466,77 @@ test('abuseipdb check sends the api key, query parameters, and timeouts', functi
 
     expect($service->isInAbuseIPDBDatabase('8.8.8.8'))->toBeTrue();
 });
+
+/** @param array<string, mixed>|int $answer the API's flags, or the HTTP status of a failure */
+function vpnDetectionService(array|int $answer, string $block = 'vpn'): Box\Mod\Antispam\Service
+{
+    return abuseIPDBServiceWithHttpMock(
+        ['vpndetection_enabled' => true, 'vpndetection_api_key' => 'test-key', 'vpndetection_block' => $block],
+        function ($httpClient) use ($answer): void {
+            $response = Mockery::mock(Symfony\Contracts\HttpClient\ResponseInterface::class);
+            $response->shouldReceive('getStatusCode')->andReturn(is_int($answer) ? $answer : 200);
+            $response->shouldReceive('toArray')->with(false)->andReturn($answer);
+            $httpClient->shouldReceive('request')
+                ->once()
+                ->with('GET', 'https://api.vpndetection.io/8.8.8.8', Mockery::on(fn (array $options): bool => ($options['headers']['X-Api-Key'] ?? null) === 'test-key'
+                    && ($options['timeout'] ?? null) === 5
+                    && ($options['max_duration'] ?? null) === 10))
+                ->andReturn($response);
+        }
+    );
+}
+
+test('vpndetection blocks the selected kinds', function (string $block, array $flags): void {
+    expect(fn () => vpnDetectionService($flags, $block)->isAnonymousIp('8.8.8.8'))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Connections through a VPN, proxy or Tor are not allowed');
+})->with([
+    'tor' => ['tor', ['is_vpn' => false, 'is_tor' => true]],
+    'vpn' => ['vpn', ['is_vpn' => true, 'is_tor' => false]],
+    'proxy' => ['proxy', ['is_vpn' => false, 'is_resproxy' => true]],
+    'unknown setting' => ['', ['is_vpn' => true]],
+]);
+
+test('vpndetection allows everything else', function (string $block, array $flags): void {
+    expect(vpnDetectionService($flags, $block)->isAnonymousIp('8.8.8.8'))->toBeTrue();
+})->with([
+    'ordinary address' => ['proxy', ['is_vpn' => false, 'is_tor' => false, 'is_relay' => false]],
+    'vpn, only tor blocked' => ['tor', ['is_vpn' => true, 'is_tor' => false]],
+    'proxy, only vpn blocked' => ['vpn', ['is_vpn' => false, 'is_pubproxy' => true]],
+    'missing flags' => ['proxy', ['ip' => '8.8.8.8']],
+]);
+
+test('vpndetection allows privacy relays', function (): void {
+    expect(vpnDetectionService(['is_relay' => true, 'is_dcproxy' => true], 'proxy')->isAnonymousIp('8.8.8.8'))->toBeFalse();
+});
+
+test('vpndetection fails open on non-200 responses', function (int $status): void {
+    expect(vpnDetectionService($status)->isAnonymousIp('8.8.8.8'))->toBeFalse();
+})->with([401, 429, 503]);
+
+test('vpndetection fails open on http errors', function (): void {
+    $service = abuseIPDBServiceWithHttpMock(
+        ['vpndetection_enabled' => true, 'vpndetection_api_key' => 'test-key'],
+        function ($httpClient): void {
+            $httpClient->shouldReceive('request')->once()->andThrow(new RuntimeException('connection failed'));
+        }
+    );
+
+    expect($service->isAnonymousIp('8.8.8.8'))->toBeFalse();
+});
+
+test('vpndetection is skipped without calling the api', function (array $config, string $ip): void {
+    $service = new Box\Mod\Antispam\Service();
+    $di = container();
+    $cache = Mockery::mock();
+    $cache->shouldReceive('get')->never();
+    $di['cache'] = $cache;
+    $di['mod_config'] = $di->protect(fn (): array => $config);
+    $service->setDi($di);
+
+    expect($service->isAnonymousIp($ip))->toBeFalse();
+})->with([
+    'disabled' => [['vpndetection_api_key' => 'key'], '8.8.8.8'],
+    'no key' => [['vpndetection_enabled' => true], '8.8.8.8'],
+    'private ip' => [['vpndetection_enabled' => true, 'vpndetection_api_key' => 'key'], '192.168.1.1'],
+    'invalid ip' => [['vpndetection_enabled' => true, 'vpndetection_api_key' => 'key'], 'not-an-ip'],
+]);
