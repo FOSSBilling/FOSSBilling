@@ -53,6 +53,7 @@ use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendRemindersEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceUpdateEvent;
 use Box\Mod\Invoice\Event\BeforeInvoiceIsDueEvent;
 use Box\Mod\Invoice\Event\BeforeInvoicePdfRenderEvent;
+use Box\Mod\Invoice\InvoiceOperation;
 use Box\Mod\Invoice\Repository\InvoiceCreditRepository;
 use Box\Mod\Invoice\Repository\InvoiceEventRepository;
 use Box\Mod\Invoice\Repository\InvoiceItemRepository;
@@ -6263,6 +6264,53 @@ test('an invoice PDF listener can supply the attachment without rendering', func
         'mime' => 'application/pdf',
     ]);
 });
+
+test('generatePDF authorises each invoice before resolving PDFs with colliding filenames', function (bool $reverse): void {
+    $numbers = [42 => 'INV/0007', 43 => 'INV-0007'];
+    $originals = [42 => "%PDF-1.4\n%\x00\xAA\n%%EOF", 43 => "%PDF-1.4\n%\x00\xBB\n%%EOF"];
+    if ($reverse) {
+        $originals = array_reverse($originals, true);
+    }
+
+    $repository = Mockery::mock(InvoiceRepository::class);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('getInvoiceRepository')->andReturn($repository);
+    $service->shouldNotReceive('renderInvoicePdfContent');
+    $system = Mockery::mock(SystemService::class);
+    $system->shouldReceive('getParamValue')->with('invoice_email_attach_pdf')->andReturn(true);
+    $di = container();
+    $di['mod_service'] = $di->protect(static fn () => $system);
+    $di['event_dispatcher'] = new EventDispatcher();
+    $calls = [];
+    $di['event_dispatcher']->addListener(BeforeInvoicePdfRenderEvent::class, static function (BeforeInvoicePdfRenderEvent $event) use ($originals, &$calls): void {
+        $calls[] = ['pdf', $event->invoiceId];
+        $event->setContent($originals[$event->invoiceId]);
+    });
+    $service->setDi($di);
+
+    foreach ($originals as $id => $bytes) {
+        $calls = [];
+        $invoice = createEntity(Invoice::class, ['id' => $id]);
+        $repository->shouldReceive('findByHash')->once()->with("hash-$id")->andReturn($invoice);
+        $service->shouldReceive('checkInvoiceAuth')->once()->with($invoice, InvoiceOperation::READ)
+            ->andReturnUsing(static function () use (&$calls, $id): void {
+                $calls[] = ['auth', $id];
+            });
+        $service->shouldReceive('toApiArray')->with($invoice, false, null)->once()->andReturn(['serie_nr' => $numbers[$id]]);
+        $service->shouldReceive('toApiArray')->with($invoice, false)->once()->andReturn(['serie_nr' => $numbers[$id]]);
+
+        $response = $service->generatePDF("hash-$id", null);
+        expect($calls)->toBe([['auth', $id], ['pdf', $id]])
+            ->and($response->headers->get('Content-Disposition'))->toBe('inline; filename=INV-0007.pdf')
+            ->and($response->getContent())->toBe($bytes);
+
+        expect($service->getInvoicePdfAttachment($invoice))->toBe([
+            'content' => $bytes,
+            'name' => 'INV-0007.pdf',
+            'mime' => 'application/pdf',
+        ]);
+    }
+})->with([false, true]);
 
 test('an invoice PDF listener cannot supply empty content', function (): void {
     (new BeforeInvoicePdfRenderEvent(42))->setContent('');
