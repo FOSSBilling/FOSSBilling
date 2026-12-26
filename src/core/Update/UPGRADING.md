@@ -57,9 +57,10 @@ finalization. Through completion, PHP must be able to back up and replace
 `config.php` in its containing directory when enabling and restoring
 maintenance mode. For an existing installation, omit `install/` from the
 served replacement or keep it removable during finalization. If needed,
-complete finalization with the deployment's
-configuration, data directory and database in a writable phase before serving
-the read-only release.
+complete finalization in a writable phase before serving the read-only
+release. In that phase, PHP needs write access to the deployment's
+configuration, data directory, database and the paths under `themes/`
+affected by theme migration.
 
 ## Transition from older releases
 
