@@ -13,6 +13,8 @@ services:
 
   app:
     image: ${FOSSBILLING_TEST_IMAGE:?FOSSBILLING_TEST_IMAGE is required}
+    # The suite triggers cron through the API. Keep scheduled runs from racing the tests.
+    command: ["apache2-foreground"]
     environment:
       APP_ENV: test
     depends_on:
