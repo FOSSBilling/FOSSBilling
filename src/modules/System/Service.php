@@ -300,11 +300,13 @@ class Service
                 throw new \FOSSBilling\Core\Exception\InformationException('Next invoice number must be a positive whole number no greater than :max.', [':max' => PHP_INT_MAX - 1]);
             }
 
-            if (strtolower((string) $key) === 'invoice_reminder_send_time'
-                && $val !== null
-                && (!is_string($val)
-                    || (trim($val) !== '' && !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', trim($val))))) {
+            $keyName = strtolower((string) $key);
+            if ($keyName === 'invoice_reminder_send_time' && !$this->isValidOptionalSendTime($val)) {
                 throw new \FOSSBilling\Core\Exception\InformationException('Reminder send time must be empty or a valid 24-hour time (HH:MM).');
+            }
+
+            if ($keyName === 'invoice_renewal_send_time' && !$this->isValidOptionalSendTime($val)) {
+                throw new \FOSSBilling\Core\Exception\InformationException('Renewal invoice send time must be empty or a valid 24-hour time (HH:MM).');
             }
         }
 
@@ -320,6 +322,21 @@ class Service
         $this->di['logger']->info('Updated system general settings');
 
         return true;
+    }
+
+    private function isValidOptionalSendTime(mixed $value): bool
+    {
+        if ($value === null) {
+            return true;
+        }
+
+        if (!is_string($value)) {
+            return false;
+        }
+
+        $value = trim($value);
+
+        return $value === '' || preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $value) === 1;
     }
 
     private function createAdminAlert(

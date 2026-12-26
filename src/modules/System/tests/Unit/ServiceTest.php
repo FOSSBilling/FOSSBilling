@@ -1050,7 +1050,7 @@ test('reserveNextNumericParamValue gives up and rethrows once contention exhaust
         ->toThrow(Doctrine\DBAL\Exception\LockWaitTimeoutException::class);
 });
 
-test('updateParams rejects an invalid reminder send time without warnings or writing settings', function (mixed $value): void {
+test('updateParams rejects invalid reminder and renewal send times without warnings or writing settings', function (mixed $value): void {
     $repository = Mockery::mock(Box\Mod\System\Repository\SettingRepository::class);
     $repository->shouldNotReceive('findOneByParam');
     $di = container();
@@ -1065,8 +1065,13 @@ test('updateParams rejects an invalid reminder send time without warnings or wri
     }, E_WARNING | E_NOTICE);
 
     try {
-        expect(fn () => $service->updateParams(['invoice_series' => 'NEW-', 'INVOICE_REMINDER_SEND_TIME' => $value]))
-            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Reminder send time must be empty or a valid 24-hour time');
+        foreach ([
+            'INVOICE_REMINDER_SEND_TIME' => 'Reminder send time',
+            'INVOICE_RENEWAL_SEND_TIME' => 'Renewal invoice send time',
+        ] as $param => $label) {
+            expect(fn () => $service->updateParams(['invoice_series' => 'NEW-', $param => $value]))
+                ->toThrow(FOSSBilling\Core\Exception\InformationException::class, $label . ' must be empty or a valid 24-hour time');
+        }
     } finally {
         restore_error_handler();
     }
@@ -1087,23 +1092,25 @@ test('updateParams rejects an invalid reminder send time without warnings or wri
     'stringable object' => [new class implements Stringable {
         public function __toString(): string
         {
-            throw new RuntimeException('Reminder times must not coerce objects to strings.');
+            throw new RuntimeException('Send times must not coerce objects to strings.');
         }
     }],
 ]);
 
-test('updateParams accepts an empty or valid reminder send time', function (mixed $value, mixed $expected): void {
-    $setting = Tests\Helpers\createEntity(Box\Mod\System\Entity\Setting::class, ['param' => 'invoice_reminder_send_time', 'value' => '']);
-    $repository = Mockery::mock(Box\Mod\System\Repository\SettingRepository::class);
-    $repository->shouldReceive('findOneByParam')->once()->with('invoice_reminder_send_time')->andReturn($setting);
-    $di = container();
-    $di['em']->shouldReceive('getRepository')->with(Box\Mod\System\Entity\Setting::class)->andReturn($repository);
-    $di['em']->shouldReceive('flush')->once();
-    $service = new Service();
-    $service->setDi($di);
+test('updateParams accepts empty or valid reminder and renewal send times', function (mixed $value, mixed $expected): void {
+    foreach (['invoice_reminder_send_time', 'invoice_renewal_send_time'] as $param) {
+        $setting = Tests\Helpers\createEntity(Box\Mod\System\Entity\Setting::class, ['param' => $param, 'value' => '']);
+        $repository = Mockery::mock(Box\Mod\System\Repository\SettingRepository::class);
+        $repository->shouldReceive('findOneByParam')->once()->with($param)->andReturn($setting);
+        $di = container();
+        $di['em']->shouldReceive('getRepository')->with(Box\Mod\System\Entity\Setting::class)->andReturn($repository);
+        $di['em']->shouldReceive('flush')->once();
+        $service = new Service();
+        $service->setDi($di);
 
-    expect($service->updateParams(['invoice_reminder_send_time' => $value]))->toBeTrue()
-        ->and($setting->getValue())->toBe($expected);
+        expect($service->updateParams([$param => $value]))->toBeTrue()
+            ->and($setting->getValue())->toBe($expected);
+    }
 })->with([
     'empty disables' => ['', ''],
     'null disables' => [null, null],

@@ -188,9 +188,13 @@ class Invoice implements TimestampInterface
         $this->cronRenewalExpiries = $expiries;
     }
 
-    // 0: no pending event; 1: retry credit first; 2: event only; bit 4: email queued.
+    // 0: no pending event; 1: retry credit first; 2: event only; bit 4: email queued; bit 8: issuance event dispatched.
     #[ORM\Column(name: 'issue_notification_state', type: Types::SMALLINT, options: ['default' => 0])]
     private int $issueNotificationState = 0;
+
+    /** Automatic issue notification waits until this time; null sends immediately. */
+    #[ORM\Column(name: 'issue_notification_not_before', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $issueNotificationNotBefore = null;
 
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $taxname = null;
@@ -691,6 +695,18 @@ class Invoice implements TimestampInterface
     public function setIssueNotificationState(int $state): self
     {
         $this->issueNotificationState = $state;
+
+        return $this;
+    }
+
+    public function getIssueNotificationNotBefore(): ?\DateTimeImmutable
+    {
+        return $this->issueNotificationNotBefore;
+    }
+
+    public function setIssueNotificationNotBefore(?\DateTimeImmutable $notBefore): self
+    {
+        $this->issueNotificationNotBefore = $notBefore;
 
         return $this;
     }
