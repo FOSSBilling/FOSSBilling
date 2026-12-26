@@ -38,7 +38,7 @@
     "github-markdown-css": "5.9.0",
     "postcss": "8.5.35",
     "purgecss": "9.1.0",
-    "sass": "1.109.0",
+    "sass": "2.3.0",
     "svg-sprite": "2.0.4",
     "typescript": "7.1.2"
   },
