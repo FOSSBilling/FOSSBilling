@@ -46,6 +46,7 @@ use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendReminderEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendRemindersEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceUpdateEvent;
 use Box\Mod\Invoice\Event\BeforeInvoiceIsDueEvent;
+use Box\Mod\Invoice\Event\BeforeInvoicePdfRenderEvent;
 use Box\Mod\Invoice\Repository\InvoiceCreditRepository;
 use Box\Mod\Invoice\Repository\InvoiceEventRepository;
 use Box\Mod\Invoice\Repository\InvoiceItemRepository;
@@ -6686,7 +6687,7 @@ class Service implements InjectionAwareInterface
         $this->checkInvoiceAuth($invoiceModel, InvoiceOperation::READ);
 
         $invoice = $this->toApiArray($invoiceModel, false, $identity);
-        $content = $this->renderInvoicePdfContent($invoiceModel, $invoice);
+        $content = $this->resolveInvoicePdfContent($invoiceModel, $invoice);
 
         return $this->createPdfResponse($content, $invoice['serie_nr']);
     }
@@ -6707,7 +6708,7 @@ class Service implements InjectionAwareInterface
 
         try {
             $invoice = $this->toApiArray($invoiceModel, false);
-            $content = $this->renderInvoicePdfContent($invoiceModel, $invoice);
+            $content = $this->resolveInvoicePdfContent($invoiceModel, $invoice);
 
             return [
                 'content' => $content,
@@ -6719,6 +6720,14 @@ class Service implements InjectionAwareInterface
 
             return null;
         }
+    }
+
+    private function resolveInvoicePdfContent(Invoice $invoiceModel, array $invoice): string
+    {
+        $event = new BeforeInvoicePdfRenderEvent((int) $invoiceModel->getId());
+        $this->di['event_dispatcher']->dispatch($event);
+
+        return $event->getContent() ?? $this->renderInvoicePdfContent($invoiceModel, $invoice);
     }
 
     protected function renderInvoicePdfContent(Invoice $invoiceModel, array $invoice): string
