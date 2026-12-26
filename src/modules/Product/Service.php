@@ -441,9 +441,6 @@ class Service implements InjectionAwareInterface
     public function assertFormFieldNameCompatible(int $formId, string $fieldName): void
     {
         $products = $this->getProductRepository()->findBy(['formId' => $formId]);
-        if (!is_array($products)) {
-            return;
-        }
 
         foreach ($products as $product) {
             if (!$product instanceof Product) {
