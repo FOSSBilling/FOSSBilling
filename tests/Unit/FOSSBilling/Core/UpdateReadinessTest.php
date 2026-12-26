@@ -43,6 +43,19 @@ test('update readiness checks the selected root lock and accepts external data w
     expect($check->check())->toBe(['can_update' => true, 'issues' => []]);
 });
 
+test('update readiness allows missing uploads when extraction can create it', function (string $missing): void {
+    $data = $this->root . '/external-data';
+    $this->filesystem->mkdir([$data . '/cache', $data . '/log']);
+    $this->filesystem->touch($this->root . '/' . RuntimeLock::LOCATION_MARKER);
+    $this->filesystem->touch($this->root . '/' . RuntimeLock::ROOT_FILENAME);
+    $this->filesystem->remove($this->root . '/' . $missing);
+
+    $check = new ReadinessCheck($this->root, $data, $this->root . '/config.php');
+
+    expect($check->check())->toBe(['can_update' => true, 'issues' => []])
+        ->and($this->filesystem->exists($this->root . '/' . $missing))->toBeFalse();
+})->with(['uploads directory missing' => ['data/uploads'], 'data directory missing' => ['data']]);
+
 test('update readiness reports missing ZIP support', function (): void {
     // Keep the function override out of the main test process.
     $code = <<<'PHP'

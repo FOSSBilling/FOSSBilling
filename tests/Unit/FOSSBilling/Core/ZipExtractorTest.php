@@ -51,7 +51,7 @@ test('native extraction restores archived and default modes despite a restrictiv
     $umask = umask(0o077);
 
     try {
-        (new ZipExtractor())->extract($this->archive, $this->destination, $this->validate);
+        (new ZipExtractor())->extract($this->archive, $this->destination, $this->validate, prepareFile: 'private/run.sh');
     } finally {
         umask($umask);
     }
@@ -64,6 +64,21 @@ test('native extraction restores archived and default modes despite a restrictiv
         expect(file_get_contents($this->destination . '/' . $path))->toBe($content);
     }
 });
+
+test('only a missing prepared file is installed before the write marker', function (bool $existing): void {
+    $path = $this->destination . '/uploads/index.html';
+    if ($existing) {
+        $this->filesystem->dumpFile($path, 'existing');
+    }
+    $this->filesystem->dumpFile($this->archive, zipArchive(['other.txt' => 'other', 'uploads/index.html' => 'index']));
+
+    (new ZipExtractor())->extract($this->archive, $this->destination, $this->validate, beforeWrite: function () use ($path, $existing): void {
+        expect(file_get_contents($path))->toBe($existing ? 'existing' : 'index')
+            ->and($this->filesystem->exists($this->destination . '/other.txt'))->toBeFalse();
+    }, prepareFile: 'uploads/index.html');
+
+    expect(file_get_contents($path))->toBe('index');
+})->with([false, true]);
 
 test('all entries are validated before any extraction write', function (): void {
     $this->filesystem->dumpFile($this->archive, zipArchive(['valid.txt' => 'valid', '../outside.txt' => 'invalid']));
