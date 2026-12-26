@@ -73,10 +73,16 @@ test('drain timeouts leave the application lock usable', function (): void {
     }
 });
 
-test('bootstrap cannot load application classes while extraction owns the lock', function (): void {
+test('bootstrap cannot load application classes while extraction owns the selected lock', function (bool $rootLockSelected): void {
     $root = sys_get_temp_dir() . '/fb-bootstrap-update-' . bin2hex(random_bytes(6));
     $filesystem = new Filesystem();
-    $filesystem->mkdir([$root . '/data/uploads', $root . '/vendor', $root . '/core/Update']);
+    $filesystem->mkdir([$root . '/vendor', $root . '/core/Update']);
+    if ($rootLockSelected) {
+        $filesystem->touch($root . '/' . RuntimeLock::ROOT_FILENAME);
+        $filesystem->touch($root . '/' . RuntimeLock::LOCATION_MARKER);
+    } else {
+        $filesystem->mkdir($root . '/data/uploads');
+    }
     $filesystem->copy(PATH_ROOT . '/load.php', $root . '/load.php');
     $helperSource = $filesystem->readFile(PATH_ROOT . '/core/Update/RuntimeLock.php');
     $filesystem->dumpFile($root . '/core/Update/RuntimeLock.php', $helperSource . PHP_EOL . 'file_put_contents(__DIR__ . "/../../helper-loaded", "old");');
@@ -99,8 +105,68 @@ test('bootstrap cannot load application classes while extraction owns the lock',
         $process->mustRun();
         expect($process->isSuccessful())->toBeTrue()->and(is_file($root . '/autoloaded'))->toBeTrue()
             ->and($filesystem->readFile($root . '/helper-loaded'))->toBe('new');
+
+        if ($rootLockSelected) {
+            expect($filesystem->exists($root . '/' . RuntimeLock::FILENAME))->toBeFalse();
+            $filesystem->remove([$root . '/' . RuntimeLock::ROOT_FILENAME, $root . '/autoloaded']);
+            $filesystem->mkdir($root . '/data/uploads');
+            $filesystem->touch($root . '/' . RuntimeLock::FILENAME);
+            expect($process->run())->not->toBe(0)
+                ->and($process->getErrorOutput())->toContain('/' . RuntimeLock::ROOT_FILENAME)
+                ->and($filesystem->exists($root . '/autoloaded'))->toBeFalse();
+        }
     } finally {
         $process->stop();
+        $filesystem->remove($root);
+    }
+})->with(['legacy lock' => [false], 'root lock after cutover' => [true]]);
+
+test('read-only code boots with a provisioned root lock and cannot use it for extraction', function (): void {
+    $root = sys_get_temp_dir() . '/fb-read-only-update-' . bin2hex(random_bytes(6));
+    $lockPath = $root . '/' . RuntimeLock::ROOT_FILENAME;
+    $filesystem = new Filesystem();
+    $filesystem->mkdir([$root . '/core/Update', $root . '/vendor']);
+    $filesystem->copy(PATH_ROOT . '/load.php', $root . '/load.php');
+    $filesystem->copy(PATH_ROOT . '/core/Update/RuntimeLock.php', $root . '/core/Update/RuntimeLock.php');
+    $filesystem->touch($lockPath);
+    $filesystem->touch($root . '/' . RuntimeLock::LOCATION_MARKER);
+    $filesystem->dumpFile($root . '/config.php', '<?php throw new LogicException("Config was loaded before Composer");');
+    $filesystem->dumpFile($root . '/vendor/autoload.php', <<<'PHP'
+        <?php
+        require $GLOBALS['argv'][2];
+
+        echo "booted\n";
+        $check = new FOSSBilling\Core\Update\ReadinessCheck(PATH_ROOT, PATH_ROOT . '/data', PATH_ROOT . '/config.php');
+        $blockedPaths = array_column($check->check()['issues'], 'path');
+        if (in_array(PATH_ROOT, $blockedPaths, true) && in_array(PATH_ROOT . '/.update-runtime.lock', $blockedPaths, true)) {
+            echo "in-place update blocked\n";
+        }
+        try {
+            FOSSBilling\Core\Update\RuntimeLock::exclusively(PATH_ROOT, static fn () => exit('unexpected extraction'));
+        } catch (RuntimeException $e) {
+            echo $e->getMessage();
+        }
+        exit(0);
+        PHP);
+    $code = <<<'PHP'
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $user = posix_getpwnam('nobody');
+            if ($user === false || !posix_setgid($user['gid']) || !posix_setuid($user['uid'])) {
+                throw new RuntimeException('Unable to run the bootstrap as an unprivileged user.');
+            }
+        }
+        require $argv[1];
+        PHP;
+    $process = new Process([PHP_BINARY, '-r', $code, $root . '/load.php', PATH_ROOT . '/vendor/autoload.php'], env: ['APP_ENV' => 'prod'], timeout: 5);
+
+    try {
+        $filesystem->chmod($lockPath, 0o444);
+        $filesystem->chmod($root, 0o555);
+        $process->mustRun();
+        expect($process->getOutput())->toBe("booted\nin-place update blocked\nUnable to open the application update lock for writing.")
+            ->and($filesystem->exists($root . '/' . RuntimeLock::FILENAME))->toBeFalse();
+    } finally {
+        $filesystem->chmod($root, 0o755);
         $filesystem->remove($root);
     }
 });

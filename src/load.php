@@ -292,12 +292,20 @@ function preInit(): void
 
     blockWhileCoreUpdateIsRunning();
     // Lock before loading even the helper: an update may replace its API too.
-    // Keep this bootstrap-safe literal in sync with RuntimeLock::FILENAME.
+    // Keep this bootstrap-safe path selection in sync with RuntimeLock::filename().
     $bootstrapLock = null;
     if (getenv('APP_ENV') !== 'test') {
-        $bootstrapLock = @fopen(PATH_ROOT . '/data/uploads/.update-runtime.lock', 'c');
+        $rootLockSelected = file_exists(PATH_ROOT . '/.update-lock-location');
+        $lockPath = PATH_ROOT . ($rootLockSelected ? '/.update-runtime.lock' : '/data/uploads/.update-runtime.lock');
+        if ($rootLockSelected && (!is_file($lockPath) || is_link($lockPath))) {
+            throw new RuntimeException('The selected application update lock must be a regular file: ' . $lockPath);
+        }
+        $bootstrapLock = @fopen($lockPath, $rootLockSelected ? 'r+' : 'c');
         if ($bootstrapLock === false) {
-            throw new RuntimeException('Unable to acquire the application update lock.');
+            $bootstrapLock = @fopen($lockPath, 'r');
+        }
+        if ($bootstrapLock === false) {
+            throw new RuntimeException('Unable to open the application update lock: ' . $lockPath);
         }
         if (!flock($bootstrapLock, LOCK_SH | LOCK_NB, $wouldBlock)) {
             if ($wouldBlock) {

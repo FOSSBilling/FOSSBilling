@@ -18,17 +18,37 @@ Interrupted patches are designed to resume on retry. This does not roll back a
 partially extracted archive: restore a backup or replace the application files
 with a complete verified release if extraction itself was interrupted.
 
-The PHP ZIP extension must be enabled. The existing `data/uploads` directory
-under the application root must be writable for the bootstrap coordination lock,
-including installations using a custom `path_data`. The configured data directory
-must also be writable for finalization state and its lock. Do not delete or
-replace either runtime lock file while application processes are running.
+Built-in upgrades require the PHP ZIP extension and write access to the application
+root and selected bootstrap lock. The configured data directory must also be
+writable for finalization state and its lock. Keep the selected bootstrap lock
+and the finalization lock in place while application processes are running.
 
 Every web, CLI and cron process must load the application bootstrap and share the
 same lock storage with working advisory-lock semantics. Built-in coordination
 does not cover direct database scripts or multi-node installations whose lock
 files are independent. Those installations and manual file replacement require a
 coordinated rollout appropriate to their infrastructure.
+
+## Using the application-root bootstrap lock
+
+By default, upgraded installations continue using `data/uploads/.update-runtime.lock`
+under the application root. A built-in upgrade keeps using this path unless the
+installation has already selected the root lock. The path is independent of
+`path_data`.
+
+To select the application-root lock on a fresh deployment, provision
+`.update-runtime.lock` and `.update-lock-location` as empty regular files in the
+application root before serving traffic. For an existing installation,
+stop incoming web requests and scheduled jobs, let active web, CLI, cron and
+update processes finish, then provision the two files and resume work. If
+rolling back to a release that only understands the legacy path, drain processes
+again and remove `.update-lock-location` before starting that release.
+
+On a read-only deployment, provision both files before mounting the code
+read-only and give PHP read access to them. Bootstrap can take a shared lock on a
+readable file. Deploy replacement code through the deployment system when the
+built-in updater cannot write the application tree. If the selector is present,
+the root lock must exist and be readable for bootstrap to proceed.
 
 ## Transition from older releases
 

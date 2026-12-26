@@ -8,10 +8,31 @@ namespace FOSSBilling\Core\Update;
 final class RuntimeLock
 {
     public const string FILENAME = 'data/uploads/.update-runtime.lock';
+    public const string ROOT_FILENAME = '.update-runtime.lock';
+    public const string LOCATION_MARKER = '.update-lock-location';
     public const string EXTRACTION_MARKER_FILENAME = '.update-extraction-pending';
 
     /** @var array<string, resource> */
     private static array $readers = [];
+
+    public static function filename(string $root): string
+    {
+        return file_exists($root . '/' . self::LOCATION_MARKER) ? self::ROOT_FILENAME : self::FILENAME;
+    }
+
+    /** @return resource|false */
+    private static function open(string $root, bool $allowReadOnly = false): mixed
+    {
+        $filename = self::filename($root);
+        $path = $root . '/' . $filename;
+        if ($filename === self::ROOT_FILENAME && (!is_file($path) || is_link($path))) {
+            return false;
+        }
+
+        $handle = @fopen($path, $filename === self::FILENAME ? 'c' : 'r+');
+
+        return $handle === false && $allowReadOnly ? @fopen($path, 'r') : $handle;
+    }
 
     /**
      * Claim a fresh or abandoned extraction marker without unlinking another
@@ -58,7 +79,7 @@ final class RuntimeLock
         if (isset(self::$readers[$root])) {
             return;
         }
-        $handle = $bootstrapLock ?? @fopen($root . '/' . self::FILENAME, 'c');
+        $handle = $bootstrapLock ?? self::open($root, allowReadOnly: true);
         if ($handle === false || !flock($handle, LOCK_SH)) {
             if (is_resource($handle)) {
                 fclose($handle);
@@ -99,9 +120,9 @@ final class RuntimeLock
     public static function exclusively(string $root, \Closure $callback, float $timeout = 30): mixed
     {
         $held = isset(self::$readers[$root]);
-        $handle = $held ? self::$readers[$root] : @fopen($root . '/' . self::FILENAME, 'c');
-        if ($handle === false) {
-            throw new \RuntimeException('Unable to acquire the application update lock.');
+        $handle = $held ? self::$readers[$root] : self::open($root);
+        if ($handle === false || stream_get_meta_data($handle)['mode'] === 'r') {
+            throw new \RuntimeException('Unable to open the application update lock for writing.');
         }
         // Release our reader before waiting: two updaters must not keep each
         // other alive with shared locks while each waits for exclusivity.

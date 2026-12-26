@@ -460,7 +460,8 @@ test('isSafeArchiveEntry accepts a normal relative entry', function (): void {
 test('release archives cannot overwrite installation state or live locks', function (string $path): void {
     expect(Updater::isSafeArchiveEntry($path))->toBeFalse();
 })->with([
-    'config.php', 'config.old.php', '.update-lock',
+    'config.php', 'config.old.php', '.update-lock', '.update-runtime.lock', '.update-lock-location',
+    '.update-runtime.lock/entry', '.update-lock-location/entry',
     'data/uploads/.update-runtime.lock', 'data/update-finalization.lock', 'data/update-finalization.json',
     'DATA\\uploads\\.update-runtime.lock.', 'data//uploads/.update-runtime.lock',
 ]);
