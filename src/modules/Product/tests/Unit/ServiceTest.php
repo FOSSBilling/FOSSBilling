@@ -3316,6 +3316,144 @@ test('prepareCartProductConfig does not filter when service has no clientSettabl
     expect($result)->toHaveKey('period', '1M');
 });
 
+test('prepareCartProductConfig keeps the fields of the order form attached to the product', function (): void {
+    $service = new Service();
+
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $licenseService = new class {
+        public function clientSettableConfigKeys(): array
+        {
+            return ['period', 'quantity'];
+        }
+    };
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'end_user', 'required' => 1]]];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => $licenseService,
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+
+    $service->setDi($di);
+
+    $result = $service->prepareCartProductConfig($product, [
+        'period' => '1Y',
+        'end_user' => 'ACME Ltd',
+        'plugin' => 'Injected', // not a form field - should be stripped
+    ]);
+
+    expect($result)->toHaveKey('period', '1Y');
+    expect($result)->toHaveKey('end_user', 'ACME Ltd');
+    expect($result)->not->toHaveKey('plugin');
+});
+
+test('prepareCartProductConfig tolerates a missing order form', function (): void {
+    $service = new Service();
+
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $licenseService = new class {
+        public function clientSettableConfigKeys(): array
+        {
+            return ['period', 'quantity'];
+        }
+    };
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            throw new FOSSBilling\Core\Exception\InformationException('Form was not found');
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => $licenseService,
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+
+    $service->setDi($di);
+
+    $result = $service->prepareCartProductConfig($product, [
+        'period' => '1Y',
+        'end_user' => 'ACME Ltd',
+    ]);
+
+    expect($result)->toHaveKey('period', '1Y');
+    expect($result)->not->toHaveKey('end_user');
+});
+
+test('prepareCartProductConfig does not let form fields override admin-controlled product config', function (): void {
+    $service = new Service();
+
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple', 'length' => 24]);
+
+    $licenseService = new class {
+        public function clientSettableConfigKeys(): array
+        {
+            return ['period', 'quantity'];
+        }
+
+        public function attachOrderConfig(Product $product, array $data): array
+        {
+            return array_merge($product->getConfig() ?? [], $data);
+        }
+    };
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return [
+                'id' => $formId,
+                'fields' => [
+                    ['name' => 'end_user', 'required' => 1],
+                    ['name' => 'plugin', 'required' => 0],
+                    ['name' => 'length', 'required' => 0],
+                ],
+            ];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => $licenseService,
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+
+    $service->setDi($di);
+
+    $result = $service->prepareCartProductConfig($product, [
+        'period' => '1Y',
+        'end_user' => 'ACME Ltd',
+        'plugin' => 'Injected',
+        'length' => 999,
+    ]);
+
+    expect($result)->toHaveKey('period', '1Y')
+        ->and($result)->toHaveKey('end_user', 'ACME Ltd')
+        ->and($result['plugin'])->toBe('Simple')
+        ->and($result['length'])->toBe(24);
+});
+
 test('enrich promo redemption builds invoice serie_nr from serie and nr', function (): void {
     $service = new Service();
 
@@ -4365,45 +4503,3 @@ test('a domain renewal config uses the years of the order period', function (?st
     'part of a year keeps config' => ['6M', '1Y'],
     'no period keeps config' => [null, '1Y'],
 ]);
-
-test('prepareCartProductConfig keeps the fields of the order form attached to the product', function (): void {
-    $service = new Service();
-
-    $product = productTestCreateProductEntity(1)
-        ->setType('license')
-        ->setFormId(5)
-        ->setConfig(['plugin' => 'Simple']);
-
-    $licenseService = new class {
-        public function clientSettableConfigKeys(): array
-        {
-            return ['period', 'quantity'];
-        }
-    };
-
-    $formbuilderService = new class {
-        public function getForm(int $formId): array
-        {
-            return ['id' => $formId, 'fields' => [['name' => 'end_user', 'required' => 1]]];
-        }
-    };
-
-    $di = container();
-    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
-        'servicelicense' => $licenseService,
-        'formbuilder' => $formbuilderService,
-        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
-    });
-
-    $service->setDi($di);
-
-    $result = $service->prepareCartProductConfig($product, [
-        'period' => '1Y',
-        'end_user' => 'ACME Ltd',
-        'plugin' => 'Injected', // not a form field - should be stripped
-    ]);
-
-    expect($result)->toHaveKey('period', '1Y');
-    expect($result)->toHaveKey('end_user', 'ACME Ltd');
-    expect($result)->not->toHaveKey('plugin');
-});

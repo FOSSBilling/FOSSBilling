@@ -339,9 +339,10 @@ class Service implements InjectionAwareInterface
     {
         $service = $this->getProductModuleService($product);
 
-        // Strip client-supplied keys the product-type service hasn't declared
-        // as client-settable, preventing mass-assignment of admin-controlled
-        // fields (e.g. hosting_plan_id, server_id) via the cart/add_item endpoint.
+        // Strip client-supplied keys the product-type service hasn't declared as
+        // client-settable and that aren't order-form fields, preventing
+        // mass-assignment of admin-controlled fields (e.g. hosting_plan_id,
+        // server_id) via the cart/add_item endpoint.
         if (method_exists($service, 'clientSettableConfigKeys')) {
             $allowedKeys = array_merge($service->clientSettableConfigKeys(), $this->getOrderFormFieldNames($product));
             $config = $this->stripUnauthorizedConfigKeys($config, $allowedKeys);
@@ -365,6 +366,8 @@ class Service implements InjectionAwareInterface
     /**
      * Names of the fields of the order form attached to the product. Clients fill
      * these in when ordering, so they are client-settable for any product type.
+     * Field names that collide with admin-controlled product config keys are
+     * excluded so a form field cannot reopen them to client input.
      *
      * @return list<string>
      */
@@ -381,10 +384,12 @@ class Service implements InjectionAwareInterface
             return [];
         }
 
-        return array_values(array_filter(array_map(
+        $fieldNames = array_values(array_filter(array_map(
             fn (array $field): mixed => $field['name'] ?? null,
             $form['fields'] ?? []
         ), is_string(...)));
+
+        return array_values(array_diff($fieldNames, array_keys($product->getConfig() ?? [])));
     }
 
     /**
