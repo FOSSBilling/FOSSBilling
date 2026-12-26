@@ -1918,6 +1918,37 @@ class Service implements InjectionAwareInterface
         return ['period', 'domain', 'quantity', 'multiple'];
     }
 
+    /**
+     * Top-level cart-config keys controlled by the product configuration.
+     * Order-form field names colliding with these keys are never accepted
+     * from client input, even when absent from the stored product config.
+     *
+     * @return list<string>
+     */
+    public function adminControlledConfigKeys(): array
+    {
+        return [
+            'server_id',
+            'hosting_plan_id',
+            'reseller',
+            'sld',
+            'tld',
+            'allow_domain_register',
+            'allow_domain_transfer',
+            'allow_domain_own',
+            'allow_subdomain',
+            'subdomain_base_domain',
+            'free_domain',
+            'free_transfer',
+            'free_tlds',
+            'free_domain_periods',
+            'free_domain_renewals',
+            'import',
+            'username',
+            'password',
+        ];
+    }
+
     public function attachOrderConfig(Product $product, array $data): array
     {
         $c = $product->getConfig() ?? [];

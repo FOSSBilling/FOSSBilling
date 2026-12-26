@@ -1959,6 +1959,22 @@ test('clientSettableConfigKeys returns the hosting allowlist', function (): void
     expect($allowed)->not->toContain('reseller');
 });
 
+test('adminControlledConfigKeys returns the hosting admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain(
+        'server_id',
+        'hosting_plan_id',
+        'reseller',
+        'subdomain_base_domain',
+        'free_domain',
+        'free_tlds',
+        'import',
+        'username',
+        'password',
+    );
+});
+
 test('validateOrderData rejects admin-controlled values differing from product config', function (string $field, mixed $injectedValue): void {
     $service = new Service();
     $product = createEntity(Product::class, [

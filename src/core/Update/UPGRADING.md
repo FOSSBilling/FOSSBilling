@@ -18,17 +18,55 @@ Interrupted patches are designed to resume on retry. This does not roll back a
 partially extracted archive: restore a backup or replace the application files
 with a complete verified release if extraction itself was interrupted.
 
-The PHP ZIP extension must be enabled. The existing `data/uploads` directory
-under the application root must be writable for the bootstrap coordination lock,
-including installations using a custom `path_data`. The configured data directory
-must also be writable for finalization state and its lock. Do not delete or
-replace either runtime lock file while application processes are running.
+Built-in upgrades require the PHP ZIP extension and write access to the application
+root and selected bootstrap lock. The configured data directory must also be
+writable for finalization state and its lock. Keep the selected bootstrap lock
+and the finalization lock in place while application processes are running.
 
 Every web, CLI and cron process must load the application bootstrap and share the
 same lock storage with working advisory-lock semantics. Built-in coordination
 does not cover direct database scripts or multi-node installations whose lock
 files are independent. Those installations and manual file replacement require a
 coordinated rollout appropriate to their infrastructure.
+
+## Using the application-root bootstrap lock
+
+On a writable installation, bootstrap selects `.update-runtime.lock` at the
+application root automatically when it can hard-link the existing
+`data/uploads/.update-runtime.lock` to it. Both paths then refer to the same file,
+so older processes keep coordinating with the new release. Keep the legacy
+name in place for compatibility. Bootstrap continues to use the legacy path
+when the application root is read-only or the filesystem cannot create the
+hard link. Both paths are independent of `path_data`.
+
+The Docker runtime image leaves lock selection to bootstrap. If containers
+with private application roots use a shared uploads volume for in-place
+updates, mount the same volume in every web, CLI, cron and updater container.
+If those processes cannot share a lock file, drain them and coordinate code
+replacement through the deployment system.
+
+To use a separate root lock on a fresh read-only application tree, provision
+`.update-runtime.lock` and `.update-lock-location` as regular files before
+mounting the tree read-only. For an existing installation, drain web, CLI,
+cron and update processes before selecting a separate root lock. Give PHP read
+access to the selected lock. Deploy replacement code through the deployment
+system when the built-in updater cannot write the application tree.
+
+To roll back to a release that only understands the legacy path after selecting
+a separate root lock, drain processes and remove `.update-lock-location`.
+Before starting that release, verify that PHP can open
+`data/uploads/.update-runtime.lock` for reading and writing under the application
+root. Restore the directory and lock file if needed.
+
+Replacing the code with a new version still requires FOSSBilling update
+finalization. Through completion, PHP must be able to back up and replace
+`config.php` in its containing directory when enabling and restoring
+maintenance mode. For an existing installation, omit `install/` from the
+served replacement or keep it removable during finalization. If needed,
+complete finalization in a writable phase before serving the read-only
+release. In that phase, PHP needs write access to the deployment's
+configuration, data directory, database and the paths under `themes/`
+affected by theme migration.
 
 ## Transition from older releases
 

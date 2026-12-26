@@ -122,6 +122,7 @@ class Service implements InjectionAwareInterface
 
         $label = $field['label'] ?? $types[$type] . ' ' . $fieldNumber;
         $name = $field['name'] ?? $this->slugify('new_' . $type) . '_' . $fieldNumber;
+        $this->assertFieldNameCompatibleWithProducts((int) $field['form_id'], (string) $name);
 
         if (in_array($type, ['select', 'checkbox', 'radio'], true) && !isset($field['options'])) {
             $field['options'] = ['First option' => '1', 'Second option' => '2', 'Third option' => '3'];
@@ -198,6 +199,8 @@ class Service implements InjectionAwareInterface
         ])) {
             throw new \FOSSBilling\Core\Exception\InformationException('Unfortunately field with this name exists in this form already. Form must have different field names.', null, 7628);
         }
+
+        $this->assertFieldNameCompatibleWithProducts((int) ($field['form_id'] ?? 0), $name);
 
         $field['options'] ??= null;
 
@@ -308,6 +311,18 @@ class Service implements InjectionAwareInterface
         }
 
         return $pairs;
+    }
+
+    private function assertFieldNameCompatibleWithProducts(int $formId, string $fieldName): void
+    {
+        if ($this->di === null || !isset($this->di['mod_service'])) {
+            return;
+        }
+
+        $productService = $this->di['mod_service']('product');
+        if (method_exists($productService, 'assertFormFieldNameCompatible')) {
+            $productService->assertFormFieldNameCompatible($formId, $fieldName);
+        }
     }
 
     public function getField($fieldId)

@@ -59,12 +59,20 @@ final readonly class ReadinessCheck
         $dataFile = Path::join($this->pathData, 'update-finalization.json');
         $issues = array_merge($issues, $this->checkFileOrParentDir($dataFile, 'data/update-finalization.json (used to track the update state machine)'));
 
+        $lockFilename = RuntimeLock::filename($this->pathRoot);
+        $lockPath = Path::join($this->pathRoot, $lockFilename);
+        if ($lockFilename === RuntimeLock::ROOT_FILENAME && (!is_file($lockPath) || is_link($lockPath))) {
+            $issues[] = ['path' => $lockPath, 'type' => 'file', 'reason' => 'invalid', 'message' => 'The selected application update lock must be a regular file.'];
+        } else {
+            $issues = array_merge($issues, $this->checkFileOrParentDir($lockPath, 'application update lock'));
+        }
+
         $writableFolders = [
-            Path::join($this->pathRoot, 'data', 'uploads') => 'data/uploads/ (application update coordination)',
+            $this->pathRoot => 'application root (update markers and release extraction)',
+            Path::join($this->pathRoot, 'data', 'uploads') => 'data/uploads/ (release extraction)',
             $this->pathData => 'data/ (download destination for the update archive)',
             Path::join($this->pathData, 'cache') => 'data/cache/',
             Path::join($this->pathData, 'log') => 'data/log/',
-            Path::join($this->pathData, 'uploads') => 'data/uploads/',
             Path::join($this->pathRoot, 'vendor') => 'vendor/ (extraction overwrites Composer dependencies)',
             Path::join($this->pathRoot, 'core') => 'core/',
             Path::join($this->pathRoot, 'library') => 'library/',

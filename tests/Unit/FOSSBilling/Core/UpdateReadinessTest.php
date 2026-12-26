@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use FOSSBilling\Core\Update\ReadinessCheck;
+use FOSSBilling\Core\Update\RuntimeLock;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Process\Process;
@@ -24,6 +25,22 @@ test('a writable installation with native ZIP support is ready to update', funct
     $result = (new ReadinessCheck($this->root, $this->root . '/data', $this->root . '/config.php'))->check();
 
     expect($result)->toBe(['can_update' => true, 'issues' => []]);
+});
+
+test('update readiness checks the selected root lock and accepts external data without uploads', function (): void {
+    $data = $this->root . '/external-data';
+    $lock = $this->root . '/' . RuntimeLock::ROOT_FILENAME;
+    $this->filesystem->mkdir([$data . '/cache', $data . '/log']);
+    $this->filesystem->touch($this->root . '/' . RuntimeLock::LOCATION_MARKER);
+    $check = new ReadinessCheck($this->root, $data, $this->root . '/config.php');
+
+    $result = $check->check();
+    expect($result['can_update'])->toBeFalse()
+        ->and($result['issues'])->toHaveCount(1)
+        ->and($result['issues'][0]['path'])->toBe($lock);
+
+    $this->filesystem->touch($lock);
+    expect($check->check())->toBe(['can_update' => true, 'issues' => []]);
 });
 
 test('update readiness reports missing ZIP support', function (): void {
