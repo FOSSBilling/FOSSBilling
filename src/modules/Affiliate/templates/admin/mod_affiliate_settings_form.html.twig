@@ -1,0 +1,127 @@
+{% set params = params ?? {} %}
+<form method="post" action="{{ 'extension/config_save'|api_url }}" {{ fb_api_form({message: 'Configuration Updated'|trans, reload: true}) }}>
+    <input type="hidden" name="ext" value="mod_affiliate">
+    {% embed 'partial_admin_form_card.html.twig' with {
+        title: 'Affiliate Program Settings'|trans,
+        subtitle: 'Configure enrollment approval, commission rules, cookie tracking, and payout options.'|trans,
+        card_class: 'mb-0'
+    } %}
+        {% block form_content %}
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label class="form-label" for="affiliate-enabled">{{ 'Program Status'|trans }}</label>
+                    <select class="form-select" id="affiliate-enabled" name="enabled">
+                        <option value="1"{% if params.enabled|default('1') == '1' %} selected{% endif %}>{{ 'Enabled'|trans }}</option>
+                        <option value="0"{% if params.enabled|default('1') == '0' %} selected{% endif %}>{{ 'Disabled'|trans }}</option>
+                    </select>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="affiliate-auto-approve">{{ 'Affiliate Enrollment Approval'|trans }}</label>
+                    <select class="form-select" id="affiliate-auto-approve" name="auto_approve">
+                        <option value="1"{% if params.auto_approve|default('1') == '1' %} selected{% endif %}>{{ 'Auto-Approve Immediately'|trans }}</option>
+                        <option value="0"{% if params.auto_approve|default('1') == '0' %} selected{% endif %}>{{ 'Require Manual Admin Approval'|trans }}</option>
+                    </select>
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-commission-type">{{ 'Default Commission Type'|trans }}</label>
+                    <select class="form-select" id="affiliate-commission-type" name="commission_type">
+                        <option value="percentage"{% if params.commission_type|default('percentage') == 'percentage' %} selected{% endif %}>{{ 'Percentage (%)'|trans }}</option>
+                        <option value="fixed"{% if params.commission_type|default('percentage') == 'fixed' %} selected{% endif %}>{{ 'Fixed Amount (Base Currency)'|trans }}</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-commission-value">{{ 'Default Commission Value'|trans }}</label>
+                    <input class="form-control" id="affiliate-commission-value" type="number" step="0.01" min="0" name="commission_value" value="{{ params.commission_value|default('10') }}" required>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-commission-recurring">{{ 'Commission Scope'|trans }}</label>
+                    <select class="form-select" id="affiliate-commission-recurring" name="commission_recurring">
+                        <option value="0"{% if params.commission_recurring|default('0') == '0' %} selected{% endif %}>{{ 'One-Time (Initial Order Only)'|trans }}</option>
+                        <option value="1"{% if params.commission_recurring|default('0') == '1' %} selected{% endif %}>{{ 'Recurring (Initial + Renewals)'|trans }}</option>
+                    </select>
+                </div>
+
+                <div class="col-md-3">
+                    <label class="form-label" for="affiliate-delay-days">{{ 'Commission Maturity Delay (Days)'|trans }}</label>
+                    <input class="form-control" id="affiliate-delay-days" type="number" min="0" max="365" name="commission_delay_days" value="{{ params.commission_delay_days|default('14') }}" required>
+                    <div class="form-text">{{ 'Days pending before available for payout (0 = instant).'|trans }}</div>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label" for="affiliate-minimum-payout">{{ 'Minimum Payout Amount'|trans }}</label>
+                    <input class="form-control" id="affiliate-minimum-payout" type="number" step="0.01" min="0.01" name="minimum_payout" value="{{ params.minimum_payout|default('25') }}" required>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label" for="affiliate-cookie-days">{{ 'Referral Cookie Lifetime (Days)'|trans }}</label>
+                    <input class="form-control" id="affiliate-cookie-days" type="number" min="1" max="365" name="cookie_lifetime_days" value="{{ params.cookie_lifetime_days|default('30') }}" required>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label" for="affiliate-click-dedup">{{ 'Click Dedup Window (Minutes)'|trans }}</label>
+                    <input class="form-control" id="affiliate-click-dedup" type="number" min="0" max="1440" name="click_dedup_minutes" value="{{ params.click_dedup_minutes|default('60') }}" required>
+                    <div class="form-text">{{ 'Ignore repeated clicks from same IP (0 = count all).'|trans }}</div>
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-attribution">{{ 'Attribution Model'|trans }}</label>
+                    <select class="form-select" id="affiliate-attribution" name="attribution_model">
+                        <option value="last_click"{% if params.attribution_model|default('last_click') == 'last_click' %} selected{% endif %}>{{ 'Last Click Wins'|trans }}</option>
+                        <option value="first_click"{% if params.attribution_model|default('last_click') == 'first_click' %} selected{% endif %}>{{ 'First Click Wins'|trans }}</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-allow-credit">{{ 'Account Credit Payouts'|trans }}</label>
+                    <select class="form-select" id="affiliate-allow-credit" name="allow_credit_payout">
+                        <option value="1"{% if params.allow_credit_payout|default('1') == '1' %} selected{% endif %}>{{ 'Allowed'|trans }}</option>
+                        <option value="0"{% if params.allow_credit_payout|default('1') == '0' %} selected{% endif %}>{{ 'Disabled'|trans }}</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-auto-credit">{{ 'Auto-Process Account Credit Payouts'|trans }}</label>
+                    <select class="form-select" id="affiliate-auto-credit" name="auto_credit_payout">
+                        <option value="0"{% if params.auto_credit_payout|default('0') == '0' %} selected{% endif %}>{{ 'Require Admin Approval'|trans }}</option>
+                        <option value="1"{% if params.auto_credit_payout|default('0') == '1' %} selected{% endif %}>{{ 'Credit Client Balance Immediately'|trans }}</option>
+                    </select>
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-payout-mode">{{ 'Payout Request Mode'|trans }}</label>
+                    <select class="form-select" id="affiliate-payout-mode" name="payout_mode">
+                        <option value="builtin"{% if params.payout_mode|default('builtin') == 'builtin' %} selected{% endif %}>{{ 'Built-in Payout Request Form'|trans }}</option>
+                        <option value="contact"{% if params.payout_mode|default('builtin') == 'contact' %} selected{% endif %}>{{ 'Contact / Support Button Only'|trans }}</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-payout-contact-url">{{ 'Payout Contact URL'|trans }}</label>
+                    <input class="form-control" id="affiliate-payout-contact-url" type="text" name="payout_contact_url" value="{{ params.payout_contact_url|default('support') }}" placeholder="e.g. support or https://example.com/contact">
+                    <div class="form-text">{{ 'Used when Payout Request Mode is set to Contact / Support Button Only.'|trans }}</div>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-allow-manual">{{ 'Manual External Payouts'|trans }}</label>
+                    <select class="form-select" id="affiliate-allow-manual" name="allow_manual_payout">
+                        <option value="1"{% if params.allow_manual_payout|default('1') == '1' %} selected{% endif %}>{{ 'Allowed'|trans }}</option>
+                        <option value="0"{% if params.allow_manual_payout|default('1') == '0' %} selected{% endif %}>{{ 'Disabled'|trans }}</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-excluded-products">{{ 'Excluded Product IDs'|trans }}</label>
+                    <input class="form-control" id="affiliate-excluded-products" type="text" name="excluded_product_ids" value="{{ params.excluded_product_ids|default('') }}" placeholder="e.g. 5, 12">
+                    <div class="form-text">{{ 'Comma-separated product IDs that do not earn commission.'|trans }}</div>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="affiliate-redirect-url">{{ 'Default Referral Redirect URL'|trans }}</label>
+                    <input class="form-control" id="affiliate-redirect-url" type="text" name="redirect_url" value="{{ params.redirect_url|default('') }}" placeholder="e.g. order or https://example.com">
+                    <div class="form-text">{{ 'Relative path or full https:// URL visitors are sent to after clicking /affiliate/ref/:code (blank = homepage).'|trans }}</div>
+                </div>
+
+                <div class="col-12">
+                    <label class="form-label" for="affiliate-terms">{{ 'Affiliate Program Terms'|trans }}</label>
+                    <textarea class="form-control" id="affiliate-terms" name="terms_text" rows="4" placeholder="{{ 'Optional terms and conditions displayed to clients before joining.'|trans }}">{{ params.terms_text|default('') }}</textarea>
+                </div>
+            </div>
+        {% endblock %}
+
+        {% block form_actions %}
+            <button type="submit" class="btn btn-primary">{{ 'Update Settings'|trans }}</button>
+        {% endblock %}
+    {% endembed %}
+</form>

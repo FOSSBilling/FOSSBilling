@@ -32,6 +32,11 @@ function schemaSynchronizerFixture(): array
     // every extension it has is activated, so materialize those tables the same way each
     // module's own install() hook would.
     SchemaSynchronizer::syncEntities($entityManager, [
+        Box\Mod\Affiliate\Entity\Affiliate::class,
+        Box\Mod\Affiliate\Entity\AffiliateClick::class,
+        Box\Mod\Affiliate\Entity\AffiliateReferral::class,
+        Box\Mod\Affiliate\Entity\AffiliateCommission::class,
+        Box\Mod\Affiliate\Entity\AffiliatePayout::class,
         Box\Mod\Custompages\Entity\CustomPage::class,
         Box\Mod\Massmailer\Entity\MassmailerMessage::class,
         Box\Mod\Serviceapikey\Entity\ServiceApiKey::class,

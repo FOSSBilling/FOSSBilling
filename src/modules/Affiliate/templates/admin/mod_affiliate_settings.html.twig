@@ -1,0 +1,18 @@
+{% extends request.ajax ? "layout_blank.html.twig" : "layout_default.html.twig" %}
+
+{% block meta_title %}{{ 'Affiliate Program Settings'|trans }}{% endblock %}
+
+{% set active_menu = 'products' %}
+{% set params = admin.extension_config_get({"ext": "mod_affiliate"}) %}
+
+{% block breadcrumbs %}
+    <ul class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{{ '/'|url }}">{{ 'Dashboard'|trans }}</a></li>
+        <li class="breadcrumb-item"><a href="{{ 'affiliate'|url }}">{{ 'Affiliates'|trans }}</a></li>
+        <li class="breadcrumb-item active" aria-current="page">{{ 'Settings'|trans }}</li>
+    </ul>
+{% endblock %}
+
+{% block content %}
+    {{ include('mod_affiliate_settings_form.html.twig', {'params': params}) }}
+{% endblock %}

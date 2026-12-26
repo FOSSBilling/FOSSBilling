@@ -1,0 +1,652 @@
+{% extends request.ajax ? "layout_blank.html.twig" : "layout_default.html.twig" %}
+{% set active_menu = 'affiliate' %}
+
+{% block meta_title %}{{ 'Affiliate Program'|trans }}{% endblock %}
+{% block body_class %}affiliate-index{% endblock %}
+{% block breadcrumb %}
+    <li class="breadcrumb-item active" aria-current="page">{{ 'Affiliate Program'|trans }}</li>
+{% endblock %}
+
+{% set data = client.affiliate_get %}
+{% set program = data.program %}
+{% set affiliate = data.affiliate %}
+{% set client_tab = request.tab|default(request.payout_page ? 'payouts' : (request.referral_page ? 'referrals' : 'commissions')) %}
+{% if client_tab == 'settings' and program.payout_mode == 'contact' %}
+    {% set client_tab = 'commissions' %}
+{% endif %}
+
+{% block content %}
+    {% if not program.enabled %}
+        <div class="alert alert-info">
+            {{ 'The affiliate program is currently unavailable.'|trans }}
+        </div>
+    {% elseif not data.enrolled %}
+        <div class="card mb-4">
+            <div class="card-header py-3">
+                <h1 class="mb-1">{{ 'Join Our Affiliate Program'|trans }}</h1>
+                <span class="small text-muted">{{ 'Earn commissions by referring new customers to our services.'|trans }}</span>
+            </div>
+            <div class="card-body">
+                <div class="row g-3 mb-4">
+                    <div class="col-md-4">
+                        <div class="border rounded p-3 h-100">
+                            <div class="text-muted small">{{ 'Commission Rate'|trans }}</div>
+                            <div class="fs-4 fw-bold">
+                                {% if program.commission_type == 'fixed' %}
+                                    {{ program.commission_value|format_currency(program.currency) }}
+                                {% else %}
+                                    {{ program.commission_value }}%
+                                {% endif %}
+                            </div>
+                            <div class="small text-muted">
+                                {% if program.commission_recurring %}
+                                    {{ 'Earned on initial orders and renewals'|trans }}
+                                {% else %}
+                                    {{ 'Earned on initial orders'|trans }}
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="border rounded p-3 h-100">
+                            <div class="text-muted small">{{ 'Tracking Window'|trans }}</div>
+                            <div class="fs-4 fw-bold">{{ program.cookie_lifetime_days }} {{ 'Days'|trans }}</div>
+                            <div class="small text-muted">{{ 'Referral cookie attribution period'|trans }}</div>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="border rounded p-3 h-100">
+                            <div class="text-muted small">{{ 'Minimum Payout'|trans }}</div>
+                            <div class="fs-4 fw-bold">{{ program.minimum_payout|format_currency(program.currency) }}</div>
+                            <div class="small text-muted">
+                                {% if program.commission_delay_days > 0 %}
+                                    {{ 'Holding period:'|trans }} {{ program.commission_delay_days }} {{ 'days'|trans }}
+                                {% else %}
+                                    {{ 'Instant commission approval'|trans }}
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {% if program.terms_text %}
+                    <div class="mb-4">
+                        <h5>{{ 'Program Terms'|trans }}</h5>
+                        <div class="border rounded p-3 bg-body-tertiary small" style="white-space: pre-line;">{{ program.terms_text }}</div>
+                    </div>
+                {% endif %}
+
+                <form method="post" action="{{ 'affiliate/enroll'|api_url }}" {{ fb_api_form({reload: true}) }}>
+                    {% if program.payout_mode != 'contact' %}
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-6">
+                                <label class="form-label" for="enroll-payout-method">{{ 'Preferred Payout Method'|trans }}</label>
+                                <select class="form-select" id="enroll-payout-method" name="payout_method">
+                                    {% if program.allow_credit_payout %}
+                                        <option value="credit">{{ 'Account Credit Balance'|trans }}</option>
+                                    {% endif %}
+                                    {% if program.allow_manual_payout %}
+                                        <option value="manual">{{ 'Manual Payout (Bank / PayPal)'|trans }}</option>
+                                    {% endif %}
+                                </select>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="enroll-payout-details">{{ 'Payout Details (Optional for Credit)'|trans }}</label>
+                                <input class="form-control" id="enroll-payout-details" type="text" name="payout_details" placeholder="{{ 'PayPal email or bank account info'|trans }}">
+                            </div>
+                        </div>
+                    {% endif %}
+                    <button type="submit" class="btn btn-primary">{{ 'Activate Affiliate Account'|trans }}</button>
+                    {% if not program.auto_approve %}
+                        <span class="text-muted small ms-2">{{ 'Applications require administrator approval.'|trans }}</span>
+                    {% endif %}
+                </form>
+            </div>
+        </div>
+    {% elseif affiliate.status == 'pending' %}
+        <div class="card mb-4">
+            <div class="card-body py-4">
+                <h3>{{ 'Affiliate Application Pending'|trans }}</h3>
+                <p class="text-muted mb-0">{{ 'Your request to join the affiliate program has been received and is awaiting administrator approval.'|trans }}</p>
+            </div>
+        </div>
+    {% elseif affiliate.status != 'active' %}
+        <div class="card mb-4">
+            <div class="card-body py-4">
+                <h3>{{ 'Affiliate Account'|trans }}: {{ affiliate.status|capitalize|trans }}</h3>
+                <p class="text-muted mb-0">{{ 'Your affiliate account is not currently active. Please contact support if you have questions.'|trans }}</p>
+            </div>
+        </div>
+    {% else %}
+        {# Active Affiliate Dashboard #}
+        <div class="card mb-4">
+            <div class="card-header py-3">
+                <h1 class="mb-1">{{ 'Affiliate Dashboard'|trans }}</h1>
+                <span class="small text-muted">{{ 'Share your referral link and track your commissions and payouts.'|trans }}</span>
+            </div>
+            <div class="card-body">
+                <label class="form-label fw-semibold" for="affiliate-referral-url">{{ 'Your Unique Referral Link'|trans }}</label>
+                <div class="input-group mb-4">
+                    <input type="text" class="form-control" id="affiliate-referral-url" value="{{ affiliate.referral_url }}" readonly>
+                    <button class="btn btn-outline-primary" type="button" id="copy-referral-url">{{ 'Copy Link'|trans }}</button>
+                </div>
+
+                <div class="row g-3 mb-4">
+                    <div class="col-sm-6 col-lg-3">
+                        <div class="border rounded p-3 h-100">
+                            <div class="text-muted small">{{ 'Total Clicks'|trans }}</div>
+                            <div class="fs-4 fw-bold">{{ affiliate.stats.clicks }}</div>
+                        </div>
+                    </div>
+                    <div class="col-sm-6 col-lg-3">
+                        <div class="border rounded p-3 h-100">
+                            <div class="text-muted small">{{ 'Referrals'|trans }}</div>
+                            <div class="fs-4 fw-bold">{{ affiliate.stats.referrals }}</div>
+                            <div class="small text-muted">{{ 'Conversion'|trans }}: {{ affiliate.stats.conversion_rate }}%</div>
+                        </div>
+                    </div>
+                    <div class="col-sm-6 col-lg-3">
+                        <div class="border rounded p-3 h-100">
+                            <div class="text-muted small">{{ 'Pending Commissions'|trans }}</div>
+                            <div class="fs-4 fw-bold">{{ affiliate.stats.pending_amount|format_currency(affiliate.stats.currency) }}</div>
+                        </div>
+                    </div>
+                    <div class="col-sm-6 col-lg-3">
+                        <div class="border rounded p-3 h-100">
+                            <div class="text-muted small">{{ 'Available for Payout'|trans }}</div>
+                            <div class="fs-4 fw-bold text-success">{{ affiliate.stats.available_amount|format_currency(affiliate.stats.currency) }}</div>
+                            <div class="small text-muted">{{ 'Paid'|trans }}: {{ affiliate.stats.paid_amount|format_currency(affiliate.stats.currency) }}</div>
+                        </div>
+                    </div>
+                </div>
+
+                <ul class="nav nav-tabs mb-3" id="affiliate-client-tabs" role="tablist">
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link{% if client_tab == 'commissions' %} active{% endif %}" data-bs-toggle="tab" data-bs-target="#client-affiliate-commissions" type="button" role="tab" aria-controls="client-affiliate-commissions" aria-selected="{{ client_tab == 'commissions' ? 'true' : 'false' }}">{{ 'Commissions'|trans }}</button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link{% if client_tab == 'referrals' %} active{% endif %}" data-bs-toggle="tab" data-bs-target="#client-affiliate-referrals" type="button" role="tab" aria-controls="client-affiliate-referrals" aria-selected="{{ client_tab == 'referrals' ? 'true' : 'false' }}">{{ 'Referrals'|trans }}</button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link{% if client_tab == 'payouts' %} active{% endif %}" data-bs-toggle="tab" data-bs-target="#client-affiliate-payouts" type="button" role="tab" aria-controls="client-affiliate-payouts" aria-selected="{{ client_tab == 'payouts' ? 'true' : 'false' }}">{{ 'Payouts'|trans }}</button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link{% if client_tab == 'banners' %} active{% endif %}" data-bs-toggle="tab" data-bs-target="#client-affiliate-banners" type="button" role="tab" aria-controls="client-affiliate-banners" aria-selected="{{ client_tab == 'banners' ? 'true' : 'false' }}">{{ 'Banners'|trans }}</button>
+                    </li>
+                    {% if program.payout_mode != 'contact' %}
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link{% if client_tab == 'settings' %} active{% endif %}" data-bs-toggle="tab" data-bs-target="#client-affiliate-settings" type="button" role="tab" aria-controls="client-affiliate-settings" aria-selected="{{ client_tab == 'settings' ? 'true' : 'false' }}">{{ 'Payout Settings'|trans }}</button>
+                        </li>
+                    {% endif %}
+                </ul>
+
+                <div class="tab-content">
+                    <div class="tab-pane fade{% if client_tab == 'commissions' %} show active{% endif %}" id="client-affiliate-commissions" role="tabpanel">
+                        {% set commissions = client.affiliate_commission_get_list({"per_page": 20, "page": request.commission_page|default(1)}) %}
+                        <div class="table-responsive">
+                            <table class="table table-striped table-bordered table-hover">
+                                <thead>
+                                <tr>
+                                    <th>{{ 'Date'|trans }}</th>
+                                    <th>{{ 'Description'|trans }}</th>
+                                    <th>{{ 'Type'|trans }}</th>
+                                    <th>{{ 'Amount'|trans }}</th>
+                                    <th>{{ 'Status'|trans }}</th>
+                                    <th>{{ 'Available'|trans }}</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {% for commission in commissions.list %}
+                                    <tr>
+                                        <td>{{ commission.created_at|format_date }}</td>
+                                        <td>{{ commission.description|default('-') }}</td>
+                                        <td>{{ commission.order_type|capitalize|trans }}</td>
+                                        <td><strong>{{ commission.amount|format_currency(commission.currency) }}</strong></td>
+                                        <td>
+                                            {% if commission.status == 'paid' %}
+                                                <span class="badge text-bg-success">{{ 'Paid'|trans }}</span>
+                                            {% elseif commission.status == 'approved' %}
+                                                <span class="badge text-bg-info">{{ 'Approved'|trans }}</span>
+                                            {% elseif commission.status == 'pending' %}
+                                                <span class="badge text-bg-warning">{{ 'Pending'|trans }}</span>
+                                            {% else %}
+                                                <span class="badge text-bg-danger">{{ 'Reversed'|trans }}</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>{{ commission.available_at ? commission.available_at|format_date : '-' }}</td>
+                                    </tr>
+                                {% else %}
+                                    <tr>
+                                        <td colspan="6" class="text-center text-muted">{{ 'No commissions earned yet.'|trans }}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                            {{ include('partial_pagination.html.twig', {'list': commissions, 'url': 'affiliate', 'page_param': 'commission_page'}) }}
+                        </div>
+                    </div>
+
+                    <div class="tab-pane fade{% if client_tab == 'referrals' %} show active{% endif %}" id="client-affiliate-referrals" role="tabpanel">
+                        {% set referrals = client.affiliate_referral_get_list({"per_page": 20, "page": request.referral_page|default(1)}) %}
+                        <div class="table-responsive">
+                            <table class="table table-striped table-bordered table-hover">
+                                <thead>
+                                <tr>
+                                    <th>{{ 'Referred User'|trans }}</th>
+                                    <th>{{ 'Status'|trans }}</th>
+                                    <th>{{ 'Date Joined'|trans }}</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {% for referral in referrals.list %}
+                                    <tr>
+                                        <td>
+                                            {% if referral.referred_client %}
+                                                {{ referral.referred_client.first_name }} {{ referral.referred_client.last_name }}
+                                                <span class="text-muted small">({{ referral.referred_client.email }})</span>
+                                            {% else %}
+                                                #{{ referral.referred_client_id }}
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                            <span class="badge {% if referral.status == 'active' %}text-bg-success{% else %}text-bg-secondary{% endif %}">
+                                                {{ referral.status|capitalize|trans }}
+                                            </span>
+                                        </td>
+                                        <td>{{ referral.created_at|format_date }}</td>
+                                    </tr>
+                                {% else %}
+                                    <tr>
+                                        <td colspan="3" class="text-center text-muted">{{ 'No referrals yet.'|trans }}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                            {{ include('partial_pagination.html.twig', {'list': referrals, 'url': 'affiliate', 'page_param': 'referral_page'}) }}
+                        </div>
+                    </div>
+
+                    <div class="tab-pane fade{% if client_tab == 'payouts' %} show active{% endif %}" id="client-affiliate-payouts" role="tabpanel">
+                        <div class="card bg-body-tertiary mb-3">
+                            <div class="card-body">
+                                <h5 class="card-title">{{ 'Request Payout'|trans }}</h5>
+                                <p class="small text-muted mb-3">
+                                    {{ 'Available balance'|trans }}: <strong>{{ affiliate.stats.available_amount|format_currency(affiliate.stats.currency) }}</strong> &bull;
+                                    {{ 'Minimum payout'|trans }}: <strong>{{ program.minimum_payout|format_currency(program.currency) }}</strong>
+                                </p>
+                                {% if program.payout_mode == 'contact' %}
+                                    {% set contact_href = program.payout_contact_url %}
+                                    {% set is_external_contact = contact_href starts with 'http://' or contact_href starts with 'https://' %}
+                                    {% if affiliate.stats.available_amount < program.minimum_payout %}
+                                        <div class="alert alert-info mb-3">{{ 'You need at least'|trans }} {{ program.minimum_payout|format_currency(program.currency) }} {{ 'in approved commissions to request a payout.'|trans }}</div>
+                                    {% endif %}
+                                    <a href="{{ contact_href }}"{% if is_external_contact %} target="_blank" rel="noopener noreferrer"{% endif %} class="btn btn-primary">
+                                        {{ 'Request Withdrawal'|trans }}
+                                    </a>
+                                {% elseif affiliate.stats.has_pending_payout %}
+                                    <div class="alert alert-warning mb-0">{{ 'You currently have a pending payout request being processed.'|trans }}</div>
+                                {% elseif affiliate.stats.available_amount < program.minimum_payout %}
+                                    <div class="alert alert-info mb-0">{{ 'You need at least'|trans }} {{ program.minimum_payout|format_currency(program.currency) }} {{ 'in approved commissions to request a payout.'|trans }}</div>
+                                {% else %}
+                                    <form method="post" action="{{ 'affiliate/payout_request'|api_url }}" {{ fb_api_form({reload: true}) }}>
+                                        <div class="row g-3 align-items-end">
+                                            <div class="col-md-4">
+                                                <label class="form-label" for="request-payout-method">{{ 'Payout Method'|trans }}</label>
+                                                <select class="form-select" id="request-payout-method" name="method">
+                                                    {% if program.allow_credit_payout %}
+                                                        <option value="credit"{% if affiliate.payout_method == 'credit' %} selected{% endif %}>{{ 'Account Credit Balance'|trans }}</option>
+                                                    {% endif %}
+                                                    {% if program.allow_manual_payout %}
+                                                        <option value="manual"{% if affiliate.payout_method == 'manual' %} selected{% endif %}>{{ 'Manual Payout'|trans }}</option>
+                                                    {% endif %}
+                                                </select>
+                                            </div>
+                                            <div class="col-md-5">
+                                                <label class="form-label" for="request-payout-details">{{ 'Payout Details'|trans }}</label>
+                                                <input class="form-control" id="request-payout-details" type="text" name="payout_details" value="{{ affiliate.payout_details }}" placeholder="{{ 'Required for manual payout'|trans }}">
+                                            </div>
+                                            <div class="col-md-3">
+                                                <button type="submit" class="btn btn-primary w-100">{{ 'Request Payout'|trans }}</button>
+                                            </div>
+                                        </div>
+                                    </form>
+                                {% endif %}
+                            </div>
+                        </div>
+
+                        {% set payouts = client.affiliate_payout_get_list({"per_page": 20, "page": request.payout_page|default(1)}) %}
+                        <div class="table-responsive">
+                            <table class="table table-striped table-bordered table-hover">
+                                <thead>
+                                <tr>
+                                    <th>{{ 'Date'|trans }}</th>
+                                    <th>{{ 'Amount'|trans }}</th>
+                                    <th>{{ 'Method'|trans }}</th>
+                                    <th>{{ 'Status'|trans }}</th>
+                                    <th>{{ 'Reference / Note'|trans }}</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {% for payout in payouts.list %}
+                                    <tr>
+                                        <td>{{ payout.created_at|format_date }}</td>
+                                        <td><strong>{{ payout.amount|format_currency(payout.currency) }}</strong></td>
+                                        <td>{{ payout.method == 'credit' ? ('Account Credit'|trans) : ('Manual Payout'|trans) }}</td>
+                                        <td>
+                                            {% if payout.status == 'paid' %}
+                                                <span class="badge text-bg-success">{{ 'Paid'|trans }}</span>
+                                            {% elseif payout.status == 'pending' %}
+                                                <span class="badge text-bg-warning">{{ 'Pending'|trans }}</span>
+                                            {% else %}
+                                                <span class="badge text-bg-danger">{{ 'Rejected'|trans }}</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>{{ payout.transaction_reference|default(payout.admin_note|default('-')) }}</td>
+                                    </tr>
+                                {% else %}
+                                    <tr>
+                                        <td colspan="5" class="text-center text-muted">{{ 'No payout history yet.'|trans }}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                            {{ include('partial_pagination.html.twig', {'list': payouts, 'url': 'affiliate', 'page_param': 'payout_page'}) }}
+                        </div>
+                    </div>
+
+                    <div class="tab-pane fade{% if client_tab == 'banners' %} show active{% endif %}" id="client-affiliate-banners" role="tabpanel">
+                        {% set banners = client.affiliate_banner_get_list %}
+                        <style>
+                            .affiliate-preview-box {
+                                min-height: 190px;
+                                padding: 16px;
+                                display: flex;
+                                align-items: center;
+                                justify-content: center;
+                                overflow: hidden;
+                            }
+                            .affiliate-preview-box img {
+                                max-width: 100%;
+                                max-height: 165px;
+                                width: auto;
+                                height: auto;
+                                border-radius: 6px;
+                            }
+                            .affiliate-code-backdrop {
+                                position: fixed;
+                                inset: 0;
+                                background: rgba(0, 0, 0, 0.5);
+                                z-index: 1080;
+                                display: none;
+                                align-items: center;
+                                justify-content: center;
+                                padding: 16px;
+                            }
+                            .affiliate-code-backdrop.is-open {
+                                display: flex;
+                            }
+                            .affiliate-code-dialog {
+                                width: 100%;
+                                max-width: 640px;
+                                max-height: 90vh;
+                                overflow-y: auto;
+                            }
+                        </style>
+
+                        {% if banners|length > 0 %}
+                            <div class="row g-3">
+                                {% for banner in banners %}
+                                    {% set meta_text = (banner.dimensions_label ? banner.dimensions_label ~ ' • ' : '') ~ banner.format %}
+                                    <div class="col-12 col-md-6 col-xl-4">
+                                        <div class="card h-100">
+                                            <div class="affiliate-preview-box bg-body-tertiary border-bottom">
+                                                {% if banner.is_image_banner %}
+                                                    <img src="{{ banner.resolved_image_url }}" alt="{{ banner.title }}" loading="lazy">
+                                                {% else %}
+                                                    <div class="w-100 overflow-auto text-center">{{ banner.embed_code|raw }}</div>
+                                                {% endif %}
+                                            </div>
+                                            <div class="card-body d-flex flex-column">
+                                                <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
+                                                    <h6 class="card-title mb-0">{{ banner.title }}</h6>
+                                                    <span class="badge text-bg-secondary">{{ meta_text }}</span>
+                                                </div>
+                                                <div class="mt-auto pt-3 d-flex gap-2">
+                                                    {% if banner.is_image_banner %}
+                                                        <a href="{{ banner.resolved_image_url }}" download class="btn btn-outline-secondary btn-sm flex-fill">
+                                                            {{ 'Download'|trans }}
+                                                        </a>
+                                                    {% endif %}
+                                                    <button type="button"
+                                                            class="btn btn-primary btn-sm flex-fill js-open-banner-code"
+                                                            data-title="{{ banner.title }}"
+                                                            data-meta="{{ meta_text }}"
+                                                            data-is-image="{{ banner.is_image_banner ? '1' : '0' }}"
+                                                            data-image-url="{{ banner.resolved_image_url }}"
+                                                            data-embed-id="affiliate-embed-store-{{ banner.id }}">
+                                                        {{ 'Embed Code'|trans }}
+                                                    </button>
+                                                </div>
+                                                <textarea id="affiliate-embed-store-{{ banner.id }}" class="d-none" readonly>{{ banner.embed_code }}</textarea>
+                                            </div>
+                                        </div>
+                                    </div>
+                                {% endfor %}
+                            </div>
+
+                            <div class="affiliate-code-backdrop" id="affiliate-banner-code-modal" role="dialog" aria-modal="true" aria-labelledby="affiliate-modal-title">
+                                <div class="card affiliate-code-dialog mb-0 shadow">
+                                    <div class="card-header d-flex justify-content-between align-items-center">
+                                        <div>
+                                            <h5 class="mb-0" id="affiliate-modal-title"></h5>
+                                            <span class="small text-muted" id="affiliate-modal-meta"></span>
+                                        </div>
+                                        <button type="button" class="btn-close" id="affiliate-modal-close" aria-label="{{ 'Close'|trans }}"></button>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="p-3 mb-3 border rounded bg-body-tertiary text-center overflow-auto" id="affiliate-modal-preview"></div>
+
+                                        <div class="mb-3" id="affiliate-modal-image-url-wrap">
+                                            <label class="form-label small fw-semibold" for="affiliate-modal-image-url">{{ 'Direct Image URL'|trans }}</label>
+                                            <div class="input-group input-group-sm">
+                                                <input type="text" class="form-control font-monospace" id="affiliate-modal-image-url" readonly>
+                                                <button type="button" class="btn btn-outline-secondary js-copy-target" data-copy-target="#affiliate-modal-image-url">{{ 'Copy'|trans }}</button>
+                                            </div>
+                                        </div>
+
+                                        <div class="mb-0">
+                                            <label class="form-label small fw-semibold" for="affiliate-modal-code">{{ 'HTML Embed Code'|trans }}</label>
+                                            <textarea class="form-control font-monospace small mb-2" id="affiliate-modal-code" rows="3" readonly></textarea>
+                                        </div>
+                                    </div>
+                                    <div class="card-footer d-flex justify-content-between align-items-center">
+                                        <a href="#" download class="btn btn-sm btn-outline-secondary" id="affiliate-modal-download">{{ 'Download Image'|trans }}</a>
+                                        <div class="d-flex gap-2 ms-auto">
+                                            <button type="button" class="btn btn-sm btn-secondary" id="affiliate-modal-cancel">{{ 'Close'|trans }}</button>
+                                            <button type="button" class="btn btn-sm btn-primary js-copy-target" data-copy-target="#affiliate-modal-code">{{ 'Copy HTML Code'|trans }}</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        {% else %}
+                            <div class="alert alert-info mb-0">{{ 'No promotional banners are available at this time.'|trans }}</div>
+                        {% endif %}
+                    </div>
+
+                    {% if program.payout_mode != 'contact' %}
+                    <div class="tab-pane fade{% if client_tab == 'settings' %} show active{% endif %}" id="client-affiliate-settings" role="tabpanel">
+                        <form method="post" action="{{ 'affiliate/update_payout_settings'|api_url }}" {{ fb_api_form({reload: true}) }}>
+                            <div class="row g-3">
+                                <div class="col-md-6">
+                                    <label class="form-label" for="preferred-payout-method">{{ 'Default Payout Method'|trans }}</label>
+                                    <select class="form-select" id="preferred-payout-method" name="payout_method">
+                                        {% if program.allow_credit_payout %}
+                                            <option value="credit"{% if affiliate.payout_method == 'credit' %} selected{% endif %}>{{ 'Account Credit Balance'|trans }}</option>
+                                        {% endif %}
+                                        {% if program.allow_manual_payout %}
+                                            <option value="manual"{% if affiliate.payout_method == 'manual' %} selected{% endif %}>{{ 'Manual Payout'|trans }}</option>
+                                        {% endif %}
+                                    </select>
+                                </div>
+                                <div class="col-md-12">
+                                    <label class="form-label" for="preferred-payout-details">{{ 'Payout Details'|trans }}</label>
+                                    <textarea class="form-control" id="preferred-payout-details" name="payout_details" rows="3" placeholder="{{ 'Bank account number, PayPal email, Wise details, etc.'|trans }}">{{ affiliate.payout_details }}</textarea>
+                                </div>
+                                <div class="col-12">
+                                    <button type="submit" class="btn btn-primary">{{ 'Save Payout Settings'|trans }}</button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    {% endif %}
+{% endblock %}
+
+{% block js %}
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        var copyBtn = document.getElementById('copy-referral-url');
+        var urlInput = document.getElementById('affiliate-referral-url');
+        if (copyBtn && urlInput) {
+            copyBtn.addEventListener('click', function () {
+                urlInput.select();
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(urlInput.value);
+                } else {
+                    document.execCommand('copy');
+                }
+                var original = copyBtn.textContent;
+                copyBtn.textContent = '{{ "Copied!"|trans }}';
+                setTimeout(function () {
+                    copyBtn.textContent = original;
+                }, 2000);
+            });
+        }
+
+        document.querySelectorAll('.js-copy-target').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var selector = btn.getAttribute('data-copy-target');
+                var field = selector ? document.querySelector(selector) : null;
+                if (!field) {
+                    return;
+                }
+                field.select();
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(field.value);
+                } else {
+                    document.execCommand('copy');
+                }
+                var original = btn.textContent;
+                btn.textContent = '{{ "Copied!"|trans }}';
+                setTimeout(function () {
+                    btn.textContent = original;
+                }, 2000);
+            });
+        });
+
+        var bannerModal = document.getElementById('affiliate-banner-code-modal');
+        var modalCloseBtn = document.getElementById('affiliate-modal-close');
+        var modalCancelBtn = document.getElementById('affiliate-modal-cancel');
+
+        function closeBannerModal() {
+            if (bannerModal) {
+                bannerModal.classList.remove('is-open');
+            }
+        }
+
+        document.querySelectorAll('.js-open-banner-code').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                if (!bannerModal) return;
+                var title = btn.getAttribute('data-title') || '';
+                var meta = btn.getAttribute('data-meta') || '';
+                var isImage = btn.getAttribute('data-is-image') === '1';
+                var imageUrl = btn.getAttribute('data-image-url') || '';
+                var embedStore = document.getElementById(btn.getAttribute('data-embed-id') || '');
+                var embedCode = embedStore ? embedStore.value : '';
+
+                document.getElementById('affiliate-modal-title').textContent = title;
+                document.getElementById('affiliate-modal-meta').textContent = meta;
+                document.getElementById('affiliate-modal-code').value = embedCode;
+
+                var previewEl = document.getElementById('affiliate-modal-preview');
+                previewEl.innerHTML = '';
+                if (isImage && imageUrl) {
+                    var img = document.createElement('img');
+                    img.src = imageUrl;
+                    img.alt = title;
+                    img.style.maxWidth = '100%';
+                    img.style.maxHeight = '220px';
+                    img.style.height = 'auto';
+                    img.style.borderRadius = '6px';
+                    previewEl.appendChild(img);
+                } else {
+                    previewEl.innerHTML = embedCode;
+                }
+
+                var downloadBtn = document.getElementById('affiliate-modal-download');
+                var imageUrlWrap = document.getElementById('affiliate-modal-image-url-wrap');
+                var imageUrlInput = document.getElementById('affiliate-modal-image-url');
+                if (isImage && imageUrl) {
+                    downloadBtn.href = imageUrl;
+                    downloadBtn.classList.remove('d-none');
+                    if (imageUrlWrap) imageUrlWrap.classList.remove('d-none');
+                    if (imageUrlInput) imageUrlInput.value = imageUrl;
+                } else {
+                    downloadBtn.classList.add('d-none');
+                    if (imageUrlWrap) imageUrlWrap.classList.add('d-none');
+                }
+
+                bannerModal.classList.add('is-open');
+            });
+        });
+
+        if (modalCloseBtn) {
+            modalCloseBtn.addEventListener('click', closeBannerModal);
+        }
+        if (modalCancelBtn) {
+            modalCancelBtn.addEventListener('click', closeBannerModal);
+        }
+        if (bannerModal) {
+            bannerModal.addEventListener('click', function (e) {
+                if (e.target === bannerModal) {
+                    closeBannerModal();
+                }
+            });
+            document.addEventListener('keydown', function (e) {
+                if (e.key === 'Escape' && bannerModal.classList.contains('is-open')) {
+                    closeBannerModal();
+                }
+            });
+        }
+
+        var tabList = document.getElementById('affiliate-client-tabs');
+        if (tabList) {
+            var tabButtons = tabList.querySelectorAll('[role="tab"]');
+            tabButtons.forEach(function (btn) {
+                btn.addEventListener('click', function (e) {
+                    var targetSelector = btn.getAttribute('data-bs-target');
+                    var targetPane = targetSelector ? document.querySelector(targetSelector) : null;
+                    if (!targetPane) {
+                        return;
+                    }
+                    e.preventDefault();
+                    tabButtons.forEach(function (other) {
+                        other.classList.remove('active');
+                        other.setAttribute('aria-selected', 'false');
+                    });
+                    btn.classList.add('active');
+                    btn.setAttribute('aria-selected', 'true');
+                    var panes = targetPane.parentElement ? targetPane.parentElement.querySelectorAll('.tab-pane') : [];
+                    panes.forEach(function (pane) {
+                        pane.classList.remove('show', 'active');
+                    });
+                    targetPane.classList.add('show', 'active');
+                });
+            });
+        }
+    });
+</script>
+{% endblock %}

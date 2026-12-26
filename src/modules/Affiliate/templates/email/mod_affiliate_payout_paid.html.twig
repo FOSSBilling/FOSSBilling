@@ -1,0 +1,30 @@
+{% block subject %}[{{ guest.system_company.name }}] Your Affiliate Payout Has Been Processed{% endblock %}
+{% block content %}
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <style type="text/css">
+        body { font-family: Arial, sans-serif; font-size: 14px; color: #333333; }
+        h1 { font-size: 22px; font-weight: bold; margin: 0 0 16px; }
+        p { margin: 0 0 10px; }
+        .signature { font-style: italic; color: #999999; margin-top: 20px; border-top: 1px solid #cccccc; padding-top: 10px; }
+    </style>
+</head>
+<body>
+    <h1>Affiliate Payout Processed</h1>
+    <p>Hello {{ c.first_name|default('') }},</p>
+    <p>Your affiliate payout request #{{ payout.id|default('') }} has been marked as paid.</p>
+    <ul>
+        <li><strong>Amount:</strong> {{ payout.amount|default(0) }} {{ payout.currency|default('') }}</li>
+        <li><strong>Method:</strong> {{ payout.method|default('') }}</li>
+        {% set transaction_reference = payout.transaction_reference|default('') %}
+        {% if transaction_reference %}
+            <li><strong>Reference:</strong> {{ transaction_reference }}</li>
+        {% endif %}
+    </ul>
+    <p>View your payout history in your <a href="{{ 'affiliate'|url(area: 'client') }}">Affiliate Dashboard</a>.</p>
+    <div class="signature">{{ guest.system_email.signature }}</div>
+</body>
+</html>
+{% endblock %}

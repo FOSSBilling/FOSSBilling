@@ -1,0 +1,748 @@
+{% extends request.ajax ? "layout_blank.html.twig" : "layout_default.html.twig" %}
+
+{% block meta_title %}{{ 'Affiliate Program'|trans }}{% endblock %}
+
+{% set active_menu = 'products' %}
+{% set overview = admin.affiliate_get_overview %}
+{% set params = admin.extension_config_get({"ext": "mod_affiliate"}) %}
+{% set active_tab = request.tab|default(request.payout_page ? 'payouts' : (request.commission_page ? 'commissions' : 'affiliates')) %}
+
+{% block content %}
+    <div class="row row-deck row-cards mb-3">
+        <div class="col-sm-6 col-lg-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="subheader">{{ 'Affiliates'|trans }}</div>
+                    <div class="h1 mb-1">{{ overview.active_affiliates }}</div>
+                    <div class="text-muted small">
+                        {{ 'Total'|trans }}: {{ overview.total_affiliates }}
+                        {% if overview.pending_affiliates > 0 %}
+                            &bull; <span class="text-warning">{{ overview.pending_affiliates }} {{ 'pending'|trans }}</span>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="subheader">{{ 'Referrals & Clicks'|trans }}</div>
+                    <div class="h1 mb-1">{{ overview.total_referrals }}</div>
+                    <div class="text-muted small">{{ 'Total clicks'|trans }}: {{ overview.total_clicks }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="subheader">{{ 'Approved Commissions'|trans }}</div>
+                    <div class="h1 mb-1">{{ overview.approved_commissions|format_currency(overview.currency) }}</div>
+                    <div class="text-muted small">{{ 'Pending'|trans }}: {{ overview.pending_commissions|format_currency(overview.currency) }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-lg-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="subheader">{{ 'Pending Payouts'|trans }}</div>
+                    <div class="h1 mb-1">{{ overview.pending_payouts_amount|format_currency(overview.currency) }}</div>
+                    <div class="text-muted small">
+                        {{ overview.pending_payouts_count }} {{ 'requests'|trans }} &bull;
+                        {{ 'Paid'|trans }}: {{ overview.paid_commissions|format_currency(overview.currency) }}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <div>
+                <h3 class="card-title">{{ 'Affiliate Program'|trans }}</h3>
+                <p class="card-subtitle">{{ 'Manage affiliate partners, track referrals and commissions, process payouts, and configure program rules.'|trans }}</p>
+            </div>
+            <div class="card-actions d-flex gap-2">
+                <a class="btn btn-outline-secondary"
+                   href="{{ 'affiliate/commission_mature'|api_url }}"
+                   {{ fb_api_link({reload: true}) }}>
+                    {{ 'Mature Pending Commissions'|trans }}
+                </a>
+                <button class="btn btn-primary" type="button" data-bs-toggle="modal" data-bs-target="#newAffiliateModal">
+                    <svg class="icon"><use href="#plus"/></svg>
+                    {{ 'New Affiliate'|trans }}
+                </button>
+            </div>
+        </div>
+
+        <div class="card-body pt-3 pb-0 px-0">
+            <div class="card border-0 shadow-none rounded-0">
+                <div class="card-header bg-transparent px-3 pt-0 pb-3 border-0">
+                    <ul class="nav nav-pills card-header-pills" role="tablist">
+                        <li class="nav-item" role="presentation">
+                            <a href="#tab-affiliates" class="nav-link{% if active_tab == 'affiliates' %} active{% endif %}" data-bs-toggle="tab" role="tab">{{ 'Affiliates'|trans }}</a>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <a href="#tab-commissions" class="nav-link{% if active_tab == 'commissions' %} active{% endif %}" data-bs-toggle="tab" role="tab">{{ 'Commissions'|trans }}</a>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <a href="#tab-payouts" class="nav-link{% if active_tab == 'payouts' %} active{% endif %}" data-bs-toggle="tab" role="tab">
+                                {{ 'Payouts'|trans }}
+                                {% if overview.pending_payouts_count > 0 %}
+                                    <span class="badge bg-warning text-dark ms-1">{{ overview.pending_payouts_count }}</span>
+                                {% endif %}
+                            </a>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <a href="#tab-banners" class="nav-link{% if active_tab == 'banners' %} active{% endif %}" data-bs-toggle="tab" role="tab">
+                                {{ 'Banners'|trans }}
+                            </a>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <a href="#tab-settings" class="nav-link{% if active_tab == 'settings' %} active{% endif %}" data-bs-toggle="tab" role="tab">
+                                <svg class="icon me-1"><use href="#settings"/></svg>
+                                {{ 'Settings'|trans }}
+                            </a>
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="tab-content border-top">
+                    {# Affiliates Tab #}
+                    <div class="tab-pane fade{% if active_tab == 'affiliates' %} show active{% endif %}" id="tab-affiliates" role="tabpanel">
+                        <div class="p-3 border-bottom">
+                            <form method="get" class="row g-2 align-items-end">
+                                <input type="hidden" name="tab" value="affiliates">
+                                <div class="col-md-4">
+                                    <label class="form-label small text-muted mb-1" for="affiliate-search">{{ 'Search'|trans }}</label>
+                                    <input class="form-control" id="affiliate-search" type="text" name="search" value="{{ request.search }}" placeholder="{{ 'Code or notes'|trans }}">
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label small text-muted mb-1" for="affiliate-status">{{ 'Status'|trans }}</label>
+                                    <select class="form-select" id="affiliate-status" name="status">
+                                        <option value="">{{ 'All Statuses'|trans }}</option>
+                                        <option value="active"{% if request.status == 'active' %} selected{% endif %}>{{ 'Active'|trans }}</option>
+                                        <option value="pending"{% if request.status == 'pending' %} selected{% endif %}>{{ 'Pending'|trans }}</option>
+                                        <option value="suspended"{% if request.status == 'suspended' %} selected{% endif %}>{{ 'Suspended'|trans }}</option>
+                                        <option value="rejected"{% if request.status == 'rejected' %} selected{% endif %}>{{ 'Rejected'|trans }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-3 d-flex gap-2">
+                                    <button class="btn btn-primary" type="submit">{{ 'Filter'|trans }}</button>
+                                    <a class="btn btn-outline-secondary" href="{{ 'affiliate'|url }}">{{ 'Reset'|trans }}</a>
+                                </div>
+                            </form>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table card-table table-vcenter table-striped text-nowrap">
+                                <thead>
+                                <tr>
+                                    <th>{{ 'ID'|trans }}</th>
+                                    <th>{{ 'Client'|trans }}</th>
+                                    <th>{{ 'Code'|trans }}</th>
+                                    <th>{{ 'Status'|trans }}</th>
+                                    <th>{{ 'Clicks / Referrals'|trans }}</th>
+                                    <th>{{ 'Available / Paid'|trans }}</th>
+                                    <th class="text-end">{{ 'Actions'|trans }}</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {% set affiliates = admin.affiliate_get_list({
+                                    "per_page": 25,
+                                    "page": request.page,
+                                    "status": request.status,
+                                    "search": request.search
+                                }) %}
+                                {% for partner in affiliates.list %}
+                                    <tr>
+                                        <td>#{{ partner.id }}</td>
+                                        <td>
+                                            {% if partner.client %}
+                                                <a href="{{ ('client/manage/' ~ partner.client.id)|url }}">{{ partner.client.first_name }} {{ partner.client.last_name }}</a>
+                                                <div class="text-muted small">{{ partner.client.email }}</div>
+                                            {% else %}
+                                                {{ 'Client'|trans }} #{{ partner.client_id }}
+                                            {% endif %}
+                                        </td>
+                                        <td><code>{{ partner.code }}</code></td>
+                                        <td>
+                                            {% if partner.status == 'active' %}
+                                                <span class="badge bg-success-lt">{{ 'Active'|trans }}</span>
+                                            {% elseif partner.status == 'pending' %}
+                                                <span class="badge bg-warning-lt">{{ 'Pending'|trans }}</span>
+                                            {% elseif partner.status == 'suspended' %}
+                                                <span class="badge bg-danger-lt">{{ 'Suspended'|trans }}</span>
+                                            {% else %}
+                                                <span class="badge bg-secondary-lt">{{ partner.status|capitalize|trans }}</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>{{ partner.stats.clicks }} / {{ partner.stats.referrals }}</td>
+                                        <td>
+                                            <strong>{{ partner.stats.available_amount|format_currency(partner.stats.currency) }}</strong>
+                                            <div class="text-muted small">{{ 'Paid'|trans }}: {{ partner.stats.paid_amount|format_currency(partner.stats.currency) }}</div>
+                                        </td>
+                                        <td class="text-end">
+                                            {% if partner.status == 'pending' %}
+                                                <a class="btn btn-sm btn-success"
+                                                   href="{{ 'affiliate/update'|api_url(query: {'id': partner.id, 'status': 'active'}) }}"
+                                                   {{ fb_api_link({reload: true}) }}>
+                                                    {{ 'Approve'|trans }}
+                                                </a>
+                                            {% endif %}
+                                            <a class="btn btn-icon" href="{{ ('affiliate/manage/' ~ partner.id)|url }}" title="{{ 'Manage'|trans }}">
+                                                <svg class="icon"><use href="#edit"/></svg>
+                                            </a>
+                                            <a class="btn btn-icon"
+                                               href="{{ 'affiliate/delete'|api_url(query: {'id': partner.id}) }}"
+                                               {{ fb_api_link({modal: {type: 'confirm', title: 'Delete this affiliate and all associated records?'|trans}, reload: true}) }}>
+                                                <svg class="icon"><use href="#trash"/></svg>
+                                            </a>
+                                        </td>
+                                    </tr>
+                                {% else %}
+                                    <tr>
+                                        <td colspan="7" class="text-center py-4 text-muted">{{ 'No affiliates found.'|trans }}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                            <div class="card-footer d-flex align-items-center">
+                                {{ include('partial_pagination.html.twig', {'list': affiliates, 'url': 'affiliate', 'split_footer_controls': true}) }}
+                            </div>
+                        </div>
+                    </div>
+
+                    {# Commissions Tab #}
+                    <div class="tab-pane fade{% if active_tab == 'commissions' %} show active{% endif %}" id="tab-commissions" role="tabpanel">
+                        <div class="p-3 border-bottom">
+                            <form method="get" class="row g-2 align-items-end">
+                                <input type="hidden" name="tab" value="commissions">
+                                <div class="col-md-3">
+                                    <label class="form-label small text-muted mb-1" for="commission-status">{{ 'Status'|trans }}</label>
+                                    <select class="form-select" id="commission-status" name="commission_status">
+                                        <option value="">{{ 'All Statuses'|trans }}</option>
+                                        <option value="pending"{% if request.commission_status == 'pending' %} selected{% endif %}>{{ 'Pending'|trans }}</option>
+                                        <option value="approved"{% if request.commission_status == 'approved' %} selected{% endif %}>{{ 'Approved'|trans }}</option>
+                                        <option value="paid"{% if request.commission_status == 'paid' %} selected{% endif %}>{{ 'Paid'|trans }}</option>
+                                        <option value="reversed"{% if request.commission_status == 'reversed' %} selected{% endif %}>{{ 'Reversed'|trans }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-3 d-flex gap-2">
+                                    <button class="btn btn-primary" type="submit">{{ 'Filter'|trans }}</button>
+                                    <a class="btn btn-outline-secondary" href="{{ 'affiliate'|url(query: {'tab': 'commissions'}) }}">{{ 'Reset'|trans }}</a>
+                                </div>
+                            </form>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table card-table table-vcenter table-striped text-nowrap">
+                                <thead>
+                                <tr>
+                                    <th>{{ 'ID'|trans }}</th>
+                                    <th>{{ 'Affiliate'|trans }}</th>
+                                    <th>{{ 'Invoice / Type'|trans }}</th>
+                                    <th>{{ 'Description'|trans }}</th>
+                                    <th>{{ 'Amount'|trans }}</th>
+                                    <th>{{ 'Status'|trans }}</th>
+                                    <th>{{ 'Available At'|trans }}</th>
+                                    <th class="text-end">{{ 'Actions'|trans }}</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {% set commissions = admin.affiliate_commission_get_list({
+                                    "per_page": 25,
+                                    "page": request.commission_page|default(1),
+                                    "status": request.commission_status
+                                }) %}
+                                {% for commission in commissions.list %}
+                                    <tr>
+                                        <td>#{{ commission.id }}</td>
+                                        <td>
+                                            <a href="{{ ('affiliate/manage/' ~ commission.affiliate_id)|url }}"><code>{{ commission.affiliate_code|default('#' ~ commission.affiliate_id) }}</code></a>
+                                        </td>
+                                        <td>
+                                            {% if commission.invoice_id %}
+                                                <a href="{{ ('invoice/manage/' ~ commission.invoice_id)|url }}">#{{ commission.invoice_id }}</a>
+                                            {% else %}
+                                                -
+                                            {% endif %}
+                                            <div class="text-muted small">{{ commission.order_type|capitalize|trans }}</div>
+                                        </td>
+                                        <td>{{ commission.description|default('-') }}</td>
+                                        <td><strong>{{ commission.amount|format_currency(commission.currency) }}</strong></td>
+                                        <td>
+                                            {% if commission.status == 'approved' %}
+                                                <span class="badge bg-info-lt">{{ 'Approved'|trans }}</span>
+                                            {% elseif commission.status == 'paid' %}
+                                                <span class="badge bg-success-lt">{{ 'Paid'|trans }}</span>
+                                            {% elseif commission.status == 'pending' %}
+                                                <span class="badge bg-warning-lt">{{ 'Pending'|trans }}</span>
+                                            {% else %}
+                                                <span class="badge bg-danger-lt">{{ 'Reversed'|trans }}</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>{{ commission.available_at ? commission.available_at|format_date : '-' }}</td>
+                                        <td class="text-end">
+                                            {% if commission.status == 'pending' %}
+                                                <a class="btn btn-sm btn-outline-success"
+                                                   href="{{ 'affiliate/commission_update_status'|api_url(query: {'id': commission.id, 'status': 'approved'}) }}"
+                                                   {{ fb_api_link({reload: true}) }}>
+                                                    {{ 'Approve'|trans }}
+                                                </a>
+                                            {% endif %}
+                                            {% if commission.status in ['pending', 'approved'] and not commission.payout_id %}
+                                                <a class="btn btn-sm btn-outline-danger"
+                                                   href="{{ 'affiliate/commission_update_status'|api_url(query: {'id': commission.id, 'status': 'reversed'}) }}"
+                                                   {{ fb_api_link({modal: {type: 'confirm', title: 'Reverse this commission?'|trans}, reload: true}) }}>
+                                                    {{ 'Reverse'|trans }}
+                                                </a>
+                                            {% endif %}
+                                        </td>
+                                    </tr>
+                                {% else %}
+                                    <tr>
+                                        <td colspan="8" class="text-center py-4 text-muted">{{ 'No commissions recorded yet.'|trans }}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                            <div class="card-footer d-flex align-items-center">
+                                {{ include('partial_pagination.html.twig', {'list': commissions, 'url': 'affiliate', 'page_param': 'commission_page', 'hash': '#tab-commissions', 'split_footer_controls': true}) }}
+                            </div>
+                        </div>
+                    </div>
+
+                    {# Payouts Tab #}
+                    <div class="tab-pane fade{% if active_tab == 'payouts' %} show active{% endif %}" id="tab-payouts" role="tabpanel">
+                        <div class="p-3 border-bottom">
+                            <form method="get" class="row g-2 align-items-end">
+                                <input type="hidden" name="tab" value="payouts">
+                                <div class="col-md-3">
+                                    <label class="form-label small text-muted mb-1" for="payout-status">{{ 'Status'|trans }}</label>
+                                    <select class="form-select" id="payout-status" name="payout_status">
+                                        <option value="">{{ 'All Statuses'|trans }}</option>
+                                        <option value="pending"{% if request.payout_status == 'pending' %} selected{% endif %}>{{ 'Pending'|trans }}</option>
+                                        <option value="paid"{% if request.payout_status == 'paid' %} selected{% endif %}>{{ 'Paid'|trans }}</option>
+                                        <option value="rejected"{% if request.payout_status == 'rejected' %} selected{% endif %}>{{ 'Rejected'|trans }}</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-3 d-flex gap-2">
+                                    <button class="btn btn-primary" type="submit">{{ 'Filter'|trans }}</button>
+                                    <a class="btn btn-outline-secondary" href="{{ 'affiliate'|url(query: {'tab': 'payouts'}) }}">{{ 'Reset'|trans }}</a>
+                                </div>
+                            </form>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table card-table table-vcenter table-striped text-nowrap">
+                                <thead>
+                                <tr>
+                                    <th>{{ 'ID'|trans }}</th>
+                                    <th>{{ 'Affiliate'|trans }}</th>
+                                    <th>{{ 'Amount'|trans }}</th>
+                                    <th>{{ 'Method'|trans }}</th>
+                                    <th>{{ 'Details'|trans }}</th>
+                                    <th>{{ 'Status'|trans }}</th>
+                                    <th>{{ 'Requested'|trans }}</th>
+                                    <th class="text-end">{{ 'Actions'|trans }}</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {% set payouts = admin.affiliate_payout_get_list({
+                                    "per_page": 25,
+                                    "page": request.payout_page|default(1),
+                                    "status": request.payout_status
+                                }) %}
+                                {% for payout in payouts.list %}
+                                    <tr>
+                                        <td>#{{ payout.id }}</td>
+                                        <td>
+                                            <a href="{{ ('affiliate/manage/' ~ payout.affiliate_id)|url }}"><code>{{ payout.affiliate_code|default('#' ~ payout.affiliate_id) }}</code></a>
+                                            {% if payout.client %}
+                                                <div class="text-muted small">{{ payout.client.first_name }} {{ payout.client.last_name }}</div>
+                                            {% endif %}
+                                        </td>
+                                        <td><strong>{{ payout.amount|format_currency(payout.currency) }}</strong></td>
+                                        <td>
+                                            {% if payout.method == 'credit' %}
+                                                <span class="badge bg-azure-lt">{{ 'Account Credit'|trans }}</span>
+                                            {% else %}
+                                                <span class="badge bg-purple-lt">{{ 'Manual Payout'|trans }}</span>
+                                            {% endif %}
+                                        </td>
+                                        <td class="text-wrap" style="max-width: 240px;">
+                                            {{ payout.payout_details|default('-') }}
+                                            {% if payout.transaction_reference %}
+                                                <div class="text-muted small">{{ 'Ref'|trans }}: {{ payout.transaction_reference }}</div>
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                            {% if payout.status == 'paid' %}
+                                                <span class="badge bg-success-lt">{{ 'Paid'|trans }}</span>
+                                            {% elseif payout.status == 'pending' %}
+                                                <span class="badge bg-warning-lt">{{ 'Pending'|trans }}</span>
+                                            {% else %}
+                                                <span class="badge bg-danger-lt">{{ 'Rejected'|trans }}</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>{{ payout.created_at|format_datetime }}</td>
+                                        <td class="text-end">
+                                            {% if payout.status == 'pending' %}
+                                                <button class="btn btn-sm btn-success js-mark-payout-paid"
+                                                        type="button"
+                                                        data-bs-toggle="modal"
+                                                        data-bs-target="#markPayoutPaidModal"
+                                                        data-payout-id="{{ payout.id }}"
+                                                        data-payout-amount="{{ payout.amount|format_currency(payout.currency) }}"
+                                                        data-payout-method="{{ payout.method }}">
+                                                    {{ 'Mark Paid'|trans }}
+                                                </button>
+                                                <a class="btn btn-sm btn-outline-danger"
+                                                   href="{{ 'affiliate/payout_reject'|api_url(query: {'id': payout.id}) }}"
+                                                   {{ fb_api_link({modal: {type: 'confirm', title: 'Reject this payout request and return commissions to approved balance?'|trans}, reload: true}) }}>
+                                                    {{ 'Reject'|trans }}
+                                                </a>
+                                            {% endif %}
+                                        </td>
+                                    </tr>
+                                {% else %}
+                                    <tr>
+                                        <td colspan="8" class="text-center py-4 text-muted">{{ 'No payout requests found.'|trans }}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                            <div class="card-footer d-flex align-items-center">
+                                {{ include('partial_pagination.html.twig', {'list': payouts, 'url': 'affiliate', 'page_param': 'payout_page', 'hash': '#tab-payouts', 'split_footer_controls': true}) }}
+                            </div>
+                        </div>
+                    </div>
+
+                    {# Banners Tab #}
+                    <div class="tab-pane fade{% if active_tab == 'banners' %} show active{% endif %}" id="tab-banners" role="tabpanel">
+                        {% set banners = admin.affiliate_banner_get_list %}
+                        <div class="p-3 border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <div class="text-muted small">
+                                {{ 'Provide promotional banners and HTML embed snippets for your affiliates. Supported placeholders:'|trans }}
+                                <code>{referral_url}</code>, <code>{referral_code}</code>, <code>{company_name}</code>
+                            </div>
+                            <button class="btn btn-primary btn-sm js-open-new-banner" type="button" data-bs-toggle="modal" data-bs-target="#bannerModal">
+                                <svg class="icon"><use href="#plus"/></svg>
+                                {{ 'New Banner'|trans }}
+                            </button>
+                        </div>
+                        <div class="p-3">
+                            {% if banners|length > 0 %}
+                                <div class="row row-cards g-3">
+                                    {% for banner in banners %}
+                                        {% set admin_meta = (banner.dimensions_label ? banner.dimensions_label ~ ' • ' : '') ~ banner.format %}
+                                        <div class="col-12 col-md-6 col-xl-4 col-xxl-3">
+                                            <div class="card h-100">
+                                                <div class="bg-body-tertiary border-bottom d-flex align-items-center justify-content-center p-3 overflow-hidden" style="height: 175px;">
+                                                    {% if banner.is_image_banner %}
+                                                        <img src="{{ banner.resolved_image_url }}" alt="{{ banner.title }}" loading="lazy" style="max-width: 100%; max-height: 145px; width: auto; height: auto; border-radius: 6px;">
+                                                    {% else %}
+                                                        <div class="w-100 overflow-auto text-center" style="max-height: 145px;">{{ banner.embed_code|raw }}</div>
+                                                    {% endif %}
+                                                </div>
+                                                <div class="card-body d-flex flex-column p-3">
+                                                    <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                                                        <strong class="text-truncate" title="{{ banner.title }}">{{ banner.title }}</strong>
+                                                        {% if banner.active %}
+                                                            <span class="badge bg-success-lt flex-shrink-0">{{ 'Active'|trans }}</span>
+                                                        {% else %}
+                                                            <span class="badge bg-warning-lt flex-shrink-0">{{ 'Hidden'|trans }}</span>
+                                                        {% endif %}
+                                                    </div>
+                                                    <div class="text-muted small mb-3">
+                                                        {{ admin_meta }} &bull; {{ 'Order'|trans }}: {{ banner.sort_order }}
+                                                    </div>
+                                                    <div class="mt-auto d-flex gap-2">
+                                                        <button class="btn btn-sm btn-outline-primary flex-fill js-edit-banner"
+                                                                type="button"
+                                                                data-bs-toggle="modal"
+                                                                data-bs-target="#bannerModal"
+                                                                data-banner="{{ banner|json_encode|e('html_attr') }}">
+                                                            {{ 'Edit'|trans }}
+                                                        </button>
+                                                        <a class="btn btn-sm btn-outline-danger flex-fill"
+                                                           href="{{ 'affiliate/banner_delete'|api_url(query: {'id': banner.id}) }}"
+                                                           {{ fb_api_link({modal: {type: 'confirm', title: 'Delete this banner?'|trans}, reload: true}) }}>
+                                                            {{ 'Delete'|trans }}
+                                                        </a>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    {% endfor %}
+                                </div>
+                            {% else %}
+                                <div class="text-center py-4 text-muted">{{ 'No banners configured yet.'|trans }}</div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    {# Settings Tab #}
+                    <div class="tab-pane fade{% if active_tab == 'settings' %} show active{% endif %}" id="tab-settings" role="tabpanel">
+                        <div class="p-3">
+                            {{ include('mod_affiliate_settings_form.html.twig', {'params': params}) }}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {# New Affiliate Modal #}
+    <div class="modal modal-blur fade" id="newAffiliateModal" tabindex="-1" aria-labelledby="newAffiliateModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-scrollable">
+            <form method="post" action="{{ 'affiliate/create'|api_url }}" class="modal-content fb-modal-form" {{ fb_api_form({callback: 'onAfterCreateAffiliate'}) }}>
+                <div class="modal-header">
+                    <h3 class="modal-title" id="newAffiliateModalLabel">{{ 'New Affiliate'|trans }}</h3>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ 'Close'|trans }}"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-3">
+                        <div class="col-12">
+                            <label class="form-label required" for="new-affiliate-client">{{ 'Client'|trans }}</label>
+                            <select class="form-control autocomplete-selector"
+                                    id="new-affiliate-client"
+                                    name="client_id"
+                                    placeholder="{{ 'Start typing client name or email'|trans }}"
+                                    data-resturl="/api/admin/client/get_pairs"
+                                    required></select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="new-affiliate-code">{{ 'Custom Referral Code'|trans }}</label>
+                            <input class="form-control" id="new-affiliate-code" type="text" name="code" placeholder="{{ 'Leave blank to auto-generate'|trans }}">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="new-affiliate-status">{{ 'Status'|trans }}</label>
+                            <select class="form-select" id="new-affiliate-status" name="status">
+                                <option value="active" selected>{{ 'Active'|trans }}</option>
+                                <option value="pending">{{ 'Pending'|trans }}</option>
+                                <option value="suspended">{{ 'Suspended'|trans }}</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="new-affiliate-commission-type">{{ 'Commission Override Type'|trans }}</label>
+                            <select class="form-select" id="new-affiliate-commission-type" name="commission_type">
+                                <option value="">{{ 'Use Global Default'|trans }}</option>
+                                <option value="percentage">{{ 'Percentage (%)'|trans }}</option>
+                                <option value="fixed">{{ 'Fixed Amount'|trans }}</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="new-affiliate-commission-value">{{ 'Commission Override Value'|trans }}</label>
+                            <input class="form-control" id="new-affiliate-commission-value" type="number" step="0.01" min="0" name="commission_value" placeholder="{{ 'Optional'|trans }}">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="new-affiliate-notes">{{ 'Internal Notes'|trans }}</label>
+                            <textarea class="form-control" id="new-affiliate-notes" name="notes" rows="2"></textarea>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ 'Close'|trans }}</button>
+                    <button type="submit" class="btn btn-primary">{{ 'Create Affiliate'|trans }}</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    {# Mark Payout Paid Modal #}
+    <div class="modal modal-blur fade" id="markPayoutPaidModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <form method="post" action="{{ 'affiliate/payout_mark_paid'|api_url }}" class="modal-content" {{ fb_api_form({reload: true}) }}>
+                <input type="hidden" name="id" id="mark-paid-payout-id" value="">
+                <div class="modal-header">
+                    <h3 class="modal-title">{{ 'Mark Payout as Paid'|trans }} <span id="mark-paid-payout-label"></span></h3>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ 'Close'|trans }}"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="alert alert-info small d-none" id="mark-paid-credit-notice">
+                        {{ 'This is an Account Credit payout. Confirming will automatically add the payout amount to the client account balance.'|trans }}
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="mark-paid-ref">{{ 'Transaction Reference / Slip No.'|trans }}</label>
+                        <input class="form-control" id="mark-paid-ref" type="text" name="transaction_reference" placeholder="{{ 'Optional reference shown to client'|trans }}">
+                    </div>
+                    <div class="mb-0">
+                        <label class="form-label" for="mark-paid-note">{{ 'Admin Note'|trans }}</label>
+                        <textarea class="form-control" id="mark-paid-note" name="admin_note" rows="2"></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ 'Close'|trans }}</button>
+                    <button type="submit" class="btn btn-success">{{ 'Confirm Paid'|trans }}</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    {# Create / Edit Banner Modal #}
+    <div class="modal modal-blur fade" id="bannerModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg">
+            <form method="post" action="{{ 'affiliate/banner_create'|api_url }}" id="banner-modal-form" class="modal-content" {{ fb_api_form({reload: true}) }}>
+                <input type="hidden" name="id" id="banner-id" value="">
+                <div class="modal-header">
+                    <h3 class="modal-title" id="banner-modal-title">{{ 'New Banner'|trans }}</h3>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ 'Close'|trans }}"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label required" for="banner-title">{{ 'Title'|trans }}</label>
+                            <input class="form-control" id="banner-title" type="text" name="title" placeholder="e.g. Square / Sidebar Banner" required>
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label" for="banner-dimensions">{{ 'Dimensions'|trans }}</label>
+                            <input class="form-control" id="banner-dimensions" type="text" name="dimensions" placeholder="e.g. 300x250">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label" for="banner-active">{{ 'Status'|trans }}</label>
+                            <select class="form-select" id="banner-active" name="active">
+                                <option value="1">{{ 'Active'|trans }}</option>
+                                <option value="0">{{ 'Hidden'|trans }}</option>
+                            </select>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="banner-file-input">{{ 'Upload Banner Image (.png, .jpg, .webp, .gif — Max 5 MB)'|trans }}</label>
+                            <div class="input-group">
+                                <input class="form-control" type="file" id="banner-file-input" accept="image/png,image/jpeg,image/webp,image/gif">
+                                <button class="btn btn-outline-primary" type="button" id="banner-upload-btn">{{ 'Upload Image'|trans }}</button>
+                            </div>
+                            <div class="form-text">{{ 'Uploading a file will automatically fill the Banner Image URL and Dimensions below.'|trans }}</div>
+                        </div>
+                        <div class="col-md-8">
+                            <label class="form-label" for="banner-image-url">{{ 'Banner Image URL (Optional if using Custom HTML)'|trans }}</label>
+                            <input class="form-control" id="banner-image-url" type="text" name="image_url" placeholder="https://example.com/banners/728x90.png">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="banner-sort-order">{{ 'Sort Order'|trans }}</label>
+                            <input class="form-control" id="banner-sort-order" type="number" name="sort_order" value="10">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="banner-alt-text">{{ 'Image Alt Text'|trans }}</label>
+                            <input class="form-control" id="banner-alt-text" type="text" name="alt_text" placeholder="{company_name} Web Hosting">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="banner-html-code">{{ 'Custom HTML / Embed Code (Optional — overrides Image URL when filled)'|trans }}</label>
+                            <textarea class="form-control font-monospace small" id="banner-html-code" name="html_code" rows="5" placeholder='<a href="{referral_url}" target="_blank" rel="noopener sponsored">...</a>'></textarea>
+                            <div class="form-text">{{ 'Placeholders:'|trans }} <code>{referral_url}</code>, <code>{referral_code}</code>, <code>{company_name}</code></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ 'Close'|trans }}</button>
+                    <button type="submit" class="btn btn-primary">{{ 'Save Banner'|trans }}</button>
+                </div>
+            </form>
+        </div>
+    </div>
+{% endblock %}
+
+{% block js %}
+    <script>
+        function onAfterCreateAffiliate(id) {
+            window.location = "{{ 'affiliate/manage'|url }}/" + id;
+        }
+
+        document.addEventListener('DOMContentLoaded', function () {
+            if (window.location.hash) {
+                var tabTrigger = document.querySelector('[data-bs-toggle="tab"][href="' + window.location.hash + '"]');
+                if (tabTrigger) {
+                    if (window.tabler && tabler.Tab) {
+                        tabler.Tab.getOrCreateInstance(tabTrigger).show();
+                    } else if (window.bootstrap && bootstrap.Tab) {
+                        bootstrap.Tab.getOrCreateInstance(tabTrigger).show();
+                    }
+                }
+            }
+
+            document.querySelectorAll('.js-mark-payout-paid').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var idInput = document.getElementById('mark-paid-payout-id');
+                    var label = document.getElementById('mark-paid-payout-label');
+                    var notice = document.getElementById('mark-paid-credit-notice');
+                    if (idInput) {
+                        idInput.value = btn.getAttribute('data-payout-id') || '';
+                    }
+                    if (label) {
+                        label.textContent = '#' + (btn.getAttribute('data-payout-id') || '') + ' (' + (btn.getAttribute('data-payout-amount') || '') + ')';
+                    }
+                    if (notice) {
+                        notice.classList.toggle('d-none', btn.getAttribute('data-payout-method') !== 'credit');
+                    }
+                });
+            });
+
+            var bannerForm = document.getElementById('banner-modal-form');
+            var bannerModalTitle = document.getElementById('banner-modal-title');
+            document.querySelectorAll('.js-open-new-banner').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    if (!bannerForm) return;
+                    bannerForm.setAttribute('action', '{{ "affiliate/banner_create"|api_url }}');
+                    if (bannerModalTitle) bannerModalTitle.textContent = '{{ "New Banner"|trans }}';
+                    document.getElementById('banner-id').value = '';
+                    document.getElementById('banner-title').value = '';
+                    document.getElementById('banner-dimensions').value = '';
+                    document.getElementById('banner-active').value = '1';
+                    document.getElementById('banner-image-url').value = '';
+                    document.getElementById('banner-sort-order').value = '10';
+                    document.getElementById('banner-alt-text').value = '';
+                    document.getElementById('banner-html-code').value = '';
+                    var fileInput = document.getElementById('banner-file-input');
+                    if (fileInput) fileInput.value = '';
+                });
+            });
+
+            var uploadBtn = document.getElementById('banner-upload-btn');
+            var fileInputEl = document.getElementById('banner-file-input');
+            if (uploadBtn && fileInputEl) {
+                uploadBtn.addEventListener('click', function () {
+                    if (!fileInputEl.files || !fileInputEl.files[0]) {
+                        FOSSBilling.message('{{ "Please choose an image file first."|trans }}', 'error');
+                        return;
+                    }
+                    uploadBtn.disabled = true;
+                    var fd = new FormData();
+                    fd.append('banner_file', fileInputEl.files[0]);
+                    FOSSBilling.api.admin.post('affiliate/banner_upload_image', fd,
+                        function (res) {
+                            uploadBtn.disabled = false;
+                            if (res && res.image_url) {
+                                document.getElementById('banner-image-url').value = res.image_url;
+                            }
+                            if (res && res.dimensions) {
+                                document.getElementById('banner-dimensions').value = res.dimensions;
+                            }
+                            FOSSBilling.message('{{ "Banner image uploaded successfully."|trans }}');
+                        },
+                        function (err) {
+                            uploadBtn.disabled = false;
+                            FOSSBilling.message((err && err.message) ? err.message : '{{ "Upload failed"|trans }}', 'error');
+                        }
+                    );
+                });
+            }
+
+            document.querySelectorAll('.js-edit-banner').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    if (!bannerForm) return;
+                    var data = {};
+                    try {
+                        data = JSON.parse(btn.getAttribute('data-banner') || '{}');
+                    } catch (e) {}
+                    bannerForm.setAttribute('action', '{{ "affiliate/banner_update"|api_url }}');
+                    if (bannerModalTitle) bannerModalTitle.textContent = '{{ "Edit Banner"|trans }} #' + (data.id || '');
+                    document.getElementById('banner-id').value = data.id || '';
+                    document.getElementById('banner-title').value = data.title || '';
+                    document.getElementById('banner-dimensions').value = data.dimensions || '';
+                    document.getElementById('banner-active').value = data.active ? '1' : '0';
+                    document.getElementById('banner-image-url').value = data.image_url || '';
+                    document.getElementById('banner-sort-order').value = data.sort_order ?? 10;
+                    document.getElementById('banner-alt-text').value = data.alt_text || '';
+                    document.getElementById('banner-html-code').value = data.html_code || '';
+                });
+            });
+        });
+    </script>
+{% endblock %}
