@@ -83,25 +83,33 @@ class TwigLoader extends FilesystemLoader
         // Handles mod_ModuleName_icon.svg -> PATH_MODS/ModuleName/icon.svg,
         // also for icon.png, icon.webp and icon.avif.
         if (preg_match('/^mod_([A-Za-z0-9_]+)_(icon\.(?:svg|png|webp|avif))$/', (string) $name, $matches)) {
-            $moduleName = $matches[1];
-            $iconFile = $matches[2];
-            $iconPath = Path::join(PATH_MODS, $moduleName, $iconFile);
-            if ($this->filesystem->exists($iconPath)) {
+            $iconPath = $this->resolveModuleAsset($matches[1], $matches[2]);
+            if ($iconPath !== null) {
                 return $this->cache[$name] = $iconPath;
             }
         }
 
         // Handles mod_ModuleName_filename.svg -> PATH_MODS/ModuleName/filename.svg
-        if (preg_match('/^mod_([A-Za-z0-9]+)_(.+\.svg)$/', (string) $name, $matches)) {
-            $moduleName = $matches[1];
-            $iconFile = $matches[2];
-            $iconPath = Path::join(PATH_MODS, $moduleName, $iconFile);
-            if ($this->filesystem->exists($iconPath)) {
+        if (preg_match('/^mod_([A-Za-z0-9]+)_([A-Za-z0-9._-]+\.svg)$/', (string) $name, $matches)) {
+            $iconPath = $this->resolveModuleAsset($matches[1], $matches[2]);
+            if ($iconPath !== null) {
                 return $this->cache[$name] = $iconPath;
             }
         }
 
         return parent::findTemplate($name, $throw);
+    }
+
+    private function resolveModuleAsset(string $moduleName, string $assetFile): ?string
+    {
+        $modulePath = Path::join(PATH_MODS, $moduleName);
+        $assetPath = Path::join($modulePath, $assetFile);
+
+        if (!Path::isBasePath($modulePath, $assetPath) || !$this->filesystem->exists($assetPath)) {
+            return null;
+        }
+
+        return $assetPath;
     }
 
     /**

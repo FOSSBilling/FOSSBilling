@@ -69,7 +69,6 @@ final readonly class ReadinessCheck
 
         $writableFolders = [
             $this->pathRoot => 'application root (update markers and release extraction)',
-            Path::join($this->pathRoot, 'data', 'uploads') => 'data/uploads/ (release extraction)',
             $this->pathData => 'data/ (download destination for the update archive)',
             Path::join($this->pathData, 'cache') => 'data/cache/',
             Path::join($this->pathData, 'log') => 'data/log/',
@@ -81,6 +80,14 @@ final readonly class ReadinessCheck
             Path::join($this->pathRoot, 'public') => 'public/',
             Path::join($this->pathRoot, 'locale') => 'locale/',
         ];
+
+        // ZIP extraction can create missing directories below a writable parent.
+        $uploadsParent = Path::join($this->pathRoot, 'data');
+        $uploadsWritePath = Path::join($uploadsParent, 'uploads');
+        if (!$this->filesystem->exists($uploadsWritePath) && !is_link($uploadsWritePath) && !is_link($uploadsParent)) {
+            $uploadsWritePath = $this->filesystem->exists($uploadsParent) ? $uploadsParent : $this->pathRoot;
+        }
+        $writableFolders[$uploadsWritePath] ??= 'data/uploads/ (release extraction)';
 
         foreach ($writableFolders as $path => $description) {
             $issues = array_merge($issues, $this->checkFolder($path, $description));

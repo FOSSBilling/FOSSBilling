@@ -456,13 +456,13 @@ class Updater implements InjectionAwareInterface
 
                     // Extract latest version archive on top of the current version.
                     try {
-                        (new ZipExtractor())->extract($archiveFile, PATH_ROOT, static function (string $entryName): void {
+                        (new ZipExtractor($this->filesystem))->extract($archiveFile, PATH_ROOT, static function (string $entryName): void {
                             if (!self::isSafeArchiveEntry($entryName)) {
                                 throw new BaseException('The update archive contains an unsafe file path and cannot be extracted.');
                             }
                         }, beforeWrite: function (): void {
                             $this->filesystem->dumpFile(PATH_ROOT . '/' . RuntimeLock::EXTRACTION_MARKER_FILENAME, 'Core update extraction has started. Remove only after restoring a complete verified release.');
-                        });
+                        }, prepareFile: 'data/uploads/index.html');
                     } catch (\RuntimeException $e) {
                         $this->di['logger']->withChannel('update')->error($e->getMessage());
 
