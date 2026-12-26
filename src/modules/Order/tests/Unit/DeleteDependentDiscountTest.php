@@ -151,7 +151,8 @@ function dependentDiscountRedemption(EntityManager $em, Promo $promo, int $order
     $redemption = (new PromoRedemption())->setPromo($promo)->setClientId(7)
         ->setClientOrderId($orderId)->setInvoiceId($invoiceId)
         ->setPhase(PromoRedemption::PHASE_CHECKOUT)->setStatus(PromoRedemption::STATUS_RESERVED)
-        ->setDiscountAmount($amount)->setCurrency('USD');
+        ->setDiscountAmount($amount)->setCurrency('USD')
+        ->setRequiredProductIds($promo->getRequiresProducts());
     $em->persist($redemption);
     $em->flush();
 
@@ -331,4 +332,109 @@ test('deleting the required product order removes only the dependent stacked pro
     $connection = $context['connection'];
     expect((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-30.0)
         ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(50.0);
+});
+
+test('requirements added to a promotion after checkout do not revoke its discount', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    // The promotion is unconditional at checkout and gains its requirement
+    // only afterwards, so the redemption snapshot is empty.
+    $promo = dependentDiscountPromo($em, 'PLAIN100', [(int) $gateProduct->getId()]);
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 50, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 50],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+    $redemption->setRequiredProductIds([]);
+    $em->flush();
+
+    expect($context['service']->deleteFromOrder($gate))->toBeTrue();
+
+    $em->clear();
+    $remainingPrize = $em->find(Order::class, $prize->getId());
+    expect((float) $remainingPrize->getDiscount())->toBe(80.0)
+        ->and($remainingPrize->getPromoId())->toBe($promo->getId())
+        ->and($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED);
+
+    $connection = $context['connection'];
+    expect((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-80.0);
+});
+
+test('free domain discount is removed even when the offer is disabled after checkout', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+
+    $hostingProduct = dependentDiscountProduct($em, 'Hosting', 'hosting', []);
+    $domainProduct = dependentDiscountProduct($em, 'Domain', 'domain');
+
+    $hosting = dependentDiscountOrder($em, [
+        'ProductId' => $hostingProduct->getId(), 'Price' => 100, 'Title' => 'Hosting',
+        'Period' => '1Y', 'GroupId' => 'family-1',
+        'Config' => ['domain' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com']],
+    ]);
+    $domain = dependentDiscountOrder($em, [
+        'ProductId' => $domainProduct->getId(), 'Price' => 11.99, 'Title' => 'example.com',
+        'Period' => '1Y', 'GroupId' => 'family-1', 'Discount' => 11.99,
+        'Config' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $hosting, 'price' => 100],
+        ['order' => $domain, 'price' => 11.99],
+    ], $domain, 11.99);
+
+    expect($context['service']->deleteFromOrder($hosting))->toBeTrue();
+
+    $em->clear();
+    $remainingDomain = $em->find(Order::class, $domain->getId());
+    expect((float) $remainingDomain->getDiscount())->toBe(0.0);
+
+    $connection = $context['connection'];
+    expect((int) $connection->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(0)
+        ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(11.99);
+});
+
+test('releasing a zero-value gated promo share still repairs the primary promo fields', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    $gatedPromo = dependentDiscountPromo($em, 'GATED0', [(int) $gateProduct->getId()]);
+    $gatedPromo->setRecurring(true);
+    $em->flush();
+    $plainPromo = dependentDiscountPromo($em, 'PLAIN30', []);
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 200, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 30, 'PromoId' => $gatedPromo->getId(), 'PromoRecurring' => true, 'PromoUsed' => 1,
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 200],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 30);
+    $gatedRedemption = dependentDiscountRedemption($em, $gatedPromo, (int) $prize->getId(), (int) $invoice->getId(), 0);
+    $plainRedemption = dependentDiscountRedemption($em, $plainPromo, (int) $prize->getId(), (int) $invoice->getId(), 30);
+
+    expect($context['service']->deleteFromOrder($gate))->toBeTrue();
+
+    $em->clear();
+    $remainingPrize = $em->find(Order::class, $prize->getId());
+    expect((float) $remainingPrize->getDiscount())->toBe(30.0)
+        ->and($remainingPrize->getPromoId())->toBe($plainPromo->getId())
+        ->and($remainingPrize->isPromoRecurring())->toBeFalse()
+        ->and($em->find(PromoRedemption::class, $gatedRedemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and($em->find(PromoRedemption::class, $plainRedemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED);
+
+    $connection = $context['connection'];
+    expect((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-30.0);
 });

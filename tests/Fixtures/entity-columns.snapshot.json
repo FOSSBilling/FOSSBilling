@@ -543,6 +543,7 @@
     "promo_redemption.promo_id",
     "promo_redemption.release_reason",
     "promo_redemption.released_at",
+    "promo_redemption.required_product_ids",
     "promo_redemption.status",
     "promo_redemption.updated_at",
     "service_apikey.api_key",

@@ -13,6 +13,7 @@ use FOSSBilling\Core\Update\Patch\Patch135;
 use FOSSBilling\Core\Update\Patch\Patch136;
 use FOSSBilling\Core\Update\Patch\Patch137;
 use FOSSBilling\Core\Update\Patch\Patch138;
+use FOSSBilling\Core\Update\Patch\Patch165;
 use FOSSBilling\Core\Update\Patcher;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
@@ -4113,6 +4114,20 @@ test('custom gateway image migration adds the column and skips already migrated 
     (new Patch129())->apply($patcher);
 })->with([false, true]);
 
+test('promo redemption required products migration adds the column and skips migrated tables', function (bool $migrated): void {
+    $sql = 'SHOW COLUMNS FROM `promo_redemption`';
+    $alterSql = 'ALTER TABLE `promo_redemption` ADD COLUMN `required_product_ids` JSON DEFAULT NULL';
+    $patcher = Mockery::mock(Patcher::class)->makePartial();
+    $patcher->shouldReceive('fetchAll')->with($sql)->atLeast()->once()->andReturn($migrated ? [['Field' => 'required_product_ids'], ['Field' => 'id']] : [['Field' => 'id']]);
+    if ($migrated) {
+        $patcher->shouldNotReceive('executeSql')->with($alterSql);
+    } else {
+        $patcher->shouldReceive('executeSql')->with($alterSql)->atLeast()->once();
+    }
+
+    (new Patch165())->apply($patcher);
+})->with([false, true]);
+
 test('legacy Unicode repair is scheduled for existing installations', function (): void {
     $patches = (new ReflectionMethod(Patcher::class, 'getPatches'))->invoke(new Patcher(), 132);
     expect($patches)->toHaveKey(133)->and($patches[133][1])->toBe('apply');
@@ -4931,9 +4946,10 @@ test('a transient approval inspection failure stops additive sync and preserves 
 
 test('installations at the latest main migration still receive every Phase B and C migration', function (): void {
     $patches = (new ReflectionMethod(Patcher::class, 'getPatches'))->invoke(new Patcher(), 149);
-    expect(array_keys($patches))->toBe(range(150, 164))
+    expect(array_keys($patches))->toBe(range(150, 165))
         ->and($patches[150][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch150::class)
-        ->and($patches[164][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch164::class);
+        ->and($patches[164][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch164::class)
+        ->and($patches[165][0])->toBeInstanceOf(Patch165::class);
     $patcher = Mockery::mock(Patcher::class);
     $patcher->shouldReceive('tableExists')->once()->with('client_order_cancel_request')->andReturnFalse();
     $patcher->shouldReceive('executeSql')->once()->withArgs(fn (string $sql): bool => str_contains($sql, 'CREATE TABLE `client_order_cancel_request`') && str_contains($sql, 'CHARSET=utf8mb4'));

@@ -3142,6 +3142,7 @@ class Service implements InjectionAwareInterface
                 'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
                 'status' => \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
             ]);
+            $snapshots = [];
             foreach ($redemptions as $redemption) {
                 $promo = $redemption->getPromo();
                 if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
@@ -3150,9 +3151,15 @@ class Service implements InjectionAwareInterface
                 $promoId = (int) $promo->getId();
                 $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
                 $promos[$promoId] = $promo;
+                $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
             }
             foreach ($promos as $promoId => $promo) {
-                if ($productService->findMissingRequiredProductIds($promo, $remainingProductIds) === []) {
+                // Judge the condition by the requirements recorded at checkout
+                // when present, not by later edits to the promotion. Rows
+                // recorded before the snapshot existed fall back to the
+                // promotion's current requirements.
+                $required = $snapshots[$promoId] ?? $productService->getPromoRequiredProducts($promo);
+                if ($required === [] || array_diff($required, $remainingProductIds) === []) {
                     continue;
                 }
                 $productService->releaseCheckoutPromoRedemptions($sibling, $promo, 'required_product_deleted', $invoice);
@@ -3166,11 +3173,6 @@ class Service implements InjectionAwareInterface
             }
 
             $removed = round(min($removed, $discount), 2);
-            if ($removed <= 0) {
-                continue;
-            }
-
-            $sibling->setDiscount(max(0.0, $discount - $removed));
 
             if ($promoRemoved) {
                 $remainingRedemptions = $redemptionRepository->findBy([
@@ -3201,6 +3203,15 @@ class Service implements InjectionAwareInterface
                 }
             }
 
+            if ($removed <= 0) {
+                if ($promoRemoved) {
+                    $em->persist($sibling);
+                }
+
+                continue;
+            }
+
+            $sibling->setDiscount(max(0.0, $discount - $removed));
             $em->persist($sibling);
 
             $newPrice = (float) ($line->getPrice() ?? 0) + $removed;
@@ -3316,13 +3327,16 @@ class Service implements InjectionAwareInterface
         // Keep subscription links until cancellation succeeds. A failure must
         // leave both the hold and the confirmed backend outcome available.
         $this->di['mod_service']('Invoice', 'Subscription')->cancelForOrder($order, $forceDelete);
-        if ($order->getStatus() === Order::STATUS_PENDING_SETUP) {
-            $this->rmInvoiceItemByOrder($order);
-        }
 
         // Keep the recovery hold until the order is removed in the same commit.
+        // The invoice is locked by the discount cleanup before the deleted
+        // order's own lines are removed, in the same transaction, so a
+        // concurrent settlement cannot act on the partially deleted invoice.
         $this->di['em']->wrapInTransaction(function () use ($order, $orderId): void {
             $this->removeDependentDiscountsForDeletedOrder($order, $order->getUnpaidInvoiceId());
+            if ($order->getStatus() === Order::STATUS_PENDING_SETUP) {
+                $this->rmInvoiceItemByOrder($order);
+            }
             $productService = $this->di['mod_service']('Product');
             $productService->releaseReservedPromoRedemptionsForOrder($order, 'order_deleted');
             $productService->releaseReservedStockForOrder($order, 'order_deleted');

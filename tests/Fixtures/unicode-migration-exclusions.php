@@ -28,6 +28,7 @@ return [
         'promo.periods',
         'promo.products',
         'promo.requires_products',
+        'promo_redemption.required_product_ids',
         'service_apikey.config',
         'service_custom.config',
         'service_hosting.provisioning_context',

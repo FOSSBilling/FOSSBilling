@@ -2997,7 +2997,8 @@ class Service implements InjectionAwareInterface
             ->setPhase($phase)
             ->setStatus($status)
             ->setDiscountAmount($discountAmount)
-            ->setCurrency($currency);
+            ->setCurrency($currency)
+            ->setRequiredProductIds($this->getPromoRequiredProducts($promo));
         $redemption->setCreatedAt($dateTime);
         $redemption->setUpdatedAt(clone $dateTime);
         if ($status === PromoRedemption::STATUS_COMMITTED) {
@@ -3499,10 +3500,12 @@ class Service implements InjectionAwareInterface
 
     /**
      * Whether the hosting order supplied the free-domain offer behind the
-     * domain order's initial discount: same checkout group, matching domain
-     * config, and the hosting product offers that domain free. Unlike the
-     * renewal check this does not require a paid hosting term, because at
-     * checkout both orders are still pending on their shared invoice.
+     * domain order's initial discount: same checkout group and matching
+     * domain config. Offer settings are deliberately not re-checked,
+     * because the discount was granted under the settings in effect at
+     * checkout; later edits to the offer must not orphan it. Unlike the
+     * renewal check this also does not require a paid hosting term,
+     * because at checkout both orders are still pending on their invoice.
      */
     public function isFreeDomainDiscountSource(Order $domainOrder, Order $hostingOrder): bool
     {
@@ -3535,20 +3538,10 @@ class Service implements InjectionAwareInterface
 
         $hostingConfig = $hostingOrder->getConfig() ?? [];
         $domain = $hostingConfig['domain'] ?? null;
-        if (!is_array($domain) || ($domain['action'] ?? null) !== $action
-            || (string) ($domain[$action . '_sld'] ?? '') !== $sld
-            || (string) ($domain[$action . '_tld'] ?? '') !== $tld) {
-            return false;
-        }
 
-        $settings = $hostingProduct->getConfig() ?? [];
-        if ($action === 'transfer') {
-            return !empty($settings['free_transfer']);
-        }
-
-        return !empty($settings['free_domain'])
-            && (($settings['free_tlds'] ?? []) === [] || in_array($tld, (array) $settings['free_tlds'], true))
-            && in_array((string) $hostingOrder->getPeriod(), (array) ($settings['free_domain_periods'] ?? []), true);
+        return is_array($domain) && ($domain['action'] ?? null) === $action
+            && (string) ($domain[$action . '_sld'] ?? '') === $sld
+            && (string) ($domain[$action . '_tld'] ?? '') === $tld;
     }
 
     private function isDomainActionNameSet(array $item, string $actionName): bool
