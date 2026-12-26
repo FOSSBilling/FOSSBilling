@@ -343,7 +343,8 @@ class Service implements InjectionAwareInterface
         // as client-settable, preventing mass-assignment of admin-controlled
         // fields (e.g. hosting_plan_id, server_id) via the cart/add_item endpoint.
         if (method_exists($service, 'clientSettableConfigKeys')) {
-            $config = $this->stripUnauthorizedConfigKeys($config, $service->clientSettableConfigKeys());
+            $allowedKeys = array_merge($service->clientSettableConfigKeys(), $this->getOrderFormFieldNames($product));
+            $config = $this->stripUnauthorizedConfigKeys($config, $allowedKeys);
         }
 
         if (method_exists($service, 'attachOrderConfig')) {
@@ -359,6 +360,31 @@ class Service implements InjectionAwareInterface
         }
 
         return $config;
+    }
+
+    /**
+     * Names of the fields of the order form attached to the product. Clients fill
+     * these in when ordering, so they are client-settable for any product type.
+     *
+     * @return list<string>
+     */
+    private function getOrderFormFieldNames(Product $product): array
+    {
+        $formId = $product->getFormId();
+        if (!$formId) {
+            return [];
+        }
+
+        try {
+            $form = $this->di['mod_service']('formbuilder')->getForm((int) $formId);
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
+            return [];
+        }
+
+        return array_values(array_filter(array_map(
+            fn (array $field): mixed => $field['name'] ?? null,
+            $form['fields'] ?? []
+        ), is_string(...)));
     }
 
     /**
