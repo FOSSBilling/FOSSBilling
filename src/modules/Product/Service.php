@@ -342,9 +342,19 @@ class Service implements InjectionAwareInterface
         // Strip client-supplied keys the product-type service hasn't declared as
         // client-settable and that aren't order-form fields, preventing
         // mass-assignment of admin-controlled fields (e.g. hosting_plan_id,
-        // server_id) via the cart/add_item endpoint.
+        // server_id) via the cart/add_item endpoint. Order-form fields also
+        // cannot reopen admin-controlled product config keys, including
+        // service-read keys that are absent from the stored product config.
         if (method_exists($service, 'clientSettableConfigKeys')) {
-            $allowedKeys = array_merge($service->clientSettableConfigKeys(), $this->getOrderFormFieldNames($product));
+            $adminControlledKeys = array_keys($product->getConfig() ?? []);
+            if (method_exists($service, 'adminControlledConfigKeys')) {
+                $adminControlledKeys = array_merge($adminControlledKeys, $service->adminControlledConfigKeys());
+            }
+
+            $allowedKeys = array_merge(
+                $service->clientSettableConfigKeys(),
+                array_diff($this->getOrderFormFieldNames($product), $adminControlledKeys)
+            );
             $config = $this->stripUnauthorizedConfigKeys($config, $allowedKeys);
         }
 
@@ -366,8 +376,6 @@ class Service implements InjectionAwareInterface
     /**
      * Names of the fields of the order form attached to the product. Clients fill
      * these in when ordering, so they are client-settable for any product type.
-     * Field names that collide with admin-controlled product config keys are
-     * excluded so a form field cannot reopen them to client input.
      *
      * @return list<string>
      */
@@ -384,12 +392,10 @@ class Service implements InjectionAwareInterface
             return [];
         }
 
-        $fieldNames = array_values(array_filter(array_map(
+        return array_values(array_filter(array_map(
             fn (array $field): mixed => $field['name'] ?? null,
             $form['fields'] ?? []
         ), is_string(...)));
-
-        return array_values(array_diff($fieldNames, array_keys($product->getConfig() ?? [])));
     }
 
     /**

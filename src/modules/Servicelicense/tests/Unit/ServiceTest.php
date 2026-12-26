@@ -708,3 +708,18 @@ test('clientSettableConfigKeys returns the license allowlist', function (): void
     expect($allowed)->not->toContain('validate_path');
     expect($allowed)->not->toContain('validate_version');
 });
+
+test('adminControlledConfigKeys returns the license admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain(
+        'plugin',
+        'validate_ip',
+        'validate_host',
+        'validate_path',
+        'validate_version',
+        'length',
+        'prefix',
+        'iterations',
+    );
+});

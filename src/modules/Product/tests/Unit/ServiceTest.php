@@ -3406,17 +3406,7 @@ test('prepareCartProductConfig does not let form fields override admin-controlle
         ->setFormId(5)
         ->setConfig(['plugin' => 'Simple', 'length' => 24]);
 
-    $licenseService = new class {
-        public function clientSettableConfigKeys(): array
-        {
-            return ['period', 'quantity'];
-        }
-
-        public function attachOrderConfig(Product $product, array $data): array
-        {
-            return array_merge($product->getConfig() ?? [], $data);
-        }
-    };
+    $licenseService = new Box\Mod\Servicelicense\Service();
 
     $formbuilderService = new class {
         public function getForm(int $formId): array
@@ -3427,6 +3417,8 @@ test('prepareCartProductConfig does not let form fields override admin-controlle
                     ['name' => 'end_user', 'required' => 1],
                     ['name' => 'plugin', 'required' => 0],
                     ['name' => 'length', 'required' => 0],
+                    // Service-read admin key absent from the stored product config.
+                    ['name' => 'validate_ip', 'required' => 0],
                 ],
             ];
         }
@@ -3446,12 +3438,14 @@ test('prepareCartProductConfig does not let form fields override admin-controlle
         'end_user' => 'ACME Ltd',
         'plugin' => 'Injected',
         'length' => 999,
+        'validate_ip' => 1,
     ]);
 
     expect($result)->toHaveKey('period', '1Y')
         ->and($result)->toHaveKey('end_user', 'ACME Ltd')
         ->and($result['plugin'])->toBe('Simple')
-        ->and($result['length'])->toBe(24);
+        ->and($result['length'])->toBe(24)
+        ->and($result)->not->toHaveKey('validate_ip');
 });
 
 test('enrich promo redemption builds invoice serie_nr from serie and nr', function (): void {
