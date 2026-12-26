@@ -282,6 +282,41 @@ function blockWhileCoreUpdateIsRunning(bool $runtimeBusy = false): void
     exit;
 }
 
+function reportCoreUpdateLockUnavailable(string $lockFilename, bool $rootLockSelected): never
+{
+    $selectorStep = $rootLockSelected
+        ? "\n   Once the legacy folder is writable, remove .update-lock-location to return to the legacy lock path."
+        : '';
+    $message = <<<TEXT
+        FOSSBilling could not open its update lock at $lockFilename.
+
+        Shared-hosting recovery
+
+        1. In your hosting control panel, pause website traffic and disable this site's scheduled cron jobs.
+           Confirm that all running web requests, cron jobs and updates have stopped. Ask your host if you cannot verify this.
+        2. In File Manager, open the FOSSBilling folder containing index.php and enable Show Hidden Files.
+           If $lockFilename exists, leave it in place and ask your host to restore PHP access to the regular lock file.
+           For read-only installations or shared lock storage across servers, ask your host to restore the lock storage.
+        3. If the lock is missing on a writable, single-server installation, restore the missing data/uploads folder
+           from the archive for your installed version and make it writable by PHP. If data/ itself is missing,
+           restore that folder from the archive so its access rules are included. Keep existing files in place.$selectorStep
+           Leave the update and extraction recovery markers in place.
+        4. Re-enable website traffic and confirm the site loads before resuming scheduled cron jobs.
+        TEXT;
+
+    if (PHP_SAPI === 'cli') {
+        fwrite(STDERR, $message . PHP_EOL);
+        exit(1);
+    }
+
+    error_log('Unable to open the application update lock at ' . PATH_ROOT . '/' . $lockFilename);
+    http_response_code(503);
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo $message . PHP_EOL;
+    exit;
+}
+
 /*
  * Pre-initialization.
  */
@@ -297,16 +332,17 @@ function preInit(): void
     $rootLockSelected = false;
     if (getenv('APP_ENV') !== 'test') {
         $rootLockSelected = file_exists(PATH_ROOT . '/.update-lock-location');
-        $lockPath = PATH_ROOT . ($rootLockSelected ? '/.update-runtime.lock' : '/data/uploads/.update-runtime.lock');
+        $lockFilename = $rootLockSelected ? '.update-runtime.lock' : 'data/uploads/.update-runtime.lock';
+        $lockPath = PATH_ROOT . '/' . $lockFilename;
         if ($rootLockSelected && (!is_file($lockPath) || is_link($lockPath))) {
-            throw new RuntimeException('The selected application update lock must be a regular file: ' . $lockPath);
+            reportCoreUpdateLockUnavailable($lockFilename, $rootLockSelected);
         }
         $bootstrapLock = @fopen($lockPath, $rootLockSelected ? 'r+' : 'c');
         if ($bootstrapLock === false) {
             $bootstrapLock = @fopen($lockPath, 'r');
         }
         if ($bootstrapLock === false) {
-            throw new RuntimeException('Unable to open the application update lock: ' . $lockPath);
+            reportCoreUpdateLockUnavailable($lockFilename, $rootLockSelected);
         }
         if (!flock($bootstrapLock, LOCK_SH | LOCK_NB, $wouldBlock)) {
             if ($wouldBlock) {

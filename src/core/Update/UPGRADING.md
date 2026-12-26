@@ -68,6 +68,29 @@ release. In that phase, PHP needs write access to the deployment's
 configuration, data directory, database and the paths under `themes/`
 affected by theme migration.
 
+## Recovering a missing bootstrap lock on shared hosting
+
+Use your hosting control panel to pause site traffic and scheduled cron jobs.
+Confirm all PHP requests, cron jobs and updater processes have stopped before
+repairing lock storage. If you cannot verify this, ask your hosting provider.
+
+In File Manager, enable hidden files and open the FOSSBilling directory
+containing `index.php`. If the reported lock file exists, keep it in place and
+ask your host to restore PHP access. For read-only code or shared lock storage
+across servers, ask your host to restore that storage.
+
+If the lock is missing on a writable, single-server installation, restore the
+missing `data/uploads/` directory from the same release archive and give PHP
+write access to it. If `data/` itself is missing, restore it with the access
+rules shipped in the archive. Keep existing files in place. If the missing
+file is the selected root `.update-runtime.lock`, remove
+`.update-lock-location` after restoring the legacy directory. This lets
+bootstrap use or create the legacy lock when the site starts again.
+
+Leave `.update-lock` and `.update-extraction-pending` in place during this
+procedure. If extraction was interrupted, follow the recovery procedure below.
+Re-enable site traffic and check that the site loads before resuming cron.
+
 ## Transition from older releases
 
 Request and cron coordination was merged into `0.8-next` in
