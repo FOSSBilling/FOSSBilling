@@ -40,15 +40,85 @@ final class RuntimeLock
             return;
         }
 
-        clearstatcache(true, $rootPath);
-        $linked = @stat($rootPath);
-        if ($linked === false || $opened['dev'] !== $linked['dev'] || $opened['ino'] !== $linked['ino']) {
-            return;
+        if (self::matchesLock($rootPath, $opened)) {
+            self::selectRootLock($root);
         }
+    }
 
+    /** @param array{dev: int, ino: int}|false $opened */
+    private static function matchesLock(string $path, array|false $opened): bool
+    {
+        clearstatcache(true, $path);
+        $linked = @stat($path);
+
+        return $opened !== false && $opened['ino'] !== 0 && $linked !== false
+            && $opened['dev'] === $linked['dev'] && $opened['ino'] === $linked['ino'];
+    }
+
+    private static function selectRootLock(string $root): void
+    {
         $selector = @fopen($root . '/' . self::LOCATION_MARKER, 'x');
         if ($selector !== false) {
             fclose($selector);
+        }
+    }
+
+    /** Provision the lock after deployment storage is mounted and before starting the release. */
+    public static function provisionForDeployment(string $root, bool $allowStandalone): string
+    {
+        $legacyPath = $root . '/' . self::FILENAME;
+        $rootPath = $root . '/' . self::ROOT_FILENAME;
+        $selectorPath = $root . '/' . self::LOCATION_MARKER;
+        foreach ([$rootPath, $selectorPath] as $path) {
+            if (is_link($path) || (file_exists($path) && !is_file($path))) {
+                throw new \RuntimeException('Expected a regular file at ' . $path);
+            }
+        }
+
+        $legacyAvailable = is_file($legacyPath);
+        $rootSelected = is_file($selectorPath);
+        if (!$legacyAvailable && (is_link($legacyPath) || file_exists($legacyPath))) {
+            throw new \RuntimeException('Expected a regular file at ' . $legacyPath);
+        }
+        if (!$legacyAvailable && !$rootSelected && !$allowStandalone) {
+            throw new \RuntimeException('The legacy update lock is missing. Verify the deployment mounts. Use --allow-standalone only for a fresh or drained deployment.');
+        }
+
+        $path = $legacyAvailable ? $legacyPath : $rootPath;
+        $lock = @fopen($path, 'r');
+        if ($lock === false && !$legacyAvailable && !$rootSelected) {
+            // Exclusive creation preserves a lock provisioned by another invocation.
+            $lock = @fopen($path, 'x+') ?: @fopen($path, 'r');
+        }
+        if ($lock === false) {
+            throw new \RuntimeException('Unable to open the deployment update lock at ' . $path);
+        }
+
+        try {
+            if (!flock($lock, LOCK_SH | LOCK_NB)) {
+                throw new \RuntimeException('Unable to acquire the deployment update lock at ' . $path);
+            }
+
+            if ($legacyAvailable) {
+                self::promoteLegacyLock($root, $lock);
+                $filename = self::filename($root);
+                if ($filename === self::ROOT_FILENAME && !self::matchesLock($rootPath, fstat($lock))) {
+                    throw new \RuntimeException('The root and legacy update locks refer to different files.');
+                }
+
+                return $filename;
+            }
+
+            if (!$rootSelected) {
+                self::selectRootLock($root);
+            }
+            if (self::filename($root) !== self::ROOT_FILENAME) {
+                throw new \RuntimeException('Unable to select the application-root update lock.');
+            }
+
+            return self::ROOT_FILENAME;
+        } finally {
+            fclose($lock);
         }
     }
 

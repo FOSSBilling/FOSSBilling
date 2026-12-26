@@ -17,6 +17,82 @@ function awaitRuntimeBarrier(string $path, Process $process): void
     }
 }
 
+function copyUpdateLockProvisioner(Filesystem $filesystem, string $root): string
+{
+    $directory = $root . '/core/Update';
+    $filesystem->mkdir($directory);
+    $filesystem->copy(PATH_ROOT . '/core/Update/RuntimeLock.php', $directory . '/RuntimeLock.php');
+    $filesystem->copy(PATH_ROOT . '/core/Update/provision-lock.php', $directory . '/provision-lock.php');
+
+    return $directory . '/provision-lock.php';
+}
+
+test('deployment provisioning keeps coordinating with an active legacy reader', function (bool $differentRootLock): void {
+    $root = sys_get_temp_dir() . '/fb-provision-update-' . bin2hex(random_bytes(6));
+    $filesystem = new Filesystem();
+    $script = copyUpdateLockProvisioner($filesystem, $root);
+    $filesystem->mkdir($root . '/data/uploads');
+    $reader = fopen($root . '/' . RuntimeLock::FILENAME, 'c');
+    flock($reader, LOCK_SH);
+    if ($differentRootLock) {
+        $filesystem->touch($root . '/' . RuntimeLock::ROOT_FILENAME);
+    }
+
+    try {
+        $process = new Process([PHP_BINARY, $script], timeout: 5);
+        $process->mustRun();
+        $filename = $differentRootLock ? RuntimeLock::FILENAME : RuntimeLock::ROOT_FILENAME;
+        expect($process->getOutput())->toContain($filename . ' for the bootstrap lock')
+            ->and(RuntimeLock::filename($root))->toBe($filename)
+            ->and(stat($root . '/' . $filename)['ino'])->toBe(fstat($reader)['ino'])
+            ->and(fn () => RuntimeLock::exclusively($root, static fn () => throw new LogicException('Must drain the legacy reader'), 0.02))
+            ->toThrow(RuntimeException::class, 'still finishing');
+
+        flock($reader, LOCK_UN);
+        expect(RuntimeLock::exclusively($root, static fn () => 'drained'))->toBe('drained');
+    } finally {
+        fclose($reader);
+        $filesystem->remove($root);
+    }
+})->with(['can hard-link' => [false], 'root already has a different inode' => [true]]);
+
+test('a missing legacy lock requires permission to provision a separate root lock', function (bool $removedLock): void {
+    $root = sys_get_temp_dir() . '/fb-provision-update-' . bin2hex(random_bytes(6));
+    $filesystem = new Filesystem();
+    $script = copyUpdateLockProvisioner($filesystem, $root);
+    $reader = null;
+
+    try {
+        if ($removedLock) {
+            $filesystem->mkdir($root . '/data/uploads');
+            $legacy = $root . '/' . RuntimeLock::FILENAME;
+            $reader = fopen($legacy, 'c');
+            flock($reader, LOCK_SH);
+            $filesystem->remove($legacy);
+        }
+        $process = new Process([PHP_BINARY, $script], timeout: 5);
+        expect($process->run())->toBe(1)
+            ->and($process->getErrorOutput())->toContain('legacy update lock is missing')
+            ->and($filesystem->exists($root . '/' . RuntimeLock::ROOT_FILENAME))->toBeFalse()
+            ->and($filesystem->exists($root . '/' . RuntimeLock::LOCATION_MARKER))->toBeFalse();
+
+        if (is_resource($reader)) {
+            fclose($reader);
+            $reader = null;
+        }
+        $process = new Process([PHP_BINARY, $script, '--allow-standalone'], timeout: 5);
+        $process->mustRun();
+        expect(RuntimeLock::filename($root))->toBe(RuntimeLock::ROOT_FILENAME)
+            ->and($filesystem->exists($root . '/' . RuntimeLock::FILENAME))->toBeFalse()
+            ->and(RuntimeLock::exclusively($root, static fn () => 'provisioned'))->toBe('provisioned');
+    } finally {
+        if (is_resource($reader)) {
+            fclose($reader);
+        }
+        $filesystem->remove($root);
+    }
+})->with(['missing directory' => [false], 'legacy inode still held' => [true]]);
+
 test('extraction drains active readers and prevents new readers entering', function (string $kind): void {
     $root = sys_get_temp_dir() . '/fb-runtime-update-' . bin2hex(random_bytes(6));
     $filesystem = new Filesystem();
@@ -144,12 +220,13 @@ test('read-only code can bootstrap with either lock layout and cannot update in 
     $lockFilename = $rootLockSelected ? RuntimeLock::ROOT_FILENAME : RuntimeLock::FILENAME;
     $lockPath = $root . '/' . $lockFilename;
     $filesystem = new Filesystem();
-    $filesystem->mkdir([$root . '/core/Update', $root . '/vendor', dirname($lockPath)]);
+    $filesystem->mkdir([$root . '/vendor', dirname($lockPath)]);
     $filesystem->copy(PATH_ROOT . '/load.php', $root . '/load.php');
-    $filesystem->copy(PATH_ROOT . '/core/Update/RuntimeLock.php', $root . '/core/Update/RuntimeLock.php');
-    $filesystem->touch($lockPath);
+    $script = copyUpdateLockProvisioner($filesystem, $root);
     if ($rootLockSelected) {
-        $filesystem->touch($root . '/' . RuntimeLock::LOCATION_MARKER);
+        (new Process([PHP_BINARY, $script, '--allow-standalone'], timeout: 5))->mustRun();
+    } else {
+        $filesystem->touch($lockPath);
     }
     $filesystem->dumpFile($root . '/config.php', '<?php throw new LogicException("Config was loaded before Composer");');
     $filesystem->dumpFile($root . '/vendor/autoload.php', <<<'PHP'
@@ -184,6 +261,11 @@ test('read-only code can bootstrap with either lock layout and cannot update in 
     try {
         $filesystem->chmod($lockPath, 0o444);
         $filesystem->chmod($root, 0o555);
+        if ($rootLockSelected) {
+            $inode = stat($lockPath)['ino'];
+            (new Process([PHP_BINARY, $script], timeout: 5))->mustRun();
+            expect(stat($lockPath)['ino'])->toBe($inode);
+        }
         $process->mustRun();
         expect($process->getOutput())->toBe("booted\nin-place update blocked\nUnable to open the application update lock for writing.")
             ->and($filesystem->exists($root . '/' . RuntimeLock::LOCATION_MARKER))->toBe($rootLockSelected)

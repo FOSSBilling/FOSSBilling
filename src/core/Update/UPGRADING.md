@@ -35,9 +35,9 @@ On a writable installation, bootstrap selects `.update-runtime.lock` at the
 application root automatically when it can hard-link the existing
 `data/uploads/.update-runtime.lock` to it. Both paths then refer to the same file,
 so older processes keep coordinating with the new release. Keep the legacy
-name in place for compatibility. Bootstrap continues to use the legacy path
-when the application root is read-only or the filesystem cannot create the
-hard link. Both paths are independent of `path_data`.
+name in place for compatibility. If bootstrap cannot create the hard link,
+it keeps using the legacy path until a root lock is selected. Both paths are
+independent of `path_data`.
 
 The Docker runtime image leaves lock selection to bootstrap. If containers
 with private application roots use a shared uploads volume for in-place
@@ -45,12 +45,25 @@ updates, mount the same volume in every web, CLI, cron and updater container.
 If those processes cannot share a lock file, drain them and coordinate code
 replacement through the deployment system.
 
-To use a separate root lock on a fresh read-only application tree, provision
-`.update-runtime.lock` and `.update-lock-location` as regular files before
-mounting the tree read-only. For an existing installation, drain web, CLI,
-cron and update processes before selecting a separate root lock. Give PHP read
-access to the selected lock. Deploy replacement code through the deployment
-system when the built-in updater cannot write the application tree.
+Run the provisioning hook from the staged application root after mounting the
+deployment's lock storage and before starting workers.
+
+```sh
+php core/Update/provision-lock.php
+```
+
+The hook uses the existing legacy lock and selects the root path when both
+names can refer to the same file. If hard-linking is unavailable, it reports the
+legacy path. A missing legacy lock without an already provisioned root lock
+stops the hook so the deployment can verify its mounts.
+
+For a fresh installation, or after draining all web, CLI, cron and update
+processes on an existing installation, pass `--allow-standalone` to provision a
+root lock when the legacy lock is missing. Run this in a writable phase before
+mounting the application root read-only, and give PHP read access to the lock.
+Keep the selected lock file and selector in place across deployments. Deploy
+replacement code through the deployment system when the built-in updater
+cannot write the application tree.
 
 To roll back to a release that only understands the legacy path after selecting
 a separate root lock, drain processes and remove `.update-lock-location`.
