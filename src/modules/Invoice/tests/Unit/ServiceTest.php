@@ -6265,7 +6265,7 @@ test('an invoice PDF listener can supply the attachment without rendering', func
     ]);
 });
 
-test('generatePDF authorises each invoice before resolving PDFs with colliding filenames', function (bool $reverse): void {
+test('generatePDF authorizes each invoice before resolving PDFs with colliding filenames', function (bool $reverse): void {
     $numbers = [42 => 'INV/0007', 43 => 'INV-0007'];
     $originals = [42 => "%PDF-1.4\n%\x00\xAA\n%%EOF", 43 => "%PDF-1.4\n%\x00\xBB\n%%EOF"];
     if ($reverse) {
