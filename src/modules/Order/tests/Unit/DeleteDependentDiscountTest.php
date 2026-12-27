@@ -744,7 +744,7 @@ test('a waived setup fee is restored even when free setup is disabled after chec
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$invoice->getId()]))->toBe(20.0);
 });
 
-test('legacy tokenless bundled orders keep their free domain linkage', function (): void {
+test('legacy bundled orders keep their free domain linkage', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
     $connection = $context['connection'];
