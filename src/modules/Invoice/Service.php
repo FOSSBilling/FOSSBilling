@@ -5291,10 +5291,15 @@ class Service implements InjectionAwareInterface
                 return;
             }
 
-            if (PendingPayments::forInvoice($em->getConnection(), $invoiceId) !== null) {
-                throw new InformationException('This order cannot be deleted while a payment for its invoice is being processed.');
-            }
+            $this->throwIfProcessingPendingPayment($invoiceId);
         });
+    }
+
+    private function throwIfProcessingPendingPayment(int $invoiceId): void
+    {
+        if (PendingPayments::forInvoice($this->di['em']->getConnection(), $invoiceId) !== null) {
+            throw new InformationException('This order cannot be deleted while a payment for its invoice is being processed.');
+        }
     }
 
     /**
@@ -5359,9 +5364,7 @@ class Service implements InjectionAwareInterface
             return;
         }
 
-        if (PendingPayments::forInvoice($em->getConnection(), $invoiceId) !== null) {
-            throw new InformationException('This order cannot be deleted while a payment for its invoice is being processed.');
-        }
+        $this->throwIfProcessingPendingPayment($invoiceId);
 
         $siblings = [];
         $siblingQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
@@ -5508,6 +5511,7 @@ class Service implements InjectionAwareInterface
                     $remainingPromo = $remainingRedemption->getPromo();
                     if ($remainingPromo instanceof \Box\Mod\Product\Entity\Promo) {
                         $remainingPromos[(int) $remainingPromo->getId()] = $remainingPromo;
+                        $remainingFreeSetup = $remainingFreeSetup || $remainingPromo->isFreeSetup();
                     }
                 }
 
@@ -5523,10 +5527,6 @@ class Service implements InjectionAwareInterface
                     $sibling->setPromoId($primaryId);
                     $sibling->setPromoRecurring($remainingPromos[$primaryId]->isRecurring());
                     $sibling->setPromoUsed(1);
-                }
-
-                foreach ($remainingPromos as $remainingPromo) {
-                    $remainingFreeSetup = $remainingFreeSetup || $remainingPromo->isFreeSetup();
                 }
             }
 
