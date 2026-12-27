@@ -35,6 +35,33 @@ test('extracts update files with permissions and validates before writing', func
     }
 });
 
+test('only a missing prepared file is installed before the write marker', function (bool $existing): void {
+    $fs = new Filesystem();
+    $root = sys_get_temp_dir() . '/fb-zip-prepare-' . bin2hex(random_bytes(8));
+    $destination = $root . '/destination';
+    $path = $destination . '/data/uploads/index.html';
+
+    try {
+        $fs->mkdir($destination);
+        if ($existing) {
+            $fs->dumpFile($path, 'existing');
+        }
+        $zip = new ZipFile();
+        $zip->addFromString('other.txt', 'other');
+        $zip->addFromString('data/uploads/index.html', 'index');
+        $zip->saveAsFile($root . '/update.zip')->close();
+
+        (new ZipExtractor())->extract($root . '/update.zip', $destination, static function (): void {}, beforeWrite: function () use ($fs, $path, $destination, $existing): void {
+            expect($fs->readFile($path))->toBe($existing ? 'existing' : 'index')
+                ->and($fs->exists($destination . '/other.txt'))->toBeFalse();
+        }, prepareFile: 'data/uploads/index.html');
+
+        expect($fs->readFile($path))->toBe('index');
+    } finally {
+        $fs->remove($root);
+    }
+})->with([false, true]);
+
 test('rejects unsafe update archives before writes', function (string $scenario): void {
     $fs = new Filesystem();
     $root = sys_get_temp_dir() . '/fb-zip-' . bin2hex(random_bytes(8));

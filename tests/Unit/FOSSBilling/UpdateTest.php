@@ -249,6 +249,12 @@ test('opcode cache reset is best-effort and never throws', function (): void {
     expect(true)->toBeTrue();
 });
 
-test('release archives cannot replace the extraction recovery marker', function (): void {
-    expect(Update::isSafeArchiveEntry('.update-extraction-pending'))->toBeFalse();
-});
+test('release archives cannot replace or create descendants of update locks and markers', function (string $path): void {
+    expect(Update::isSafeArchiveEntry($path))->toBeFalse()
+        ->and(Update::isSafeArchiveEntry($path . '/child'))->toBeFalse();
+})->with([
+    '.update-extraction-pending',
+    'data/uploads/.update-runtime.lock',
+    '.update-runtime.lock',
+    '.update-lock-location',
+]);

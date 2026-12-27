@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling;
 
+use FOSSBilling\Core\Update\RuntimeLock;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 
@@ -55,18 +56,35 @@ final readonly class UpdateReadinessCheck
         $dataFile = Path::join($this->pathData, 'update-finalization.json');
         $issues = array_merge($issues, $this->checkFileOrParentDir($dataFile, 'data/update-finalization.json (used to track the update state machine)'));
 
+        $lockFilename = RuntimeLock::filename($this->pathRoot);
+        $lockPath = Path::join($this->pathRoot, $lockFilename);
+        if ($lockFilename === RuntimeLock::ROOT_FILENAME && (!is_file($lockPath) || is_link($lockPath))) {
+            $issues[] = ['path' => $lockPath, 'type' => 'file', 'reason' => 'invalid', 'message' => 'The selected application update lock must be a regular file.'];
+        } else {
+            $issues = array_merge($issues, $this->checkFileOrParentDir($lockPath, 'application update lock'));
+        }
+
         $writableFolders = [
-            $this->pathData => 'data/',
-            Path::join($this->pathData, 'cache') => 'data/cache/ (download destination for the update archive)',
+            $this->pathRoot => 'application root (update markers and release extraction)',
+            $this->pathData => 'data/ (download destination for the update archive)',
+            Path::join($this->pathData, 'cache') => 'data/cache/',
             Path::join($this->pathData, 'log') => 'data/log/',
-            Path::join($this->pathData, 'uploads') => 'data/uploads/',
             Path::join($this->pathRoot, 'vendor') => 'vendor/ (extraction overwrites Composer dependencies)',
+            Path::join($this->pathRoot, 'core') => 'core/',
             Path::join($this->pathRoot, 'library') => 'library/',
             Path::join($this->pathRoot, 'modules') => 'modules/',
             Path::join($this->pathRoot, 'themes') => 'themes/',
             Path::join($this->pathRoot, 'public') => 'public/',
             Path::join($this->pathRoot, 'locale') => 'locale/',
         ];
+
+        // ZIP extraction can create missing directories below a writable parent.
+        $uploadsParent = Path::join($this->pathRoot, 'data');
+        $uploadsWritePath = Path::join($uploadsParent, 'uploads');
+        if (!$this->filesystem->exists($uploadsWritePath) && !is_link($uploadsWritePath) && !is_link($uploadsParent)) {
+            $uploadsWritePath = $this->filesystem->exists($uploadsParent) ? $uploadsParent : $this->pathRoot;
+        }
+        $writableFolders[$uploadsWritePath] ??= 'data/uploads/ (release extraction)';
 
         foreach ($writableFolders as $path => $description) {
             $issues = array_merge($issues, $this->checkFolder($path, $description));

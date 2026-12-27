@@ -6,7 +6,9 @@ use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Process\Process;
 
 test('only interrupted writes retain the durable extraction recovery marker', function (string $scenario, bool $incomplete, bool $extracted): void {
-    $root = sys_get_temp_dir() . '/fb-interrupted-extraction-' . bin2hex(random_bytes(6));
+    $directory = sys_get_temp_dir() . '/fb-interrupted-extraction-' . bin2hex(random_bytes(6));
+    $root = $directory . '/app';
+    $data = $scenario === 'external_data' ? $directory . '/external-data' : $root . '/data';
     $fs = new Filesystem();
 
     try {
@@ -18,21 +20,32 @@ test('only interrupted writes retain the durable extraction recovery marker', fu
             $fs->mkdir($root . '/library/FOSSBilling');
             $fs->copy(PATH_ROOT . '/library/FOSSBilling/Update.php', $root . '/library/FOSSBilling/Update.php');
         }
-        $process = new Process([PHP_BINARY, PATH_TESTS . '/Fixtures/update-cache-clear.php', $root, $scenario]);
+        $process = new Process([PHP_BINARY, PATH_TESTS . '/Fixtures/update-cache-clear.php', $root, $scenario, $data]);
         $process->mustRun();
         $result = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
         expect($result['incomplete'])->toBe($incomplete)
             ->and($result['extracted'])->toBe($extracted)
             ->and($result['locked'])->toBeFalse()
             ->and($result['archives'])->toBe([]);
-        if ($incomplete) {
+        if ($incomplete || in_array($scenario, ['uploads_creation_failure', 'uploads_write_failure', 'uploads_rename_failure'], true)) {
             expect($result['error'])->not->toBeNull();
         }
+        if ($scenario === 'external_data') {
+            expect($result['error'])->toBeNull()
+                ->and($result['pending'])->toBeTrue()
+                ->and($fs->readFile($root . '/data/uploads/index.html'))->toBe('uploads')
+                ->and($fs->exists($data . '/uploads'))->toBeFalse()
+                ->and($fs->exists($root . '/data/uploads/.update-runtime.lock'))->toBeFalse();
+        }
     } finally {
-        $fs->remove($root);
+        $fs->remove($directory);
     }
 })->with([
     'success' => ['normal', false, true],
+    'external data without uploads' => ['external_data', false, true],
+    'uploads cannot be created before extraction' => ['uploads_creation_failure', false, false],
+    'uploads exists but cannot accept files' => ['uploads_write_failure', false, false],
+    'uploads index installation is denied' => ['uploads_rename_failure', false, false],
     'invalid archive before writes' => ['extraction_failure', false, false],
     'protected state before writes' => ['protected_extraction_marker', false, false],
     'previous interrupted update cannot be retried blindly' => ['recovery_pending', true, false],
@@ -81,7 +94,7 @@ test('old updater work retains the finalization reader after the extraction gate
         if (class_exists(FOSSBilling\Core\Update\Finalization::class)) {
             $finalization = new FOSSBilling\Core\Update\Finalization();
             $lock = new ReflectionMethod($finalization, 'withFinalizationLock');
-            expect(fn () => $lock->invoke($finalization, static fn () => null, 0.02))
+            expect(fn (): mixed => $lock->invoke($finalization, static fn (): null => null, 0.02))
                 ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'still finishing');
         }
         $input->write("finish\n");

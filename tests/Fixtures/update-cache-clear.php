@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use FOSSBilling\Core\Update\RuntimeLock;
 use FOSSBilling\Update as Updater;
+use FOSSBilling\UpdateReadinessCheck;
+use Symfony\Component\Filesystem\Exception\IOException;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -14,17 +17,33 @@ require dirname(__DIR__) . '/Helpers/Zip.php';
 define('DEBUG', false);
 ini_set('display_errors', 'stderr');
 define('PATH_ROOT', $argv[1]);
-define('PATH_DATA', PATH_ROOT . '/data');
+define('PATH_DATA', $argv[3] ?? PATH_ROOT . '/data');
 define('PATH_CACHE', PATH_DATA . '/cache');
 define('PATH_CONFIG', PATH_ROOT . '/config.php');
+require_once PATH_ROOT . '/core/Update/RuntimeLock.php';
 $scenario = $argv[2];
 $filesystem = new Filesystem();
 $filesystem->mkdir(PATH_CACHE);
-$filesystem->mkdir(PATH_DATA . '/uploads');
 $filesystem->dumpFile(PATH_CONFIG, '<?php return [];');
 $content = $scenario === 'extraction_failure' ? 'invalid zip' : Tests\Helpers\zipArchive(['updated.txt' => 'updated']);
 if ($scenario === 'protected_runtime') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/.update-runtime.lock' => 'must not replace']);
+}
+if (in_array($scenario, ['uploads_creation_failure', 'uploads_write_failure', 'uploads_rename_failure', 'external_data'], true)) {
+    $filesystem->touch(PATH_ROOT . '/' . RuntimeLock::ROOT_FILENAME);
+    $filesystem->touch(PATH_ROOT . '/' . RuntimeLock::LOCATION_MARKER);
+    if ($scenario === 'uploads_creation_failure') {
+        $filesystem->dumpFile(PATH_ROOT . '/data/uploads', 'blocks directory creation');
+    }
+    $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/index.html' => 'uploads']);
+} else {
+    $filesystem->mkdir(PATH_ROOT . '/data/uploads');
+}
+if ($scenario === 'external_data') {
+    $filesystem->mkdir(PATH_DATA . '/log');
+    foreach (['vendor', 'core', 'library', 'modules', 'themes', 'public', 'locale'] as $directory) {
+        $filesystem->mkdir(PATH_ROOT . '/' . $directory);
+    }
 }
 if ($scenario === 'partial_extraction') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'blocked.txt' => 'cannot replace symlink']);
@@ -68,9 +87,31 @@ $finalization = new class {
     }
 };
 $di = new Pimple\Container();
-$di['filesystem'] = $filesystem;
+$di['filesystem'] = new class($scenario) extends Filesystem {
+    public function __construct(private readonly string $scenario)
+    {
+    }
+
+    public function tempnam(string $dir, string $prefix, string $suffix = ''): string
+    {
+        if ($this->scenario === 'uploads_write_failure' && $dir === PATH_ROOT . '/data/uploads' && is_dir($dir)) {
+            throw new IOException('Cannot create files in the uploads directory.');
+        }
+
+        return parent::tempnam($dir, $prefix, $suffix);
+    }
+
+    public function rename(string $origin, string $target, bool $overwrite = false): void
+    {
+        if ($this->scenario === 'uploads_rename_failure' && $target === PATH_ROOT . '/data/uploads/index.html') {
+            throw new IOException('Cannot install the uploads index.');
+        }
+
+        parent::rename($origin, $target, $overwrite);
+    }
+};
 $di['update_finalization'] = $finalization;
-$di['update_readiness'] = new class {
+$di['update_readiness'] = $scenario === 'external_data' ? new UpdateReadinessCheck(PATH_ROOT, PATH_DATA, PATH_CONFIG) : new class {
     public function check(): array
     {
         return ['can_update' => true];
@@ -116,7 +157,6 @@ $di['http_client'] = new MockHttpClient(function () use ($filesystem, $scenario,
         yield substr($content, 10);
     })());
 });
-require_once PATH_ROOT . '/core/Update/RuntimeLock.php';
 require PATH_ROOT . '/library/FOSSBilling/Update.php';
 class_alias(Updater::class, 'UpdateFixtureBase');
 $updater = new class($release) extends UpdateFixtureBase {
