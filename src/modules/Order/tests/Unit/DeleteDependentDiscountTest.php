@@ -80,12 +80,25 @@ function dependentDiscountContext(): array
     $invoiceService = new Box\Mod\Invoice\Service();
     $invoiceService->setDi($di);
 
+    $currencyService = new class {
+        public function getCurrencyRepository(): object
+        {
+            return new class {
+                public function findOneByCode(string $code): ?Box\Mod\Currency\Entity\Currency
+                {
+                    return new Box\Mod\Currency\Entity\Currency($code);
+                }
+            };
+        }
+    };
+
     $di['mod_service'] = $di->protect(fn (string $name, string $sub = ''): object => match (strtolower($name . '/' . $sub)) {
         'order/' => $service,
         'servicelicense/' => $backend,
         'invoice/subscription' => $subscription,
         'invoice/' => $invoiceService,
         'product/' => $productService,
+        'currency/' => $currencyService,
         'system/' => $system,
         default => throw new RuntimeException('Unexpected module service ' . $name . '/' . $sub),
     });
@@ -316,6 +329,16 @@ test('deleting one of two required product orders keeps the promo discount', fun
 
     $connection = $context['connection'];
     expect((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(200.0);
+
+    $gateTwoId = $gateTwo->getId();
+    $prizeId = $prize->getId();
+    $em->clear();
+    expect($context['service']->deleteFromOrder($em->find(Order::class, $gateTwoId)))->toBeTrue();
+
+    $em->clear();
+    expect((float) $em->find(Order::class, $prizeId)->getDiscount())->toBe(0.0)
+        ->and($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and((int) $connection->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(0);
 });
 
 test('deleting the required product order removes only the dependent stacked promo share', function (): void {
@@ -486,11 +509,16 @@ test('deleting an order is rejected while its invoice has a processing payment',
         ->setStatus(Transaction::STATUS_PROCESSING)->setTxnStatus('processing'));
     $em->flush();
 
+    $gateId = $gate->getId();
+    $licenseId = $gate->getServiceId();
+
     expect(fn () => $context['service']->deleteFromOrder($gate))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'being processed');
 
     $em->clear();
-    expect($em->find(Order::class, $gate->getId()))->not->toBeNull()
+    expect($em->find(Order::class, $gateId))->not->toBeNull()
+        ->and($em->find(ServiceLicense::class, $licenseId))->not->toBeNull()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $gateId))->toBeFalse()
         ->and((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(80.0)
         ->and((int) $connection->fetchOne('SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(3);
 });
@@ -603,4 +631,40 @@ test('discount cleanup follows the invoice that owns the lines after a reissue d
     expect((float) $em->find(Order::class, $prizeId)->getDiscount())->toBe(0.0)
         ->and((int) $connection->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$replacementId]))->toBe(0)
         ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$replacementId]))->toBe(80.0);
+});
+
+test('deleting the required order also restores a waived setup fee granted by the released promo', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    $promo = dependentDiscountPromo($em, 'PRIZE100', [(int) $gateProduct->getId()]);
+    $promo->setFreeSetup(true);
+    $em->flush();
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 200, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+        'Config' => ['setup_price' => 20, 'discount_setup' => 20],
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 200],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+        ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
+    $em->flush();
+    $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+
+    expect($context['service']->deleteFromOrder($gate))->toBeTrue();
+
+    $em->clear();
+    expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(0.0)
+        ->and($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$invoice->getId()]))->toBe(20.0)
+        ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(100.0);
 });

@@ -5281,33 +5281,81 @@ class Service implements InjectionAwareInterface
         return $amount;
     }
 
+    public function assertNoProcessingPendingPayment(int $invoiceId): void
+    {
+        $em = $this->di['em'];
+        $em->wrapInTransaction(function () use ($em, $invoiceId): void {
+            /** @var InvoiceRepository $invoiceRepository */
+            $invoiceRepository = $em->getRepository(Invoice::class);
+            if ($invoiceRepository->lockAndGetStatus($invoiceId) !== Invoice::STATUS_UNPAID) {
+                return;
+            }
+
+            if (PendingPayments::forInvoice($em->getConnection(), $invoiceId) !== null) {
+                throw new InformationException('This order cannot be deleted while a payment for its invoice is being processed.');
+            }
+        });
+    }
+
     /**
      * Remove discounts on siblings sharing the deleted order's unpaid invoice
      * whose condition depended on the deleted order, so the discount line
      * cannot settle a sibling for free. This is the Invoice-owned counterpart
      * to order deletion removing the deleted order's own lines: it only ever
      * removes a dependent discount share, under the invoice row lock, in the
-     * caller's transaction. The deleted order is refreshed first so the
-     * invoice that currently owns its lines is reconciled even when the
-     * invoice was reissued during deletion. Throws when a gateway payment
-     * is still processing for the invoice, matching the PendingPayments
-     * contract that such invoices' orders are not removed.
+     * caller's transaction. Linkage to the invoice is revalidated under the
+     * lock so a reissue during deletion reconciles the replacement invoice,
+     * and the sibling, line, and redemption reads are locking reads taken
+     * after the lock so concurrent deletions cannot act on a stale snapshot.
+     * Throws when a gateway payment is still processing for the invoice,
+     * matching the PendingPayments contract that such invoices' orders are
+     * not removed.
      */
     public function removeDependentDiscountsForDeletedOrder(Order $deletedOrder): void
     {
         $em = $this->di['em'];
-        $em->refresh($deletedOrder);
-        $invoiceId = $deletedOrder->getUnpaidInvoiceId();
-        if ($invoiceId === null) {
-            return;
-        }
 
         /** @var OrderRepository $orderRepository */
         $orderRepository = $em->getRepository(Order::class);
 
         /** @var InvoiceRepository $invoiceRepository */
         $invoiceRepository = $em->getRepository(Invoice::class);
-        if ($invoiceRepository->lockAndGetStatus($invoiceId) !== Invoice::STATUS_UNPAID) {
+
+        $deletedId = (int) $deletedOrder->getId();
+        $invoiceId = $deletedOrder->getUnpaidInvoiceId();
+        if ($invoiceId === null) {
+            return;
+        }
+
+        $invoice = null;
+        for ($attempt = 0; $attempt < 4; ++$attempt) {
+            $status = $invoiceRepository->lockAndGetStatus($invoiceId);
+            if ($status === Invoice::STATUS_PAID) {
+                return;
+            }
+
+            // Locking refresh: current read of the linkage, taken after the
+            // invoice lock so a reissue committed while waiting is seen, and
+            // with the same invoice-before-order lock order as attachment.
+            $em->refresh($deletedOrder, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            $currentInvoiceId = $deletedOrder->getUnpaidInvoiceId();
+            if ($currentInvoiceId === null) {
+                return;
+            }
+            if ($currentInvoiceId !== $invoiceId) {
+                $invoiceId = $currentInvoiceId;
+
+                continue;
+            }
+            if ($status !== Invoice::STATUS_UNPAID) {
+                return;
+            }
+
+            $invoice = $invoiceRepository->find($invoiceId);
+
+            break;
+        }
+        if (!$invoice instanceof Invoice) {
             return;
         }
 
@@ -5315,23 +5363,23 @@ class Service implements InjectionAwareInterface
             throw new InformationException('This order cannot be deleted while a payment for its invoice is being processed.');
         }
 
-        $invoice = $invoiceRepository->find($invoiceId);
-        if (!$invoice instanceof Invoice) {
-            return;
-        }
-
-        $deletedId = (int) $deletedOrder->getId();
         $siblings = [];
-        foreach ($orderRepository->findByUnpaidInvoiceId($invoiceId) as $sibling) {
+        $siblingQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
+            ->where('o.unpaidInvoiceId = :invoiceId')->setParameter('invoiceId', $invoiceId);
+        $siblingQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        foreach ($siblingQuery->getQuery()->getResult() as $sibling) {
             $siblingId = (int) $sibling->getId();
             if ($siblingId !== $deletedId) {
                 $siblings[$siblingId] = $sibling;
             }
         }
 
-        /** @var InvoiceItemRepository $itemRepository */
-        $itemRepository = $em->getRepository(InvoiceItem::class);
-        $items = $itemRepository->findByInvoiceId($invoiceId);
+        $itemQuery = $em->createQueryBuilder()->select('i')->from(InvoiceItem::class, 'i')
+            ->where('i.invoice = :invoice')->setParameter('invoice', $invoice);
+        $itemQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        $items = $itemQuery->getQuery()->getResult();
+
+        $linkedIds = [];
         foreach ($items as $item) {
             if ($item->getType() !== InvoiceItem::TYPE_ORDER) {
                 continue;
@@ -5340,9 +5388,14 @@ class Service implements InjectionAwareInterface
             if ($linkedId === null || $linkedId === $deletedId || isset($siblings[$linkedId])) {
                 continue;
             }
-            $linked = $orderRepository->find($linkedId);
-            if ($linked instanceof Order) {
-                $siblings[$linkedId] = $linked;
+            $linkedIds[] = $linkedId;
+        }
+        if ($linkedIds !== []) {
+            $linkedQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
+                ->where('o.id IN (:ids)')->setParameter('ids', $linkedIds, \Doctrine\DBAL\ArrayParameterType::INTEGER);
+            $linkedQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            foreach ($linkedQuery->getQuery()->getResult() as $linked) {
+                $siblings[(int) $linked->getId()] = $linked;
             }
         }
 
@@ -5358,10 +5411,8 @@ class Service implements InjectionAwareInterface
         }
 
         $productService = $this->di['mod_service']('Product');
-        $redemptionRepository = $em->getRepository(\Box\Mod\Product\Entity\PromoRedemption::class);
 
         foreach ($siblings as $siblingId => $sibling) {
-            $em->refresh($sibling);
             $discount = (float) ($sibling->getDiscount() ?? 0);
             if ($discount <= 0) {
                 continue;
@@ -5398,14 +5449,17 @@ class Service implements InjectionAwareInterface
 
             $removed = 0.0;
             $promoRemoved = false;
+            $releasedFreeSetup = false;
             $shares = [];
             $promos = [];
-            $redemptions = $redemptionRepository->findBy([
-                'clientOrderId' => $siblingId,
-                'invoiceId' => $invoiceId,
-                'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
-                'status' => \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
-            ]);
+            $redemptionQuery = $em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
+                ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status')
+                ->setParameter('siblingId', $siblingId)
+                ->setParameter('invoiceId', $invoiceId)
+                ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
+                ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED);
+            $redemptionQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            $redemptions = $redemptionQuery->getQuery()->getResult();
             $snapshots = [];
             foreach ($redemptions as $redemption) {
                 $promo = $redemption->getPromo();
@@ -5429,6 +5483,7 @@ class Service implements InjectionAwareInterface
                 $productService->releaseCheckoutPromoRedemptions($sibling, $promo, 'required_product_deleted', $invoice);
                 $removed += $shares[$promoId];
                 $promoRemoved = true;
+                $releasedFreeSetup = $releasedFreeSetup || $promo->isFreeSetup();
             }
 
             $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
@@ -5438,12 +5493,16 @@ class Service implements InjectionAwareInterface
 
             $removed = round(min($removed, $discount), 2);
 
+            $remainingFreeSetup = false;
             if ($promoRemoved) {
-                $remainingRedemptions = $redemptionRepository->findBy([
-                    'clientOrderId' => $siblingId,
-                    'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
-                    'status' => [\Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED, \Box\Mod\Product\Entity\PromoRedemption::STATUS_COMMITTED],
-                ], ['id' => 'ASC']);
+                $remainingQuery = $em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
+                    ->where('r.clientOrderId = :siblingId AND r.phase = :phase AND r.status IN (:statuses)')
+                    ->setParameter('siblingId', $siblingId)
+                    ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
+                    ->setParameter('statuses', [\Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED, \Box\Mod\Product\Entity\PromoRedemption::STATUS_COMMITTED], \Doctrine\DBAL\ArrayParameterType::STRING)
+                    ->orderBy('r.id', 'ASC');
+                $remainingQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+                $remainingRedemptions = $remainingQuery->getQuery()->getResult();
                 $remainingPromos = [];
                 foreach ($remainingRedemptions as $remainingRedemption) {
                     $remainingPromo = $remainingRedemption->getPromo();
@@ -5464,6 +5523,41 @@ class Service implements InjectionAwareInterface
                     $sibling->setPromoId($primaryId);
                     $sibling->setPromoRecurring($remainingPromos[$primaryId]->isRecurring());
                     $sibling->setPromoUsed(1);
+                }
+
+                foreach ($remainingPromos as $remainingPromo) {
+                    $remainingFreeSetup = $remainingFreeSetup || $remainingPromo->isFreeSetup();
+                }
+            }
+
+            // A released free-setup promotion also granted the setup waiver on
+            // the separate service line. Restore it when no remaining
+            // promotion still grants free setup, so releasing the reservation
+            // does not leave its benefit behind.
+            if ($promoRemoved && $releasedFreeSetup && !$remainingFreeSetup) {
+                $waiverBase = (float) ($sibling->getConfig()['discount_setup'] ?? 0);
+                $currencyCode = (string) ($sibling->getCurrency() ?? $invoice->getCurrency() ?? '');
+                $currency = $currencyCode !== '' ? $this->di['mod_service']('Currency')->getCurrencyRepository()->findOneByCode($currencyCode) : null;
+                if ($waiverBase > 0 && $currency instanceof Currency) {
+                    $waiver = round($waiverBase * $currency->getConversionRate(), 2);
+                    $pastSiblingLine = false;
+                    foreach ($items as $item) {
+                        $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
+                        if (!$pastSiblingLine) {
+                            $pastSiblingLine = $item->getType() === InvoiceItem::TYPE_ORDER && $linkedId === $siblingId;
+
+                            continue;
+                        }
+                        if ($item->getType() === InvoiceItem::TYPE_ORDER) {
+                            break;
+                        }
+                        if ($item->getUnit() === 'service' && $item->getStatus() === InvoiceItem::STATUS_PENDING_PAYMENT) {
+                            $item->setPrice(round((float) ($item->getPrice() ?? 0) + $waiver, 2));
+                            $em->persist($item);
+
+                            break;
+                        }
+                    }
                 }
             }
 

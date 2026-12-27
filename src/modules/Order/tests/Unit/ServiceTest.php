@@ -4187,6 +4187,7 @@ test('deleteFromOrder removes client_order_meta rows before removing the order',
     $subscriptionService->shouldReceive('assertNoSharedSubscriptionForOrder')->byDefault();
     $subscriptionService->shouldReceive('cancelForOrder')->once()->with($order, false)->andReturn(0);
     $subscriptionService->shouldReceive('removeDependentDiscountsForDeletedOrder')->byDefault();
+    $subscriptionService->shouldReceive('assertNoProcessingPendingPayment')->byDefault();
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -5530,6 +5531,7 @@ test('order deletion coordinates backend and gateway failures before local clean
     $subscriptions = Mockery::mock(Box\Mod\Invoice\ServiceSubscription::class);
     $subscriptions->shouldReceive('assertNoSharedSubscriptionForOrder')->byDefault();
     $subscriptions->shouldReceive('removeDependentDiscountsForDeletedOrder')->byDefault();
+    $subscriptions->shouldReceive('assertNoProcessingPendingPayment')->byDefault();
     $subscriptions->shouldReceive('cancelForOrder')->with($order, $force)->andReturnUsing(function () use (&$calls, &$gatewayFails, $force): int {
         $calls[] = 'gateway';
         if ($gatewayFails && !$force) {
