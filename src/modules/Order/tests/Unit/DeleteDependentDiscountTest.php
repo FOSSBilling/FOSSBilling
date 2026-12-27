@@ -697,6 +697,11 @@ test('deleting the required order also restores a waived setup fee granted by th
         ->and($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$invoice->getId()]))->toBe(20.0)
         ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(100.0);
+
+    $prizeId = $prize->getId();
+    $em->clear();
+    expect($context['service']->deleteFromOrder($em->find(Order::class, $prizeId)))->toBeTrue()
+        ->and((int) $connection->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$invoice->getId()]))->toBe(0);
 });
 
 test('a setup-only gated promotion is released and its waiver restored', function (): void {
