@@ -2988,7 +2988,7 @@ class Service implements InjectionAwareInterface
             return $promo->isFreeSetup();
         }
 
-        $product = $this->findProductById((int) $order->getProductId());
+        $product = $this->findProductById($order->getProductId());
 
         return $this->isPromoApplicableToProduct($promo, $product, $order->getConfig() ?? []);
     }
