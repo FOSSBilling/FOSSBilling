@@ -17,5 +17,7 @@ class Patch165 implements PatchInterface
         if (!$patcher->tableHasColumn('invoice', 'issue_notification_not_before')) {
             $patcher->executeSql('ALTER TABLE `invoice` ADD COLUMN `issue_notification_not_before` DATETIME NULL');
         }
+
+        $patcher->initializePendingInvoiceNotificationExpiry();
     }
 }

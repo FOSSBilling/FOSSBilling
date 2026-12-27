@@ -486,6 +486,88 @@ test('manual notification batch still honors a held renewal deadline', function 
         ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($notBefore->format('Y-m-d H:i:s'));
 });
 
+test('renewal notification batch keeps holds when the send time lookup fails', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $notBefore = (new DateTimeImmutable())->modify('+1 hour');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore($notBefore);
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $service->shouldNotReceive('notifyDeferredInvoiceIssued');
+    $di = $service->getDi();
+    $di['is_cron'] = true;
+    $baseModService = $di['mod_service'];
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_renewal_send_time', '')->andThrow(new RuntimeException('settings unavailable'));
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $module === 'system' && $sub === ''
+        ? $systemService
+        : $baseModService($module, $sub));
+
+    $service->doBatchDeliverIssuedNotifications();
+
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8)
+        ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($notBefore->format('Y-m-d H:i:s'));
+});
+
+test('notification delivery rechecks a cleared send time after restoring it', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $notBefore = (new DateTimeImmutable())->modify('+1 hour');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore($notBefore);
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $service->shouldNotReceive('sendIssuedInvoiceEmail');
+    $di = $service->getDi();
+    $di['is_cron'] = true;
+    $baseModService = $di['mod_service'];
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_renewal_send_time', '')->twice()->andReturn('', '09:00');
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $module === 'system' && $sub === ''
+        ? $systemService
+        : $baseModService($module, $sub));
+
+    $service->doBatchDeliverIssuedNotifications();
+
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8)
+        ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($notBefore->format('Y-m-d H:i:s'));
+});
+
+test('notification delivery fails closed when the release recheck cannot read settings', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $notBefore = (new DateTimeImmutable())->modify('+1 hour');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore($notBefore);
+    $em->persist($invoice);
+    $em->flush();
+    $service = gatewayDepositTestService($em);
+    $service->shouldNotReceive('sendIssuedInvoiceEmail');
+    $di = $service->getDi();
+    $di['is_cron'] = true;
+    $baseModService = $di['mod_service'];
+    $calls = 0;
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_renewal_send_time', '')->twice()->andReturnUsing(function () use (&$calls): string {
+        if (++$calls === 1) {
+            return '';
+        }
+
+        throw new RuntimeException('settings unavailable');
+    });
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $module === 'system' && $sub === ''
+        ? $systemService
+        : $baseModService($module, $sub));
+
+    $service->doBatchDeliverIssuedNotifications();
+
+    expect((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8)
+        ->and($em->getConnection()->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($notBefore->format('Y-m-d H:i:s'));
+});
+
 test('notification delivery derives email-only mode after refreshing under lock', function (): void {
     [, $em, $client] = receiptTestContext();
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)

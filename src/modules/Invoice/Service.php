@@ -2226,9 +2226,17 @@ class Service implements InjectionAwareInterface
             $notBefore = $invoice->getIssueNotificationNotBefore();
             if ($notBefore !== null) {
                 $emailOnly = ($invoice->getIssueNotificationState() & 8) !== 0;
-            }
-            if (!$ignoreNotBefore && $notBefore !== null && $notBefore > new \DateTimeImmutable()) {
-                return;
+                if ($notBefore > new \DateTimeImmutable()) {
+                    // Recheck the release decision under the invoice lock: a
+                    // batch may have observed a cleared setting before an
+                    // operator restored it, or the settings read may now fail.
+                    if ($ignoreNotBefore && !$this->isRenewalInvoiceSendTimeReleased()) {
+                        $ignoreNotBefore = false;
+                    }
+                    if (!$ignoreNotBefore) {
+                        return;
+                    }
+                }
             }
             if ($retryCredit && !$invoice->isSubscriptionPaymentDraft() && ($invoice->getIssueNotificationState() & 3) === 1 && $invoice->getStatus() === Invoice::STATUS_UNPAID) {
                 $this->tryPayWithCredits($invoice);
@@ -2279,7 +2287,7 @@ class Service implements InjectionAwareInterface
         $invoiceIds = array_map(static fn (Invoice $invoice): int => (int) $invoice->getId(), $invoices);
         $now = new \DateTimeImmutable();
         $holdScheduledNotifications = $invoiceIds !== []
-            && $this->hasRenewalInvoiceSendTime();
+            && !$this->isRenewalInvoiceSendTimeReleased();
         foreach ($invoiceIds as $invoiceId) {
             try {
                 // A prior failure may have replaced the manager and detached the selection.
@@ -7077,14 +7085,27 @@ class Service implements InjectionAwareInterface
         return $now->setTime($hour, $minute);
     }
 
-    private function hasRenewalInvoiceSendTime(): bool
+    /**
+     * Whether a held renewal notification may be released early.
+     * Only a successfully read empty/invalid setting releases a hold; a
+     * lookup failure keeps existing deadlines in force.
+     */
+    private function isRenewalInvoiceSendTimeReleased(): bool
     {
-        return $this->getConfiguredSendTime('invoice_renewal_send_time') !== null;
+        try {
+            return $this->readConfiguredSendTime('invoice_renewal_send_time') === null;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private function isSendTimeReached(string $param, ?\DateTimeImmutable $now): bool
     {
-        $configured = $this->getConfiguredSendTime($param);
+        try {
+            $configured = $this->readConfiguredSendTime($param);
+        } catch (\Throwable) {
+            return true;
+        }
         if ($configured === null) {
             return true;
         }
@@ -7099,11 +7120,21 @@ class Service implements InjectionAwareInterface
     private function getConfiguredSendTime(string $param): ?array
     {
         try {
-            $systemService = $this->di['mod_service']('system');
-            $configured = $systemService->getParamValue($param, '');
+            return $this->readConfiguredSendTime($param);
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * @return array{int, int}|null
+     *
+     * @throws \Throwable when the setting cannot be read
+     */
+    private function readConfiguredSendTime(string $param): ?array
+    {
+        $systemService = $this->di['mod_service']('system');
+        $configured = $systemService->getParamValue($param, '');
 
         $configured = trim((string) ($configured ?? ''));
         if ($configured === '' || !preg_match('/^(\d{1,2}):(\d{2})$/', $configured, $matches)) {

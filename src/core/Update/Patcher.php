@@ -439,6 +439,7 @@ class Patcher implements InjectionAwareInterface
             try {
                 $result = SchemaSynchronizer::syncEntities($entityManager, $eagerEntityClasses);
                 $this->migrateClientGroupMemberships($connection);
+                $this->initializePendingInvoiceNotificationExpiry();
             } catch (\Throwable $e) {
                 // The structural sync and the membership copy can fail for
                 // reasons unrelated to product categories. Remember the failure
@@ -689,13 +690,70 @@ class Patcher implements InjectionAwareInterface
 
     public function computeInvoiceHashExpiration(): ?string
     {
-        $value = $this->fetchOne("SELECT value FROM setting WHERE param = 'invoice_hash_lifetime_days'");
+        return $this->computeHashExpiration($this->fetchOne("SELECT value FROM setting WHERE param = 'invoice_hash_lifetime_days'"));
+    }
+
+    private function computeHashExpiration(mixed $value): ?string
+    {
         $days = is_string($value) && $value !== '' ? (int) $value : 90;
         if ($days <= 0) {
             return null;
         }
 
         return date('Y-m-d H:i:s', strtotime("+{$days} days"));
+    }
+
+    /**
+     * One-time compatibility stamp for invoices that already had a pending,
+     * unsent notification before link expiry moved into the issuance
+     * transaction. Runs from Patch165 on MySQL and from syncPortableSchema()
+     * on every driver; a private marker keeps reruns from extending expiry
+     * again. Modern hashes preserved by ensureValidHash() get the current
+     * policy's expiry stamped here; missing/legacy hashes are regenerated
+     * with an expiry by ensureValidHash() on their next read.
+     */
+    public function initializePendingInvoiceNotificationExpiry(): void
+    {
+        $marker = 'invoice_pending_notification_expiry_initialized';
+        $connection = $this->getDbalConnection();
+
+        if ($connection !== null) {
+            if ($this->fetchSettingValue($marker, $connection) !== false) {
+                return;
+            }
+            if (!DbCompat::tableHasColumn($connection, 'invoice', 'issue_notification_state')
+                || !DbCompat::tableHasColumn($connection, 'invoice', 'hash_expires_at')) {
+                return;
+            }
+
+            $expires = $this->computeHashExpiration($this->fetchSettingValue('invoice_hash_lifetime_days', $connection));
+            $connection->transactional(function (\Doctrine\DBAL\Connection $connection) use ($marker, $expires): void {
+                $connection->executeStatement(
+                    'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2)',
+                    ['expires' => $expires]
+                );
+                $this->insertPrivateSetting($marker, '1', $connection);
+            });
+
+            return;
+        }
+
+        if (!$this->di instanceof \Pimple\Container || !$this->di->offsetExists('pdo')) {
+            return;
+        }
+        if ($this->fetchSettingValue($marker) !== false) {
+            return;
+        }
+        if (!$this->tableHasColumn('invoice', 'issue_notification_state')
+            || !$this->tableHasColumn('invoice', 'hash_expires_at')) {
+            return;
+        }
+
+        $this->executeSql(
+            'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2)',
+            ['expires' => $this->computeInvoiceHashExpiration()]
+        );
+        $this->insertPrivateSetting($marker, '1');
     }
 
     public function getTableColumns(string $table): array
