@@ -80,6 +80,34 @@ function dependentDiscountContext(): array
     $invoiceService = new Box\Mod\Invoice\Service();
     $invoiceService->setDi($di);
 
+    $authService = new class {
+        public bool $adminLoggedIn = false;
+
+        public function isAdminLoggedIn(): bool
+        {
+            return $this->adminLoggedIn;
+        }
+    };
+
+    $staffService = new class {
+        public bool $allowInvoice = true;
+        public bool $allowPromos = true;
+
+        public function checkPermissionsAndThrowException(string $module, ?string $key = null, mixed $constraint = null, mixed $member = null): void
+        {
+            $allowed = match ([$module, $key]) {
+                ['invoice', 'manage_invoices'] => $this->allowInvoice,
+                ['product', 'manage_promos'] => $this->allowPromos,
+                default => true,
+            };
+            if (!$allowed) {
+                throw new FOSSBilling\Core\Exception\InformationException('You need the "' . $module . '.' . $key . '" permission to perform this action', [], 403);
+            }
+        }
+    };
+
+    $di['auth'] = $authService;
+
     $currencyService = new class {
         public function getCurrencyRepository(): object
         {
@@ -99,11 +127,12 @@ function dependentDiscountContext(): array
         'invoice/' => $invoiceService,
         'product/' => $productService,
         'currency/' => $currencyService,
+        'staff/' => $staffService,
         'system/' => $system,
         default => throw new RuntimeException('Unexpected module service ' . $name . '/' . $sub),
     });
 
-    return compact('connection', 'em', 'service', 'subscription');
+    return ['connection' => $connection, 'em' => $em, 'service' => $service, 'subscription' => $subscription, 'auth' => $authService, 'staff' => $staffService];
 }
 
 function dependentDiscountOrder(EntityManager $em, array $attributes): Order
@@ -649,7 +678,7 @@ test('deleting the required order also restores a waived setup fee granted by th
     $prize = dependentDiscountOrder($em, [
         'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
         'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
-        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20],
+        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20, 'setup_price_invoice' => 20],
     ]);
     $invoice = dependentDiscountInvoice($em, [
         ['order' => $gate, 'price' => 200],
@@ -685,7 +714,7 @@ test('a setup-only gated promotion is released and its waiver restored', functio
     $prize = dependentDiscountOrder($em, [
         'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
         'PromoId' => $promo->getId(), 'PromoUsed' => 1,
-        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20],
+        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20, 'setup_price_invoice' => 20],
     ]);
     $invoice = dependentDiscountInvoice($em, [
         ['order' => $gate, 'price' => 200],
@@ -722,7 +751,7 @@ test('a waived setup fee is restored even when free setup is disabled after chec
     $prize = dependentDiscountOrder($em, [
         'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
         'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
-        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20],
+        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20, 'setup_price_invoice' => 20],
     ]);
     $invoice = dependentDiscountInvoice($em, [
         ['order' => $gate, 'price' => 200],
@@ -742,6 +771,40 @@ test('a waived setup fee is restored even when free setup is disabled after chec
     $em->clear();
     expect($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$invoice->getId()]))->toBe(20.0);
+});
+
+test('a staff-repriced setup line is left alone when the waiver is restored', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    $promo = dependentDiscountPromo($em, 'PRIZE100', [(int) $gateProduct->getId()]);
+    $promo->setFreeSetup(true);
+    $em->flush();
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 200, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20, 'setup_price_invoice' => 20],
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 200],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+        ->setUnit('service')->setTitle('PRIZE setup')->setPrice(5)->setQuantity(1)->setTaxed(false)
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
+    $em->flush();
+    $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+
+    expect($context['service']->deleteFromOrder($gate))->toBeTrue();
+
+    $em->clear();
+    expect($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$invoice->getId()]))->toBe(5.0);
 });
 
 test('legacy bundled orders keep their free domain linkage', function (): void {
@@ -769,6 +832,7 @@ test('legacy bundled orders keep their free domain linkage', function (): void {
         ['order' => $hosting, 'price' => 100],
         ['order' => $domain, 'price' => 11.99],
     ], $domain, 11.99);
+    $connection->executeStatement("UPDATE client_order SET created_at = '2026-01-01 10:00:00' WHERE id IN (?, ?)", [$hosting->getId(), $domain->getId()]);
 
     expect($context['service']->deleteFromOrder($hosting))->toBeTrue();
 
@@ -802,10 +866,45 @@ test('unrelated families from different carts do not link a free domain discount
         ['order' => $hosting, 'price' => 100],
         ['order' => $domain, 'price' => 11.99],
     ], $domain, 11.99);
+    $connection->executeStatement("UPDATE client_order SET created_at = '2026-01-01 10:00:00' WHERE id IN (?, ?)", [$hosting->getId(), $domain->getId()]);
 
     expect($context['service']->deleteFromOrder($hosting))->toBeTrue();
 
     $em->clear();
     expect((float) $em->find(Order::class, $domain->getId())->getDiscount())->toBe(11.99)
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-11.99);
+});
+
+test('staff without invoice and promo grants cannot trigger sibling discount cleanup', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    $promo = dependentDiscountPromo($em, 'PRIZE100', [(int) $gateProduct->getId()]);
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 200, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 200],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+    $gateId = $gate->getId();
+    $licenseId = $gate->getServiceId();
+
+    $context['auth']->adminLoggedIn = true;
+    $context['staff']->allowInvoice = false;
+
+    expect(fn () => $context['service']->deleteFromOrder($gate))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'manage_invoices');
+
+    $em->clear();
+    expect($em->find(Order::class, $gateId))->not->toBeNull()
+        ->and($em->find(ServiceLicense::class, $licenseId))->not->toBeNull()
+        ->and((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(80.0);
 });

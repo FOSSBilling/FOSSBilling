@@ -5398,8 +5398,9 @@ class Service implements InjectionAwareInterface
         $siblings = [];
         $siblingQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
             ->where('o.unpaidInvoiceId = :invoiceId')->setParameter('invoiceId', $invoiceId);
-        $siblingQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-        foreach ($siblingQuery->getQuery()->getResult() as $sibling) {
+        $siblingQueryLockingQuery = $siblingQuery->getQuery();
+        $siblingQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        foreach ($siblingQueryLockingQuery->getResult() as $sibling) {
             $siblingId = (int) $sibling->getId();
             if ($siblingId !== $deletedId) {
                 $siblings[$siblingId] = $sibling;
@@ -5408,8 +5409,9 @@ class Service implements InjectionAwareInterface
 
         $itemQuery = $em->createQueryBuilder()->select('i')->from(InvoiceItem::class, 'i')
             ->where('i.invoice = :invoice')->setParameter('invoice', $invoice)->orderBy('i.id', 'ASC');
-        $itemQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-        $items = $itemQuery->getQuery()->getResult();
+        $itemQueryLockingQuery = $itemQuery->getQuery();
+        $itemQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        $items = $itemQueryLockingQuery->getResult();
 
         $linkedIds = [];
         foreach ($items as $item) {
@@ -5425,8 +5427,9 @@ class Service implements InjectionAwareInterface
         if ($linkedIds !== []) {
             $linkedQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
                 ->where('o.id IN (:ids)')->setParameter('ids', $linkedIds, \Doctrine\DBAL\ArrayParameterType::INTEGER);
-            $linkedQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-            foreach ($linkedQuery->getQuery()->getResult() as $linked) {
+            $linkedQueryLockingQuery = $linkedQuery->getQuery();
+            $linkedQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            foreach ($linkedQueryLockingQuery->getResult() as $linked) {
                 $siblings[(int) $linked->getId()] = $linked;
             }
         }
@@ -5488,8 +5491,9 @@ class Service implements InjectionAwareInterface
                 ->setParameter('invoiceId', $invoiceId)
                 ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
                 ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED);
-            $redemptionQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-            $redemptions = $redemptionQuery->getQuery()->getResult();
+            $redemptionQueryLockingQuery = $redemptionQuery->getQuery();
+            $redemptionQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            $redemptions = $redemptionQueryLockingQuery->getResult();
             $snapshots = [];
             $freeSetupSnapshots = [];
             foreach ($redemptions as $redemption) {
@@ -5533,8 +5537,9 @@ class Service implements InjectionAwareInterface
                     ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
                     ->setParameter('statuses', [\Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED, \Box\Mod\Product\Entity\PromoRedemption::STATUS_COMMITTED], \Doctrine\DBAL\ArrayParameterType::STRING)
                     ->orderBy('r.id', 'ASC');
-                $remainingQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-                $remainingRedemptions = $remainingQuery->getQuery()->getResult();
+                $remainingQueryLockingQuery = $remainingQuery->getQuery();
+                $remainingQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+                $remainingRedemptions = $remainingQueryLockingQuery->getResult();
                 $remainingPromos = [];
                 foreach ($remainingRedemptions as $remainingRedemption) {
                     $remainingPromo = $remainingRedemption->getPromo();
@@ -5593,7 +5598,16 @@ class Service implements InjectionAwareInterface
                             break;
                         }
                         if ($item->getUnit() === 'service' && $item->getStatus() === InvoiceItem::STATUS_PENDING_PAYMENT) {
+                            // Only restore the waiver onto the untouched waived
+                            // price recorded at checkout. If staff repriced the
+                            // setup line since, their price stands.
+                            $expectedWaivedPrice = array_key_exists('setup_price_invoice', $config) ? round((float) $config['setup_price_invoice'] - $waiver, 2) : null;
+                            if ($expectedWaivedPrice !== null && round((float) ($item->getPrice() ?? 0), 2) !== $expectedWaivedPrice) {
+                                break;
+                            }
                             $item->setPrice(round((float) ($item->getPrice() ?? 0) + $waiver, 2));
+                            $item->setOrderId($siblingId);
+                            $item->setRelId((string) $siblingId);
                             $em->persist($item);
 
                             break;

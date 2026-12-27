@@ -3091,9 +3091,15 @@ class Service implements InjectionAwareInterface
     {
         $orderId = $this->orderId($order);
         $connection = $this->di['em']->getConnection();
-        // Refuse before the claim is committed or the backend service is
-        // deleted; the locked adjustment rechecks this under the invoice lock.
-        $this->di['mod_service']('Invoice')->assertNoProcessingPendingPayment($order);
+        if ($order->getUnpaidInvoiceId() !== null && $this->di['auth']->isAdminLoggedIn()) {
+            // Releasing a sibling's reservation and changing its invoice
+            // amount is an invoice/promotion adjustment, not order deletion
+            // alone, so staff need the corresponding grants for it. Client
+            // and cron deletions have no admin actor and are not gated here.
+            $staff = $this->di['mod_service']('Staff');
+            $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
+            $staff->checkPermissionsAndThrowException('product', 'manage_promos');
+        }
         $claim = function () use ($order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff): ?string {
             if ($staleUnpaidOnly) {
                 // Settlement and attachment lock the same order row. Check before
@@ -3107,7 +3113,7 @@ class Service implements InjectionAwareInterface
                     return null;
                 }
             } else {
-                $this->di['em']->refresh($order);
+                $this->refreshLockedOrder($order);
             }
 
             $this->di['event_dispatcher']->dispatch(new BeforeAdminOrderDeleteEvent($orderId));
@@ -3119,12 +3125,16 @@ class Service implements InjectionAwareInterface
             if ($state !== null && !$forceDelete) {
                 throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
             }
+            // Payment eligibility is checked under the invoice lock in the
+            // same transaction that records the claim, so a clearing payment
+            // cannot be recorded between the check and the durable hold.
+            $this->di['mod_service']('Invoice')->assertNoProcessingPendingPayment($order);
             DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);
 
             return DeletionRecovery::STARTED;
         };
 
-        $state = $staleUnpaidOnly ? $connection->transactional($claim) : $claim();
+        $state = $connection->transactional($claim);
         if ($state === null) {
             return false;
         }

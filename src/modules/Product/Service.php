@@ -2973,6 +2973,26 @@ class Service implements InjectionAwareInterface
         $this->di['em']->flush();
     }
 
+    /**
+     * Whether the promotion's free-setup benefit applies to this order at
+     * checkout time, based on product and period applicability rather than
+     * the promotion's global flag alone.
+     */
+    private function isFreeSetupApplicableToOrder(Promo $promo, ?Order $order): bool
+    {
+        if (!$promo->isFreeSetup()) {
+            return false;
+        }
+
+        if ($order === null || $order->getProductId() === null) {
+            return $promo->isFreeSetup();
+        }
+
+        $product = $this->findProductById((int) $order->getProductId());
+
+        return $this->isPromoApplicableToProduct($promo, $product, $order->getConfig() ?? []);
+    }
+
     private function newPromoRedemption(
         Promo $promo,
         Client $client,
@@ -2999,7 +3019,7 @@ class Service implements InjectionAwareInterface
             ->setDiscountAmount($discountAmount)
             ->setCurrency($currency)
             ->setRequiredProductIds($this->getPromoRequiredProducts($promo))
-            ->setFreeSetup($promo->isFreeSetup());
+            ->setFreeSetup($this->isFreeSetupApplicableToOrder($promo, $order));
         $redemption->setCreatedAt($dateTime);
         $redemption->setUpdatedAt(clone $dateTime);
         if ($status === PromoRedemption::STATUS_COMMITTED) {
