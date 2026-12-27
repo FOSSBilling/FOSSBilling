@@ -537,6 +537,7 @@
     "promo_redemption.created_at",
     "promo_redemption.currency",
     "promo_redemption.discount_amount",
+    "promo_redemption.free_setup",
     "promo_redemption.id",
     "promo_redemption.invoice_id",
     "promo_redemption.phase",

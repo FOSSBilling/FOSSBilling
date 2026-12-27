@@ -72,7 +72,7 @@ function deletionRecoveryContext(?string $databasePath = null): array
         {
         }
 
-        public function assertNoProcessingPendingPayment(int $invoiceId): void
+        public function assertNoProcessingPendingPayment(Order $order): void
         {
         }
 

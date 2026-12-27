@@ -5281,17 +5281,46 @@ class Service implements InjectionAwareInterface
         return $amount;
     }
 
-    public function assertNoProcessingPendingPayment(int $invoiceId): void
+    public function assertNoProcessingPendingPayment(Order $order): void
     {
         $em = $this->di['em'];
-        $em->wrapInTransaction(function () use ($em, $invoiceId): void {
+        $em->wrapInTransaction(function () use ($em, $order): void {
             /** @var InvoiceRepository $invoiceRepository */
             $invoiceRepository = $em->getRepository(Invoice::class);
-            if ($invoiceRepository->lockAndGetStatus($invoiceId) !== Invoice::STATUS_UNPAID) {
+
+            $invoiceId = $order->getUnpaidInvoiceId();
+            if ($invoiceId === null) {
                 return;
             }
 
-            $this->throwIfProcessingPendingPayment($invoiceId);
+            for ($attempt = 0; $attempt < 4; ++$attempt) {
+                $status = $invoiceRepository->lockAndGetStatus($invoiceId);
+                if ($status === Invoice::STATUS_PAID) {
+                    return;
+                }
+
+                // Revalidate the linkage under the invoice lock so a reissue
+                // committed after the caller loaded the order is followed to
+                // the replacement invoice instead of checking the canceled
+                // original.
+                $em->refresh($order, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+                $currentInvoiceId = $order->getUnpaidInvoiceId();
+                if ($currentInvoiceId === null) {
+                    return;
+                }
+                if ($currentInvoiceId !== $invoiceId) {
+                    $invoiceId = $currentInvoiceId;
+
+                    continue;
+                }
+                if ($status !== Invoice::STATUS_UNPAID) {
+                    return;
+                }
+
+                $this->throwIfProcessingPendingPayment($invoiceId);
+
+                return;
+            }
         });
     }
 
@@ -5378,7 +5407,7 @@ class Service implements InjectionAwareInterface
         }
 
         $itemQuery = $em->createQueryBuilder()->select('i')->from(InvoiceItem::class, 'i')
-            ->where('i.invoice = :invoice')->setParameter('invoice', $invoice);
+            ->where('i.invoice = :invoice')->setParameter('invoice', $invoice)->orderBy('i.id', 'ASC');
         $itemQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
         $items = $itemQuery->getQuery()->getResult();
 
@@ -5416,10 +5445,11 @@ class Service implements InjectionAwareInterface
         $productService = $this->di['mod_service']('Product');
 
         foreach ($siblings as $siblingId => $sibling) {
+            // A promotion can grant only a setup waiver, leaving the order
+            // discount and discount line at zero; redemptions are therefore
+            // reconciled independently of a positive product discount, and
+            // the discount line is only adjusted when one exists.
             $discount = (float) ($sibling->getDiscount() ?? 0);
-            if ($discount <= 0) {
-                continue;
-            }
 
             $line = null;
             foreach ($items as $item) {
@@ -5432,9 +5462,6 @@ class Service implements InjectionAwareInterface
 
                     break;
                 }
-            }
-            if (!$line instanceof InvoiceItem || $line->getStatus() !== InvoiceItem::STATUS_PENDING_PAYMENT) {
-                continue;
             }
 
             $isCheckoutLine = false;
@@ -5464,6 +5491,7 @@ class Service implements InjectionAwareInterface
             $redemptionQuery->getQuery()->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             $redemptions = $redemptionQuery->getQuery()->getResult();
             $snapshots = [];
+            $freeSetupSnapshots = [];
             foreach ($redemptions as $redemption) {
                 $promo = $redemption->getPromo();
                 if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
@@ -5473,6 +5501,7 @@ class Service implements InjectionAwareInterface
                 $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
                 $promos[$promoId] = $promo;
                 $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
+                $freeSetupSnapshots[$promoId] ??= $redemption->getFreeSetup();
             }
             foreach ($promos as $promoId => $promo) {
                 // Judge the condition by the requirements recorded at checkout
@@ -5486,7 +5515,7 @@ class Service implements InjectionAwareInterface
                 $productService->releaseCheckoutPromoRedemptions($sibling, $promo, 'required_product_deleted', $invoice);
                 $removed += $shares[$promoId];
                 $promoRemoved = true;
-                $releasedFreeSetup = $releasedFreeSetup || $promo->isFreeSetup();
+                $releasedFreeSetup = $releasedFreeSetup || ($freeSetupSnapshots[$promoId] ?? $promo->isFreeSetup());
             }
 
             $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
@@ -5511,7 +5540,7 @@ class Service implements InjectionAwareInterface
                     $remainingPromo = $remainingRedemption->getPromo();
                     if ($remainingPromo instanceof \Box\Mod\Product\Entity\Promo) {
                         $remainingPromos[(int) $remainingPromo->getId()] = $remainingPromo;
-                        $remainingFreeSetup = $remainingFreeSetup || $remainingPromo->isFreeSetup();
+                        $remainingFreeSetup = $remainingFreeSetup || ($remainingRedemption->getFreeSetup() ?? $remainingPromo->isFreeSetup());
                     }
                 }
 
@@ -5535,11 +5564,23 @@ class Service implements InjectionAwareInterface
             // promotion still grants free setup, so releasing the reservation
             // does not leave its benefit behind.
             if ($promoRemoved && $releasedFreeSetup && !$remainingFreeSetup) {
-                $waiverBase = (float) ($sibling->getConfig()['discount_setup'] ?? 0);
-                $currencyCode = (string) ($sibling->getCurrency() ?? $invoice->getCurrency() ?? '');
-                $currency = $currencyCode !== '' ? $this->di['mod_service']('Currency')->getCurrencyRepository()->findOneByCode($currencyCode) : null;
-                if ($waiverBase > 0 && $currency instanceof Currency) {
-                    $waiver = round($waiverBase * $currency->getConversionRate(), 2);
+                $config = $sibling->getConfig() ?? [];
+                $waiverBase = (float) ($config['discount_setup'] ?? 0);
+                // Prefer the waiver amount persisted in invoice currency at
+                // checkout; fall back to converting the base-currency value
+                // at the current rate for orders recorded before it existed.
+                $storedWaiver = $config['discount_setup_invoice'] ?? null;
+                $waiver = 0.0;
+                if ($storedWaiver !== null) {
+                    $waiver = round((float) $storedWaiver, 2);
+                } elseif ($waiverBase > 0) {
+                    $currencyCode = (string) ($sibling->getCurrency() ?? $invoice->getCurrency() ?? '');
+                    $currency = $currencyCode !== '' ? $this->di['mod_service']('Currency')->getCurrencyRepository()->findOneByCode($currencyCode) : null;
+                    if ($currency instanceof Currency) {
+                        $waiver = round($waiverBase * $currency->getConversionRate(), 2);
+                    }
+                }
+                if ($waiver > 0) {
                     $pastSiblingLine = false;
                     foreach ($items as $item) {
                         $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
@@ -5572,12 +5613,14 @@ class Service implements InjectionAwareInterface
             $sibling->setDiscount(max(0.0, $discount - $removed));
             $em->persist($sibling);
 
-            $newPrice = (float) ($line->getPrice() ?? 0) + $removed;
-            if ($newPrice >= 0) {
-                $em->remove($line);
-            } else {
-                $line->setPrice($newPrice);
-                $em->persist($line);
+            if ($line instanceof InvoiceItem && $line->getStatus() === InvoiceItem::STATUS_PENDING_PAYMENT) {
+                $newPrice = (float) ($line->getPrice() ?? 0) + $removed;
+                if ($newPrice >= 0) {
+                    $em->remove($line);
+                } else {
+                    $line->setPrice($newPrice);
+                    $em->persist($line);
+                }
             }
         }
 

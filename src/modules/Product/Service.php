@@ -2998,7 +2998,8 @@ class Service implements InjectionAwareInterface
             ->setStatus($status)
             ->setDiscountAmount($discountAmount)
             ->setCurrency($currency)
-            ->setRequiredProductIds($this->getPromoRequiredProducts($promo));
+            ->setRequiredProductIds($this->getPromoRequiredProducts($promo))
+            ->setFreeSetup($promo->isFreeSetup());
         $redemption->setCreatedAt($dateTime);
         $redemption->setUpdatedAt(clone $dateTime);
         if ($status === PromoRedemption::STATUS_COMMITTED) {
@@ -3516,8 +3517,30 @@ class Service implements InjectionAwareInterface
         }
 
         $groupId = $domainOrder->getGroupId();
-        if ($groupId === null || $groupId === '' || $groupId !== $hostingOrder->getGroupId()) {
+        $hostingGroupId = $hostingOrder->getGroupId();
+        if ($groupId === null || $groupId === '' || $hostingGroupId === null || $hostingGroupId === '') {
             return false;
+        }
+
+        if ($groupId !== $hostingGroupId) {
+            // Carts persisted before family stamping assigned bundled hosting
+            // and domain rows separate groups from the same cart. Their
+            // orders share the cart id prefix and checkout timestamp,
+            // unlike unrelated families from different checkouts.
+            if ((int) $domainOrder->getClientId() !== (int) $hostingOrder->getClientId()) {
+                return false;
+            }
+
+            $domainCreatedAt = $domainOrder->getCreatedAt();
+            $hostingCreatedAt = $hostingOrder->getCreatedAt();
+            if ($domainCreatedAt === null || $hostingCreatedAt === null
+                || $domainCreatedAt->format('Y-m-d H:i:s') !== $hostingCreatedAt->format('Y-m-d H:i:s')) {
+                return false;
+            }
+
+            if (!preg_match('/^(\d+)_\d+$/', $groupId, $domainMatch) || !preg_match('/^(\d+)_\d+$/', $hostingGroupId, $hostingMatch) || $domainMatch[1] !== $hostingMatch[1]) {
+                return false;
+            }
         }
 
         $sld = (string) ($domainConfig[$action . '_sld'] ?? '');

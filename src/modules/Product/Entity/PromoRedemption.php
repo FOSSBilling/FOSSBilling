@@ -72,6 +72,10 @@ class PromoRedemption implements ArrayInterface, TimestampInterface
     #[ORM\Column(name: 'required_product_ids', type: \Doctrine\DBAL\Types\Types::JSON, nullable: true)]
     private ?array $requiredProductIds = null;
 
+    /** Whether the promotion granted free setup when this redemption was created; null on rows recorded before the snapshot existed. */
+    #[ORM\Column(name: 'free_setup', type: \Doctrine\DBAL\Types\Types::BOOLEAN, nullable: true)]
+    private ?bool $freeSetup = null;
+
     #[ORM\Column(name: 'committed_at', type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $committedAt = null;
 
@@ -210,6 +214,18 @@ class PromoRedemption implements ArrayInterface, TimestampInterface
     public function setRequiredProductIds(?array $requiredProductIds): self
     {
         $this->requiredProductIds = $requiredProductIds;
+
+        return $this;
+    }
+
+    public function getFreeSetup(): ?bool
+    {
+        return $this->freeSetup;
+    }
+
+    public function setFreeSetup(?bool $freeSetup): self
+    {
+        $this->freeSetup = $freeSetup;
 
         return $this;
     }

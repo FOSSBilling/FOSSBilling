@@ -3091,12 +3091,9 @@ class Service implements InjectionAwareInterface
     {
         $orderId = $this->orderId($order);
         $connection = $this->di['em']->getConnection();
-        $unpaidInvoiceId = $order->getUnpaidInvoiceId();
-        if ($unpaidInvoiceId !== null) {
-            // Refuse before the claim is committed or the backend service is
-            // deleted; the locked adjustment rechecks this under the invoice lock.
-            $this->di['mod_service']('Invoice')->assertNoProcessingPendingPayment($unpaidInvoiceId);
-        }
+        // Refuse before the claim is committed or the backend service is
+        // deleted; the locked adjustment rechecks this under the invoice lock.
+        $this->di['mod_service']('Invoice')->assertNoProcessingPendingPayment($order);
         $claim = function () use ($order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff): ?string {
             if ($staleUnpaidOnly) {
                 // Settlement and attachment lock the same order row. Check before

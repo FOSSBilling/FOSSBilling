@@ -1215,6 +1215,12 @@ class Service implements InjectionAwareInterface
                     $order->setDiscount($item['discount_price'] * $currency->getConversionRate());
                     $order->setStatus(Order::STATUS_PENDING_SETUP);
                     $order->setNotes($item['notes'] ?? null);
+                    if ((float) ($item['discount_setup'] ?? 0) > 0) {
+                        // Persist the setup waiver in invoice currency at the
+                        // checkout rate so later rate changes cannot alter
+                        // the amount written off here.
+                        $item['discount_setup_invoice'] = round((float) $item['discount_setup'] * $currency->getConversionRate(), 2);
+                    }
                     $order->setConfig($item);
                     $this->di['em']->persist($order);
                     $this->di['em']->flush();
