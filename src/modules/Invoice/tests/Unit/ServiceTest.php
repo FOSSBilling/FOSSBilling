@@ -2819,6 +2819,41 @@ test('typed invoice issue listener emails an unpaid invoice', function (): void 
     $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(14));
 });
 
+test('expired invoice link uses the authenticated invoice route in the created email', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 15]);
+    $invoice->setHashExpiresAt(new DateTimeImmutable('-1 day'));
+    $invoiceData = ['id' => 15, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(15)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
+        && $email['code'] === 'mod_invoice_created'
+        && $email['invoice'] === $invoiceData
+        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
+
+    $url = Mockery::mock(FOSSBilling\Core\Url::class);
+    $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+    $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
+    $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(15));
+});
+
 test('created invoice email respects or bypasses the held deadline by event flag', function (bool $ignoreNotBefore): void {
     $invoice = createEntity(Invoice::class, ['id' => 16]);
     $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('+1 hour'));

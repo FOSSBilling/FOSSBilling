@@ -13,13 +13,34 @@ function invoiceReviewTemplate(string $fragment): Environment
     $twig = new Environment(new ArrayLoader(['fragment' => $fragment]), ['strict_variables' => true, 'autoescape' => 'html']);
     $twig->addFilter(new TwigFilter('trans', static fn (string $text, array $parameters = []): string => strtr($text, $parameters)));
     $twig->addFilter(new TwigFilter('format_currency', static fn (float|int|string $amount, string $currency): string => $currency . ' ' . number_format((float) $amount, 2)));
+    $twig->addFilter(new TwigFilter('format_date', static fn (mixed $date): string => (string) $date));
     $twig->addFilter(new TwigFilter('api_url', static fn (string $path, ?array $query = null, ?string $role = null): string => '/api/' . $path));
-    $twig->addFilter(new TwigFilter('url', static fn (string $path, ?array $query = null): string => '/' . $path));
+    $twig->addFilter(new TwigFilter('url', static fn (string $path, ?array $query = null, ?string $area = null): string => '/' . $path));
     $twig->addFunction(new TwigFunction('fb_api_form', static fn (array $options): string => ''));
     $twig->addFunction(new TwigFunction('fb_api_link', static fn (array $options): string => isset($options['href']) ? 'href="' . htmlspecialchars($options['href']) . '"' : '', ['is_safe' => ['html']]));
 
     return $twig;
 }
+
+test('created invoice email uses the authenticated route when the guest link expired', function (bool $expired): void {
+    $source = (new Filesystem())->readFile(PATH_MODS . '/Invoice/templates/email/mod_invoice_created.html.twig');
+    $start = strpos($source, '{% block content %}') + strlen('{% block content %}');
+    $end = strrpos($source, '{% endblock %}');
+    $html = invoiceReviewTemplate(substr($source, $start, $end - $start))->render('fragment', [
+        'invoice_url' => $expired ? 'https://billing.example/invoice' : '',
+        'invoice' => ['id' => 1, 'hash' => 'abc123', 'total' => 25, 'balance_due' => 25, 'currency' => 'USD', 'created_at' => '', 'due_at' => ''],
+        'c' => ['first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test'],
+        'guest' => ['system_email' => ['signature' => '']],
+        'default_currency' => 'USD',
+    ]);
+    if ($expired) {
+        expect($html)->toContain('href=\'https://billing.example/invoice\'')
+            ->and($html)->not->toContain('/invoice/abc123')->not->toContain('/invoice/pdf/abc123');
+    } else {
+        expect($html)->toContain('/invoice/abc123')
+            ->and($html)->toContain('/invoice/pdf/abc123');
+    }
+})->with([true, false]);
 
 test('invoice credit removal renders exactly one working API href', function (): void {
     $source = (new Filesystem())->readFile(PATH_MODS . '/Invoice/templates/admin/mod_invoice_invoice.html.twig');

@@ -706,7 +706,13 @@ class Service implements InjectionAwareInterface
                     && ($invoice['status'] ?? null) === Invoice::STATUS_UNPAID
                     && isset($invoice['client']['id'])
                 ) {
-                    $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id']);
+                    $extraVars = [];
+                    if ($this->isHashExpired($invoiceModel)) {
+                        // Recovered notices can outlive the guest link. Point them
+                        // at the signed-in invoice list instead of an expired hash.
+                        $extraVars['invoice_url'] = $this->di['url']->link('invoice');
+                    }
+                    $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id'], $extraVars);
                 }
                 if ($event->retryOnFailure) {
                     $invoiceModel->setIssueNotificationState($invoiceModel->getIssueNotificationState() | 4);
@@ -2023,9 +2029,17 @@ class Service implements InjectionAwareInterface
             if (!$invoice->isIssued()) {
                 $invoice->setIssueNotificationState(!empty($data['deferred_issue_use_credits']) && !$invoice->isSubscriptionPaymentDraft() ? 1 : 2);
                 if (!empty($data['defer_renewal_notification'])) {
-                    $notBefore = $this->getRenewalInvoiceNotificationNotBefore();
-                    if ($notBefore instanceof \DateTimeImmutable) {
-                        $invoice->setIssueNotificationNotBefore($notBefore);
+                    try {
+                        $notBefore = $this->getRenewalInvoiceNotificationNotBefore();
+                        if ($notBefore instanceof \DateTimeImmutable) {
+                            $invoice->setIssueNotificationNotBefore($notBefore);
+                        }
+                    } catch (\Throwable) {
+                        // Keep the policy unresolved rather than treating a read
+                        // failure as an empty setting. The anchor lets a later
+                        // successful read compute the deadline from issuance time.
+                        $invoice->setIssueNotificationNotBefore(new \DateTimeImmutable());
+                        $invoice->setIssueNotificationState($invoice->getIssueNotificationState() | 16);
                     }
                 } elseif (($data['issue_notification_not_before'] ?? null) instanceof \DateTimeImmutable) {
                     $invoice->setIssueNotificationNotBefore($data['issue_notification_not_before']);
@@ -2076,8 +2090,14 @@ class Service implements InjectionAwareInterface
         $notBefore = $invoice->getIssueNotificationNotBefore();
         $dispatched = false;
         if ($notBefore !== null) {
-            $alreadyDispatched = ($invoice->getIssueNotificationState() & 8) !== 0;
-            if ($notBefore > new \DateTimeImmutable()) {
+            $state = $invoice->getIssueNotificationState();
+            $alreadyDispatched = ($state & 8) !== 0;
+            if (($state & 16) !== 0) {
+                if (!$alreadyDispatched) {
+                    $this->dispatchScheduledInvoiceIssuance($invoice);
+                }
+                $dispatched = true;
+            } elseif ($notBefore > new \DateTimeImmutable()) {
                 if ($alreadyDispatched) {
                     $dispatched = true;
                 } else {
@@ -2220,22 +2240,33 @@ class Service implements InjectionAwareInterface
 
         try {
             $this->di['em']->refresh($invoice);
-            if ($invoice->getIssueNotificationState() === 0) {
+            $state = $invoice->getIssueNotificationState();
+            if ($state === 0) {
                 return;
             }
+            $emailOnly = ($state & 8) !== 0;
             $notBefore = $invoice->getIssueNotificationNotBefore();
-            if ($notBefore !== null) {
-                $emailOnly = ($invoice->getIssueNotificationState() & 8) !== 0;
-                if ($notBefore > new \DateTimeImmutable()) {
-                    // Recheck the release decision under the invoice lock: a
-                    // batch may have observed a cleared setting before an
-                    // operator restored it, or the settings read may now fail.
-                    if ($ignoreNotBefore && !$this->isRenewalInvoiceSendTimeReleased()) {
-                        $ignoreNotBefore = false;
-                    }
-                    if (!$ignoreNotBefore) {
-                        return;
-                    }
+            if (($state & 16) !== 0) {
+                try {
+                    $configured = $this->readRenewalInvoiceSendTimeFromDatabase();
+                } catch (\Throwable) {
+                    return;
+                }
+                $deadline = $this->calculateRenewalNotificationNotBefore($configured, $notBefore ?? new \DateTimeImmutable());
+                $state &= ~16;
+                $invoice->setIssueNotificationState($state);
+                $invoice->setIssueNotificationNotBefore($deadline);
+                $this->di['em']->flush();
+                $notBefore = $deadline;
+            }
+            if ($notBefore !== null && $notBefore > new \DateTimeImmutable()) {
+                // Recheck the release decision under the invoice lock using a
+                // fresh read so a cached setting cannot override a restored hold.
+                if ($ignoreNotBefore && !$this->isRenewalInvoiceSendTimeReleasedFresh()) {
+                    $ignoreNotBefore = false;
+                }
+                if (!$ignoreNotBefore) {
+                    return;
                 }
             }
             if ($retryCredit && !$invoice->isSubscriptionPaymentDraft() && ($invoice->getIssueNotificationState() & 3) === 1 && $invoice->getStatus() === Invoice::STATUS_UNPAID) {
@@ -2283,7 +2314,7 @@ class Service implements InjectionAwareInterface
     /** Retry deferred invoice issue notifications left pending by interruption, listener failure, or the renewal send time. */
     public function doBatchDeliverIssuedNotifications(): bool
     {
-        $invoices = $this->getInvoiceRepository()->findBy(['issueNotificationState' => [1, 2, 5, 6, 9, 10, 13, 14]]);
+        $invoices = $this->getInvoiceRepository()->findBy(['issueNotificationState' => [1, 2, 5, 6, 9, 10, 13, 14, 17, 18, 21, 22, 25, 26, 29, 30]]);
         $invoiceIds = array_map(static fn (Invoice $invoice): int => (int) $invoice->getId(), $invoices);
         $now = new \DateTimeImmutable();
         $holdScheduledNotifications = $invoiceIds !== []
@@ -2293,6 +2324,15 @@ class Service implements InjectionAwareInterface
                 // A prior failure may have replaced the manager and detached the selection.
                 $invoice = $this->getInvoiceRepository()->find($invoiceId);
                 if (!$invoice instanceof Invoice) {
+                    continue;
+                }
+                if (($invoice->getIssueNotificationState() & 16) !== 0) {
+                    if (($invoice->getIssueNotificationState() & 8) === 0) {
+                        $this->dispatchScheduledInvoiceIssuance($invoice);
+                    }
+                    $this->recoverDeferredRenewalCredit($invoice);
+                    $this->notifyDeferredInvoiceIssued($invoice, true);
+
                     continue;
                 }
                 $notBefore = $invoice->getIssueNotificationNotBefore();
@@ -7067,10 +7107,17 @@ class Service implements InjectionAwareInterface
      * The next renewal notification send time for a newly issued invoice, or
      * null when delivery should happen immediately. Persisting this on the
      * invoice keeps later delivery independent of Cron completion timestamps.
+     *
+     * @throws \Throwable when the setting cannot be read
      */
     public function getRenewalInvoiceNotificationNotBefore(?\DateTimeImmutable $now = null): ?\DateTimeImmutable
     {
-        $configured = $this->getConfiguredSendTime('invoice_renewal_send_time');
+        return $this->calculateRenewalNotificationNotBefore($this->readConfiguredSendTime('invoice_renewal_send_time'), $now);
+    }
+
+    /** @param array{int, int}|null $configured */
+    private function calculateRenewalNotificationNotBefore(?array $configured, ?\DateTimeImmutable $now = null): ?\DateTimeImmutable
+    {
         if ($configured === null) {
             return null;
         }
@@ -7099,6 +7146,16 @@ class Service implements InjectionAwareInterface
         }
     }
 
+    /** Same release policy, read straight from the database under the invoice lock. */
+    private function isRenewalInvoiceSendTimeReleasedFresh(): bool
+    {
+        try {
+            return $this->readRenewalInvoiceSendTimeFromDatabase() === null;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     private function isSendTimeReached(string $param, ?\DateTimeImmutable $now): bool
     {
         try {
@@ -7116,16 +7173,6 @@ class Service implements InjectionAwareInterface
         return ((int) $now->format('H')) * 60 + ((int) $now->format('i')) >= $hour * 60 + $minute;
     }
 
-    /** @return array{int, int}|null */
-    private function getConfiguredSendTime(string $param): ?array
-    {
-        try {
-            return $this->readConfiguredSendTime($param);
-        } catch (\Throwable) {
-            return null;
-        }
-    }
-
     /**
      * @return array{int, int}|null
      *
@@ -7134,8 +7181,30 @@ class Service implements InjectionAwareInterface
     private function readConfiguredSendTime(string $param): ?array
     {
         $systemService = $this->di['mod_service']('system');
-        $configured = $systemService->getParamValue($param, '');
 
+        return $this->parseConfiguredSendTime($systemService->getParamValue($param, ''));
+    }
+
+    /**
+     * Bypass the System module's request-scoped setting cache.
+     *
+     * @return array{int, int}|null
+     *
+     * @throws \Throwable when the setting cannot be read
+     */
+    private function readRenewalInvoiceSendTimeFromDatabase(): ?array
+    {
+        $configured = $this->di['em']->getConnection()->fetchOne(
+            'SELECT value FROM setting WHERE param = ?',
+            ['invoice_renewal_send_time']
+        );
+
+        return $this->parseConfiguredSendTime($configured);
+    }
+
+    /** @return array{int, int}|null */
+    private function parseConfiguredSendTime(mixed $configured): ?array
+    {
         $configured = trim((string) ($configured ?? ''));
         if ($configured === '' || !preg_match('/^(\d{1,2}):(\d{2})$/', $configured, $matches)) {
             return null;

@@ -695,7 +695,9 @@ class Patcher implements InjectionAwareInterface
 
     private function computeHashExpiration(mixed $value): ?string
     {
-        $days = is_string($value) && $value !== '' ? (int) $value : 90;
+        // Match runtime issuance: only a missing setting row uses the default;
+        // stored NULL/empty/non-positive values disable expiry.
+        $days = $value === false ? 90 : (int) $value;
         if ($days <= 0) {
             return null;
         }
@@ -749,11 +751,23 @@ class Patcher implements InjectionAwareInterface
             return;
         }
 
-        $this->executeSql(
-            'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2)',
-            ['expires' => $this->computeInvoiceHashExpiration()]
-        );
-        $this->insertPrivateSetting($marker, '1');
+        $pdo = $this->getPdo();
+        $pdo->beginTransaction();
+
+        try {
+            $this->executeSql(
+                'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2)',
+                ['expires' => $this->computeInvoiceHashExpiration()]
+            );
+            $this->insertPrivateSetting($marker, '1');
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+
+            throw $e;
+        }
     }
 
     public function getTableColumns(string $table): array
