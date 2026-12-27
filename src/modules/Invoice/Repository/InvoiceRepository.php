@@ -23,6 +23,27 @@ use FOSSBilling\Core\SortOptions;
 
 class InvoiceRepository extends EntityRepository
 {
+    /**
+     * Lightweight id selection for notification batches that reload each row.
+     *
+     * @param list<int> $states
+     *
+     * @return list<int>
+     */
+    public function findIdsByIssueNotificationState(array $states): array
+    {
+        if ($states === []) {
+            return [];
+        }
+
+        return array_map(intval(...), $this->createQueryBuilder('i')
+            ->select('i.id')
+            ->where('i.issueNotificationState IN (:states)')
+            ->setParameter('states', $states)
+            ->getQuery()
+            ->getSingleColumnResult());
+    }
+
     public function findByHash(?string $hash): ?Invoice
     {
         if ($hash === null || $hash === '') {

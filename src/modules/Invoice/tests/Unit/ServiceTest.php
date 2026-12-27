@@ -2819,6 +2819,41 @@ test('typed invoice issue listener emails an unpaid invoice', function (): void 
     $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(14));
 });
 
+test('recovered issued invoice email uses the authenticated route while the guest link can still expire in queue', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 17]);
+    $invoice->setHashExpiresAt(new DateTimeImmutable('+1 hour'));
+    $invoiceData = ['id' => 17, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(17)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
+        && $email['code'] === 'mod_invoice_created'
+        && $email['invoice'] === $invoiceData
+        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
+
+    $url = Mockery::mock(FOSSBilling\Core\Url::class);
+    $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+    $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
+    $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(17, false, false, false, false, true));
+});
+
 test('expired invoice link uses the authenticated invoice route in the created email', function (): void {
     $invoice = createEntity(Invoice::class, ['id' => 15]);
     $invoice->setHashExpiresAt(new DateTimeImmutable('-1 day'));
@@ -9369,6 +9404,27 @@ test('reminder and renewal send times gate on the first cron at or after the con
         expect($service->{$method}(new DateTimeImmutable('2026-01-01 08:59:00')))->toBeFalse()
             ->and($service->{$method}(new DateTimeImmutable('2026-01-01 09:00:00')))->toBeTrue()
             ->and($service->{$method}(new DateTimeImmutable('2026-01-01 09:05:00')))->toBeTrue();
+    }
+});
+
+test('send time lookup failure fails closed for renewal while reminders stay fail-open', function (): void {
+    foreach ([
+        ['invoice_reminder_send_time', 'isReminderSendTimeReached', true],
+        ['invoice_renewal_send_time', 'isRenewalInvoiceSendTimeReached', false],
+    ] as [$param, $method, $expected]) {
+        $service = new Service();
+
+        $systemService = Mockery::mock(SystemService::class);
+        $systemService->shouldReceive('getParamValue')
+            ->once()
+            ->with($param, '')
+            ->andThrow(new RuntimeException('settings unavailable'));
+
+        $di = container();
+        $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+        $service->setDi($di);
+
+        expect($service->{$method}(new DateTimeImmutable('2026-01-01 09:05:00')))->toBe($expected);
     }
 });
 

@@ -239,7 +239,7 @@ test('deferred credit recovery ignores an acknowledgment that lands after batch 
     $service->shouldNotReceive('tryPayWithCredits');
     $connection = $em->getConnection();
     $repository = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
-    $repository->shouldReceive('findBy')->once()->andReturn([$invoice]);
+    $repository->shouldReceive('findIdsByIssueNotificationState')->once()->andReturn([$invoice->getId()]);
     $repository->shouldReceive('find')->once()->with($invoice->getId())->andReturnUsing(function () use ($connection, $invoice): Invoice {
         // Another worker acknowledges the notification after the selection
         // returned the stale entity but before recovery acquires the lock.
@@ -474,12 +474,12 @@ test('ordinary issuance still notifies after credit failure and recovers an inte
         ->and((int) $em->getConnection()->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(0);
 })->with([false, true]);
 
-function firstIssuanceTestService(Doctrine\ORM\EntityManager $em, bool $autoIssued = true): Service
+function firstIssuanceTestService(Doctrine\ORM\EntityManager $em, bool $autoIssued = true, ?callable $paramValue = null): Service
 {
     $service = gatewayDepositTestService($em);
     $settings = Mockery::mock(SystemService::class);
     $settings->shouldReceive('getCompany')->andReturn(['name' => 'Issuer']);
-    $settings->shouldReceive('getParamValue')->andReturnUsing(fn (string $key, mixed $default = null): mixed => $key === 'invoice_auto_issue' ? $autoIssued : $default);
+    $settings->shouldReceive('getParamValue')->andReturnUsing($paramValue ?? fn (string $key, mixed $default = null): mixed => $key === 'invoice_auto_issue' ? $autoIssued : $default);
     $clients = Mockery::mock(Box\Mod\Client\Service::class);
     $clients->shouldReceive('toApiArray')->andReturn(['first_name' => 'Buyer']);
     $subscriptions = Mockery::mock(Box\Mod\Invoice\ServiceSubscription::class);
@@ -732,6 +732,58 @@ test('issuance rollback keeps link expiry in the first-issuance transaction', fu
 
     expect((int) $em->getConnection()->fetchOne('SELECT issued FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(0)
         ->and($em->getConnection()->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = ?', [$invoice->getId()]))->toBeNull();
+});
+
+test('issuance commits with a fallback link lifetime when the expiry setting read fails', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)
+        ->setNr('42')->setHash(str_repeat('a', 40));
+    $em->persist($invoice);
+    $em->flush();
+    $service = firstIssuanceTestService($em, true, function (string $key, mixed $default = null): mixed {
+        if ($key === 'invoice_hash_lifetime_days') {
+            throw new RuntimeException('expiry settings unavailable');
+        }
+
+        return $key === 'invoice_auto_issue' ? true : $default;
+    });
+
+    expect($service->issueInvoice($invoice, ['use_credits' => false, 'defer_issue_event' => true]))->toBeTrue();
+    $row = $em->getConnection()->fetchAssociative('SELECT issued, hash_expires_at FROM invoice WHERE id = ?', [$invoice->getId()]);
+    expect((int) $row['issued'])->toBe(1)
+        ->and($row['hash_expires_at'])->not->toBeNull();
+});
+
+test('unresolved renewal hold rechecks the policy after a failed release', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $anchor = new DateTimeImmutable('tomorrow 00:00');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true)
+        ->setIssueNotificationState(2 | 16 | 8);
+    $invoice->setIssueNotificationNotBefore($anchor);
+    $em->persist($invoice);
+    $em->flush();
+    $connection = $em->getConnection();
+    $connection->executeStatement('CREATE TABLE setting (param TEXT, value TEXT)');
+    $connection->insert('setting', ['param' => 'invoice_renewal_send_time', 'value' => '']);
+    $service = gatewayDepositTestService($em);
+    $service->shouldReceive('sendIssuedInvoiceEmail')->once()->andThrow(new RuntimeException('queue unavailable'));
+    $di = $service->getDi();
+    $di['is_cron'] = true;
+    $baseModService = $di['mod_service'];
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_renewal_send_time', '')->andReturn('');
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $module === 'system' && $sub === ''
+        ? $systemService
+        : $baseModService($module, $sub));
+
+    $service->doBatchDeliverIssuedNotifications();
+    expect((int) $connection->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 16 | 8)
+        ->and($connection->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($anchor->format('Y-m-d H:i:s'));
+
+    $connection->executeStatement("UPDATE setting SET value = '12:00' WHERE param = 'invoice_renewal_send_time'");
+    $service->doBatchDeliverIssuedNotifications();
+    expect((int) $connection->fetchOne('SELECT issue_notification_state FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe(2 | 8)
+        ->and($connection->fetchOne('SELECT issue_notification_not_before FROM invoice WHERE id = ?', [$invoice->getId()]))->toBe($anchor->setTime(12, 0)->format('Y-m-d H:i:s'));
 });
 
 test('scheduled renewal email deferral still dispatches issuance listeners', function (): void {

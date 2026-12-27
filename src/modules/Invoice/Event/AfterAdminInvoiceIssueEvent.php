@@ -20,6 +20,7 @@ final class AfterAdminInvoiceIssueEvent extends Event
         public readonly bool $emailOnly = false,
         public readonly bool $suppressCreatedEmail = false,
         public readonly bool $ignoreNotBefore = false,
+        public readonly bool $recovered = false,
     ) {
     }
 }
