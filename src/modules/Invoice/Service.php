@@ -7123,7 +7123,7 @@ class Service implements InjectionAwareInterface
      */
     public function getRenewalInvoiceNotificationNotBefore(?\DateTimeImmutable $now = null): ?\DateTimeImmutable
     {
-        return $this->calculateRenewalNotificationNotBefore($this->readConfiguredSendTime('invoice_renewal_send_time'), $now);
+        return $this->calculateRenewalNotificationNotBefore($this->readRenewalInvoiceSendTimeFromDatabase(), $now);
     }
 
     /** @param array{int, int}|null $configured */

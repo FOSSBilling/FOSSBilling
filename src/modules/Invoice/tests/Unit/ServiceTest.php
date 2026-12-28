@@ -9452,16 +9452,21 @@ test('send time lookup failure fails closed for renewal while reminders stay fai
     }
 });
 
-test('renewal notification due time anchors to the current issuance', function (string $setting, string $now, ?string $expected): void {
+test('renewal notification due time reads the setting fresh from the database', function (string $setting, string $now, ?string $expected): void {
     $service = new Service();
 
-    $systemService = Mockery::mock(SystemService::class);
-    $systemService->shouldReceive('getParamValue')
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('fetchOne')
         ->once()
-        ->with('invoice_renewal_send_time', '')
+        ->with('SELECT value FROM setting WHERE param = ?', ['invoice_renewal_send_time'])
         ->andReturn($setting);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->once()->andReturn($connection);
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldNotReceive('getParamValue');
 
     $di = container();
+    $di['em'] = $em;
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
     $service->setDi($di);
 
