@@ -7,8 +7,8 @@ use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Box\Mod\Invoice\Entity\Transaction;
-use Box\Mod\Order\Entity\Order;
 use Box\Mod\Invoice\Service;
+use Box\Mod\Order\Entity\Order;
 use Doctrine\ORM\EntityManager;
 
 use function Tests\Helpers\container;

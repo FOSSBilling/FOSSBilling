@@ -687,7 +687,7 @@ test('deleting the required order also restores a waived setup fee granted by th
     $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
         ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
-        $em->persist($setupItem);
+    $em->persist($setupItem);
     $em->flush();
     $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
     $em->persist($prize);
@@ -732,7 +732,7 @@ test('a setup-only gated promotion is released and its waiver restored', functio
     $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
         ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
-        $em->persist($setupItem);
+    $em->persist($setupItem);
     $em->flush();
     $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
     $em->persist($prize);
@@ -773,7 +773,7 @@ test('a waived setup fee is restored even when free setup is disabled after chec
     $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
         ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
-        $em->persist($setupItem);
+    $em->persist($setupItem);
     $em->flush();
     $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
     $em->persist($prize);
@@ -814,7 +814,7 @@ test('a staff-repriced setup line is left alone when the waiver is restored', fu
     $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(5)->setQuantity(1)->setTaxed(false)
         ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
-        $em->persist($setupItem);
+    $em->persist($setupItem);
     $em->flush();
     $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
     $em->persist($prize);
