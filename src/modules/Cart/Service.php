@@ -1312,6 +1312,35 @@ class Service implements InjectionAwareInterface
                         }
                         $this->di['em']->flush();
                     }
+
+                    // Record which invoice item carries each order's setup fee
+                    // so a later waiver restoration targets that exact line.
+                    $hasSetupWaiver = false;
+                    foreach ($orders as $order) {
+                        if ((float) (($order->getConfig() ?? [])['discount_setup'] ?? 0) > 0) {
+                            $hasSetupWaiver = true;
+
+                            break;
+                        }
+                    }
+                    if ($hasSetupWaiver) {
+                        $setupLines = array_values(array_filter($invoiceService->getInvoiceItemRepository()->findByInvoiceId((int) $invoiceModel->getId()), static fn ($item): bool => $item->getUnit() === 'service'));
+                        usort($setupLines, static fn ($a, $b): int => $a->getId() <=> $b->getId());
+                        foreach ($orders as $order) {
+                            $config = $order->getConfig() ?? [];
+                            if ((float) ($config['discount_setup'] ?? 0) <= 0) {
+                                continue;
+                            }
+                            $setupLine = array_shift($setupLines);
+                            if (!$setupLine) {
+                                break;
+                            }
+                            $config['setup_invoice_item_id'] = (int) $setupLine->getId();
+                            $order->setConfig($config);
+                            $this->di['em']->persist($order);
+                        }
+                        $this->di['em']->flush();
+                    }
                 }
 
                 if ($effectivePromos !== []) {

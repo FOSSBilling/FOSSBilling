@@ -1421,6 +1421,7 @@ describe('processPaymentIntent', function (): void {
 
         $invoiceService = Mockery::mock();
         $invoiceService->shouldReceive('gatewayReceiptExists')->byDefault()->andReturn(false);
+        $invoiceService->shouldReceive('invoiceHasDeletionHold')->byDefault()->andReturn(false);
         $invoiceService->shouldReceive('recordGatewayPayment')->once()->andReturnUsing(function (Transaction $tx): bool {
             $tx->setStatus(Transaction::STATUS_PROCESSED);
 
