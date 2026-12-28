@@ -5367,7 +5367,7 @@ class Service implements InjectionAwareInterface
         });
     }
 
-    private function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId): bool
+    public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId): bool
     {
         $count = $this->di['em']->createQueryBuilder()->select('COUNT(o.id)')->from(Order::class, 'o')
             ->where('o.unpaidInvoiceId = :invoiceId AND o.id != :deletedId AND o.discount > 0')

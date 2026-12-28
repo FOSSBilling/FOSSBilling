@@ -312,11 +312,23 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $delete_addons = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['delete_addons'] ?? false);
         $forceDelete = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['force_delete'] ?? false);
 
-        if ($delete_addons) {
-            $list = $this->getService()->getOrderAddonsList($order);
-            foreach ($list as $addon) {
-                $this->getService()->deleteFromOrder($addon, $forceDelete, 'admin');
+        $addons = $delete_addons ? $this->getService()->getOrderAddonsList($order) : [];
+
+        // Preflight the billing grants for the whole set before deleting
+        // anything, so a combined deletion cannot remove add-ons and only
+        // then be refused on the parent.
+        foreach (array_merge($addons, [$order]) as $deletionTarget) {
+            $linkedInvoiceId = $deletionTarget->getUnpaidInvoiceId();
+            if ($linkedInvoiceId !== null && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId())) {
+                $this->checkPermissions('invoice', 'manage_invoices');
+                $this->checkPermissions('product', 'manage_promos');
+
+                break;
             }
+        }
+
+        foreach ($addons as $addon) {
+            $this->getService()->deleteFromOrder($addon, $forceDelete, 'admin');
         }
 
         return $this->getService()->deleteFromOrder($order, $forceDelete, 'admin');
