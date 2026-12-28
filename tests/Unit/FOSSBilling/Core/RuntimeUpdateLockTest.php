@@ -127,7 +127,7 @@ test('bootstrap cannot load application classes while extraction owns the select
             $filesystem->mkdir($root . '/data/uploads');
             $filesystem->touch($root . '/' . RuntimeLock::FILENAME);
             expect($process->run())->not->toBe(0)
-                ->and($process->getErrorOutput())->toContain('/' . RuntimeLock::ROOT_FILENAME)
+                ->and($process->getErrorOutput())->toContain('update lock at ' . RuntimeLock::ROOT_FILENAME)
                 ->and($filesystem->exists($root . '/autoloaded'))->toBeFalse();
         }
     } finally {
