@@ -22,12 +22,13 @@ function invoiceReviewTemplate(string $fragment): Environment
     return $twig;
 }
 
-test('created invoice email uses the authenticated route when the guest link expired', function (bool $expired): void {
+test('created invoice email keeps the guest route and adds the authenticated fallback', function (bool $expired): void {
     $source = (new Filesystem())->readFile(PATH_MODS . '/Invoice/templates/email/mod_invoice_created.html.twig');
     $start = strpos($source, '{% block content %}') + strlen('{% block content %}');
     $end = strrpos($source, '{% endblock %}');
     $html = invoiceReviewTemplate(substr($source, $start, $end - $start))->render('fragment', [
-        'invoice_url' => $expired ? 'https://billing.example/invoice' : '',
+        'guest_link_expired' => $expired,
+        'invoice_url' => 'https://billing.example/invoice',
         'invoice' => ['id' => 1, 'hash' => 'abc123', 'total' => 25, 'balance_due' => 25, 'currency' => 'USD', 'created_at' => '', 'due_at' => ''],
         'c' => ['first_name' => 'Ada', 'last_name' => 'Lovelace', 'email' => 'ada@example.test'],
         'guest' => ['system_email' => ['signature' => '']],
@@ -38,7 +39,8 @@ test('created invoice email uses the authenticated route when the guest link exp
             ->and($html)->not->toContain('/invoice/abc123')->not->toContain('/invoice/pdf/abc123');
     } else {
         expect($html)->toContain('/invoice/abc123')
-            ->and($html)->toContain('/invoice/pdf/abc123');
+            ->and($html)->toContain('/invoice/pdf/abc123')
+            ->and($html)->toContain('href=\'https://billing.example/invoice\'');
     }
 })->with([true, false]);
 

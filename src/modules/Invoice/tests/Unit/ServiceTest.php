@@ -2819,7 +2819,7 @@ test('typed invoice issue listener emails an unpaid invoice', function (): void 
     $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(14));
 });
 
-test('recovered issued invoice email uses the authenticated route while the guest link can still expire in queue', function (): void {
+test('created invoice email includes the authenticated fallback route while the guest link is valid', function (): void {
     $invoice = createEntity(Invoice::class, ['id' => 17]);
     $invoice->setHashExpiresAt(new DateTimeImmutable('+1 hour'));
     $invoiceData = ['id' => 17, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
@@ -2833,7 +2833,8 @@ test('recovered issued invoice email uses the authenticated route while the gues
     $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
         && $email['code'] === 'mod_invoice_created'
         && $email['invoice'] === $invoiceData
-        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
+        && $email['invoice_url'] === 'https://billing.example/invoice'
+        && $email['guest_link_expired'] === false))->andReturn(true);
 
     $url = Mockery::mock(FOSSBilling\Core\Url::class);
     $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
@@ -2851,7 +2852,29 @@ test('recovered issued invoice email uses the authenticated route while the gues
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
 
-    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(17, false, false, false, false, true));
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(17));
+});
+
+test('editing an issued invoice does not bypass a held first notification', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 18, 'clientId' => 8]);
+    $invoice->setIssued(true)->setStatus(Invoice::STATUS_UNPAID)->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore(new DateTimeImmutable('+1 hour'));
+    $invoiceData = ['id' => 18, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldNotReceive('sendTemplate');
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('toApiArray')->once()->with($invoice)->andReturn($invoiceData);
+    $service->shouldReceive('extendInvoiceHashLifetime')->once()->with($invoice);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    (new ReflectionMethod($service, 'resendUpdatedInvoice'))->invoke($service, $invoice);
+
+    expect($invoice->getIssueNotificationState())->toBe(2 | 8);
 });
 
 test('expired invoice link uses the authenticated invoice route in the created email', function (): void {
@@ -2868,7 +2891,8 @@ test('expired invoice link uses the authenticated invoice route in the created e
     $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
         && $email['code'] === 'mod_invoice_created'
         && $email['invoice'] === $invoiceData
-        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
+        && $email['invoice_url'] === 'https://billing.example/invoice'
+        && $email['guest_link_expired'] === true))->andReturn(true);
 
     $url = Mockery::mock(FOSSBilling\Core\Url::class);
     $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');

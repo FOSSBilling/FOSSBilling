@@ -734,10 +734,11 @@ test('issuance rollback keeps link expiry in the first-issuance transaction', fu
         ->and($em->getConnection()->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = ?', [$invoice->getId()]))->toBeNull();
 });
 
-test('issuance commits with a fallback link lifetime when the expiry setting read fails', function (): void {
+test('issuance commits and preserves the existing link expiry when the lifetime read fails', function (): void {
     [, $em, $client] = receiptTestContext();
+    $existingExpiry = new DateTimeImmutable('+1 day');
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)
-        ->setNr('42')->setHash(str_repeat('a', 40));
+        ->setNr('42')->setHash(str_repeat('a', 40))->setHashExpiresAt($existingExpiry);
     $em->persist($invoice);
     $em->flush();
     $service = firstIssuanceTestService($em, true, function (string $key, mixed $default = null): mixed {
@@ -751,7 +752,7 @@ test('issuance commits with a fallback link lifetime when the expiry setting rea
     expect($service->issueInvoice($invoice, ['use_credits' => false, 'defer_issue_event' => true]))->toBeTrue();
     $row = $em->getConnection()->fetchAssociative('SELECT issued, hash_expires_at FROM invoice WHERE id = ?', [$invoice->getId()]);
     expect((int) $row['issued'])->toBe(1)
-        ->and($row['hash_expires_at'])->not->toBeNull();
+        ->and($row['hash_expires_at'])->toBe($existingExpiry->format('Y-m-d H:i:s'));
 });
 
 test('unresolved renewal hold rechecks the policy after a failed release', function (): void {
