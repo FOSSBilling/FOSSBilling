@@ -706,6 +706,14 @@ class Service implements InjectionAwareInterface
                     && ($invoice['status'] ?? null) === Invoice::STATUS_UNPAID
                     && isset($invoice['client']['id'])
                 ) {
+                    if ($this->isHashExpired($invoiceModel)
+                        && $this->rotateExpiredInvoiceHash($invoiceModel)
+                    ) {
+                        // Rotating leaves the old expired link invalid while
+                        // restoring a payable link for non-account recipients.
+                        $invoice['hash'] = $invoiceModel->getHash();
+                        $invoice['hash_expires_at'] = DateTimeFormat::format($invoiceModel->getHashExpiresAt());
+                    }
                     $extraVars = [
                         'invoice_url' => $this->di['url']->link('invoice'),
                         'guest_link_expired' => $this->isHashExpired($invoiceModel),
@@ -7205,8 +7213,9 @@ class Service implements InjectionAwareInterface
      */
     private function readRenewalInvoiceSendTimeFromDatabase(): ?array
     {
-        $configured = $this->di['em']->getConnection()->fetchOne(
-            'SELECT value FROM setting WHERE param = ?',
+        $connection = $this->di['em']->getConnection();
+        $configured = $connection->fetchOne(
+            'SELECT value FROM setting WHERE param = ?' . RowLock::suffix($connection),
             ['invoice_renewal_send_time']
         );
 
@@ -7679,6 +7688,27 @@ class Service implements InjectionAwareInterface
         $invoice->setHashExpiresAt($expiration);
         $this->di['em']->persist($invoice);
         $this->di['em']->flush();
+    }
+
+    private function rotateExpiredInvoiceHash(Invoice $invoice): bool
+    {
+        try {
+            $expiration = $this->computeHashExpiration();
+        } catch (\Throwable $e) {
+            $this->di['logger']->warning(
+                'Could not rotate expired invoice link for invoice #{id}: {error}',
+                ['id' => $invoice->getId(), 'error' => $e->getMessage()]
+            );
+
+            return false;
+        }
+
+        $invoice->setHash(bin2hex(random_bytes(random_int(15, 30))));
+        $invoice->setHashExpiresAt($expiration);
+        $this->di['em']->persist($invoice);
+        $this->di['em']->flush();
+
+        return true;
     }
 
     /**

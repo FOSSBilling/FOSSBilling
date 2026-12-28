@@ -712,7 +712,9 @@ class Patcher implements InjectionAwareInterface
      * on every driver; a private marker keeps reruns from extending expiry
      * again. Modern hashes preserved by ensureValidHash() get the current
      * policy's expiry stamped here; missing/legacy hashes are regenerated
-     * with an expiry by ensureValidHash() on their next read.
+     * with an expiry by ensureValidHash() on their next read. Links that have
+     * already expired are left expired and are rotated only when their notice
+     * is actually queued.
      */
     public function initializePendingInvoiceNotificationExpiry(): void
     {
@@ -729,10 +731,11 @@ class Patcher implements InjectionAwareInterface
             }
 
             $expires = $this->computeHashExpiration($this->fetchSettingValue('invoice_hash_lifetime_days', $connection));
-            $connection->transactional(function (\Doctrine\DBAL\Connection $connection) use ($marker, $expires): void {
+            $now = date('Y-m-d H:i:s');
+            $connection->transactional(function (\Doctrine\DBAL\Connection $connection) use ($marker, $expires, $now): void {
                 $connection->executeStatement(
-                    'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2)',
-                    ['expires' => $expires]
+                    'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2) AND (hash_expires_at IS NULL OR hash_expires_at >= :now)',
+                    ['expires' => $expires, 'now' => $now]
                 );
                 $this->insertPrivateSetting($marker, '1', $connection);
             });
@@ -756,8 +759,8 @@ class Patcher implements InjectionAwareInterface
 
         try {
             $this->executeSql(
-                'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2)',
-                ['expires' => $this->computeInvoiceHashExpiration()]
+                'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2) AND (hash_expires_at IS NULL OR hash_expires_at >= :now)',
+                ['expires' => $this->computeInvoiceHashExpiration(), 'now' => date('Y-m-d H:i:s')]
             );
             $this->insertPrivateSetting($marker, '1');
             $pdo->commit();
