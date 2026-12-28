@@ -315,11 +315,11 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         if ($delete_addons) {
             $list = $this->getService()->getOrderAddonsList($order);
             foreach ($list as $addon) {
-                $this->getService()->deleteFromOrder($addon, $forceDelete);
+                $this->getService()->deleteFromOrder($addon, $forceDelete, 'admin');
             }
         }
 
-        return $this->getService()->deleteFromOrder($order, $forceDelete);
+        return $this->getService()->deleteFromOrder($order, $forceDelete, 'admin');
     }
 
     /**

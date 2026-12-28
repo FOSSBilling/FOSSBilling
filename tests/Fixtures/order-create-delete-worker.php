@@ -22,7 +22,7 @@ $orderService->setDi($di);
 $licenseService = new Box\Mod\Servicelicense\Service();
 $licenseService->setDi($di);
 $subscription = new class {
-    public function assertNoProcessingPendingPayment(Box\Mod\Order\Entity\Order $order): void
+    public function assertDeletionEligible(Box\Mod\Order\Entity\Order $order, ?string $actorType): void
     {
     }
 

@@ -682,6 +682,10 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             return;
         }
 
+        if ($invoice instanceof Invoice && $this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Payment cannot be processed while an order deletion is in progress for this invoice.');
+        }
+
         if ($charge->status === 'succeeded') {
             $tx->setStatus(Transaction::STATUS_PROCESSING);
             if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {

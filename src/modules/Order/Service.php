@@ -3068,9 +3068,9 @@ class Service implements InjectionAwareInterface
         $this->di['em']->flush();
     }
 
-    public function deleteFromOrder(Order $order, bool $forceDelete = false): bool
+    public function deleteFromOrder(Order $order, bool $forceDelete = false, ?string $actorType = null): bool
     {
-        return $this->deleteOrderWithLifecycleLock($order, $forceDelete);
+        return $this->deleteOrderWithLifecycleLock($order, $forceDelete, false, null, null, $actorType);
     }
 
     protected function deleteStaleUnpaidOrder(Order $order, ?int $expectedInvoiceId, ?\DateTimeImmutable $ageCutoff = null): bool
@@ -3078,29 +3078,30 @@ class Service implements InjectionAwareInterface
         return $this->deleteOrderWithLifecycleLock($order, false, true, $expectedInvoiceId, $ageCutoff);
     }
 
-    private function deleteOrderWithLifecycleLock(Order $order, bool $forceDelete, bool $staleUnpaidOnly = false, ?int $expectedInvoiceId = null, ?\DateTimeImmutable $ageCutoff = null): bool
+    private function deleteOrderWithLifecycleLock(Order $order, bool $forceDelete, bool $staleUnpaidOnly = false, ?int $expectedInvoiceId = null, ?\DateTimeImmutable $ageCutoff = null, ?string $actorType = null): bool
     {
         if ($this->di['em']->getConnection()->isTransactionActive()) {
             throw new InformationException('Order deletion cannot run inside a database transaction.');
         }
 
-        return $this->withLifecycleLock($order, fn (): bool => $this->deleteHeldOrder($order, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff));
+        return $this->withLifecycleLock($order, fn (): bool => $this->deleteHeldOrder($order, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $actorType));
     }
 
-    private function deleteHeldOrder(Order $order, bool $forceDelete, bool $staleUnpaidOnly, ?int $expectedInvoiceId, ?\DateTimeImmutable $ageCutoff): bool
+    private function deleteHeldOrder(Order $order, bool $forceDelete, bool $staleUnpaidOnly, ?int $expectedInvoiceId, ?\DateTimeImmutable $ageCutoff, ?string $actorType = null): bool
     {
         $orderId = $this->orderId($order);
         $connection = $this->di['em']->getConnection();
-        if ($order->getUnpaidInvoiceId() !== null && $this->di['auth']->isAdminLoggedIn()) {
-            // Releasing a sibling's reservation and changing its invoice
-            // amount is an invoice/promotion adjustment, not order deletion
-            // alone, so staff need the corresponding grants for it. Client
-            // and cron deletions have no admin actor and are not gated here.
-            $staff = $this->di['mod_service']('Staff');
-            $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
-            $staff->checkPermissionsAndThrowException('product', 'manage_promos');
-        }
-        $claim = function () use ($order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff): ?string {
+        $claim = function () use ($order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $actorType): ?string {
+            // Eligibility (staff grants for any sibling reconciliation and
+            // processing-payment refusal) is checked under the invoice lock
+            // in this claim transaction, before the durable hold is recorded
+            // and before any backend deletion. The invoice is locked before
+            // the order row below, matching settlement's lock order.
+            $checkedInvoiceId = null;
+            if ($order->getUnpaidInvoiceId() !== null || $expectedInvoiceId !== null) {
+                $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $actorType);
+                $checkedInvoiceId = $order->getUnpaidInvoiceId();
+            }
             if ($staleUnpaidOnly) {
                 // Settlement and attachment lock the same order row. Check before
                 // recording the durable hold, then commit before remote deletion.
@@ -3125,10 +3126,9 @@ class Service implements InjectionAwareInterface
             if ($state !== null && !$forceDelete) {
                 throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
             }
-            // Payment eligibility is checked under the invoice lock in the
-            // same transaction that records the claim, so a clearing payment
-            // cannot be recorded between the check and the durable hold.
-            $this->di['mod_service']('Invoice')->assertNoProcessingPendingPayment($order);
+            if ($order->getUnpaidInvoiceId() !== null && $order->getUnpaidInvoiceId() !== $checkedInvoiceId) {
+                $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $actorType);
+            }
             DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);
 
             return DeletionRecovery::STARTED;

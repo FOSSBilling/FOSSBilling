@@ -2523,6 +2523,15 @@ class Service implements InjectionAwareInterface
                     if (!$resume && $prepareSettlement !== null) {
                         $prepareSettlement();
                     }
+                    if (!$resume && $invoice instanceof Invoice) {
+                        // Serialize against order deletion: a deletion claim
+                        // holds this invoice lock while its hold is recorded,
+                        // and no new payment is admitted while it is held.
+                        $this->lockAndRefreshInvoice($invoice);
+                        if ($this->invoiceHasDeletionHold($invoice)) {
+                            throw new InformationException('Payment cannot be processed while an order deletion is in progress for this invoice.');
+                        }
+                    }
                     if (!$resume) {
                         PaymentCredit::assertNoLegacyCredit($this->di['em'], (int) $client->getId(), [
                             'payment_reference' => $providerObjectId, 'type' => $legacyType, 'rel_id' => $legacyRelId,
@@ -5281,10 +5290,20 @@ class Service implements InjectionAwareInterface
         return $amount;
     }
 
-    public function assertNoProcessingPendingPayment(Order $order): void
+    /**
+     * Gate an order deletion on the invoice it is currently linked to: when
+     * the actor is staff and a sibling discount may need reconciling, the
+     * invoice and promotion grants are required, and a processing payment
+     * on the invoice refuses the deletion before any claim is recorded.
+     * Runs in its own (possibly nested) transaction, locking the invoice
+     * before the order row and revalidating the linkage under the lock so
+     * a reissue committed after the caller loaded the order is followed to
+     * the replacement invoice.
+     */
+    public function assertDeletionEligible(Order $order, ?string $actorType): void
     {
         $em = $this->di['em'];
-        $em->wrapInTransaction(function () use ($em, $order): void {
+        $em->wrapInTransaction(function () use ($em, $order, $actorType): void {
             /** @var InvoiceRepository $invoiceRepository */
             $invoiceRepository = $em->getRepository(Invoice::class);
 
@@ -5299,10 +5318,6 @@ class Service implements InjectionAwareInterface
                     return;
                 }
 
-                // Revalidate the linkage under the invoice lock so a reissue
-                // committed after the caller loaded the order is followed to
-                // the replacement invoice instead of checking the canceled
-                // original.
                 $em->refresh($order, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
                 $currentInvoiceId = $order->getUnpaidInvoiceId();
                 if ($currentInvoiceId === null) {
@@ -5317,11 +5332,29 @@ class Service implements InjectionAwareInterface
                     return;
                 }
 
+                if ($actorType === 'admin' && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId())) {
+                    $staff = $this->di['mod_service']('Staff');
+                    $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
+                    $staff->checkPermissionsAndThrowException('product', 'manage_promos');
+                }
+
                 $this->throwIfProcessingPendingPayment($invoiceId);
 
                 return;
             }
         });
+    }
+
+    private function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId): bool
+    {
+        $count = $this->di['em']->createQueryBuilder()->select('COUNT(o.id)')->from(Order::class, 'o')
+            ->where('o.unpaidInvoiceId = :invoiceId AND o.id != :deletedId AND o.discount > 0')
+            ->setParameter('invoiceId', $invoiceId)
+            ->setParameter('deletedId', $deletedId)
+            ->getQuery()
+            ->getSingleScalarResult();
+
+        return (int) $count > 0;
     }
 
     private function throwIfProcessingPendingPayment(int $invoiceId): void
@@ -5570,45 +5603,29 @@ class Service implements InjectionAwareInterface
             // does not leave its benefit behind.
             if ($promoRemoved && $releasedFreeSetup && !$remainingFreeSetup) {
                 $config = $sibling->getConfig() ?? [];
-                $waiverBase = (float) ($config['discount_setup'] ?? 0);
-                // Prefer the waiver amount persisted in invoice currency at
-                // checkout; fall back to converting the base-currency value
-                // at the current rate for orders recorded before it existed.
+                // Restore only from the waiver amount and setup price persisted
+                // in invoice currency at checkout, and only onto the exact
+                // setup line recorded then. Orders recorded before those
+                // snapshots existed keep their waived fee rather than risk
+                // adding a reconverted amount to an arbitrary service line.
                 $storedWaiver = $config['discount_setup_invoice'] ?? null;
-                $waiver = 0.0;
-                if ($storedWaiver !== null) {
+                $setupItemId = $config['setup_invoice_item_id'] ?? null;
+                if ($storedWaiver !== null && array_key_exists('setup_price_invoice', $config) && $setupItemId !== null) {
                     $waiver = round((float) $storedWaiver, 2);
-                } elseif ($waiverBase > 0) {
-                    $currencyCode = (string) ($sibling->getCurrency() ?? $invoice->getCurrency() ?? '');
-                    $currency = $currencyCode !== '' ? $this->di['mod_service']('Currency')->getCurrencyRepository()->findOneByCode($currencyCode) : null;
-                    if ($currency instanceof Currency) {
-                        $waiver = round($waiverBase * $currency->getConversionRate(), 2);
-                    }
-                }
-                if ($waiver > 0) {
-                    $pastSiblingLine = false;
-                    foreach ($items as $item) {
-                        $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
-                        if (!$pastSiblingLine) {
-                            $pastSiblingLine = $item->getType() === InvoiceItem::TYPE_ORDER && $linkedId === $siblingId;
-
-                            continue;
-                        }
-                        if ($item->getType() === InvoiceItem::TYPE_ORDER) {
-                            break;
-                        }
-                        if ($item->getUnit() === 'service' && $item->getStatus() === InvoiceItem::STATUS_PENDING_PAYMENT) {
-                            // Only restore the waiver onto the untouched waived
-                            // price recorded at checkout. If staff repriced the
-                            // setup line since, their price stands.
-                            $expectedWaivedPrice = array_key_exists('setup_price_invoice', $config) ? round((float) $config['setup_price_invoice'] - $waiver, 2) : null;
-                            if ($expectedWaivedPrice !== null && round((float) ($item->getPrice() ?? 0), 2) !== $expectedWaivedPrice) {
-                                break;
+                    $expectedWaivedPrice = round((float) $config['setup_price_invoice'] - $waiver, 2);
+                    if ($waiver > 0) {
+                        foreach ($items as $item) {
+                            if ((int) $item->getId() !== (int) $setupItemId || $item->getUnit() !== 'service' || $item->getStatus() !== InvoiceItem::STATUS_PENDING_PAYMENT) {
+                                continue;
                             }
-                            $item->setPrice(round((float) ($item->getPrice() ?? 0) + $waiver, 2));
-                            $item->setOrderId($siblingId);
-                            $item->setRelId((string) $siblingId);
-                            $em->persist($item);
+                            // Only restore onto the untouched waived price; a
+                            // staff-repriced setup line keeps its new price.
+                            if (round((float) ($item->getPrice() ?? 0), 2) === $expectedWaivedPrice) {
+                                $item->setPrice(round((float) ($item->getPrice() ?? 0) + $waiver, 2));
+                                $item->setOrderId($siblingId);
+                                $item->setRelId((string) $siblingId);
+                                $em->persist($item);
+                            }
 
                             break;
                         }

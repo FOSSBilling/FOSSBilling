@@ -684,9 +684,13 @@ test('deleting the required order also restores a waived setup fee granted by th
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
-    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+    $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
-        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+        $em->persist($setupItem);
+    $em->flush();
+    $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
+    $em->persist($prize);
     $em->flush();
     $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
 
@@ -725,9 +729,13 @@ test('a setup-only gated promotion is released and its waiver restored', functio
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ]);
-    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+    $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
-        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+        $em->persist($setupItem);
+    $em->flush();
+    $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
+    $em->persist($prize);
     $em->flush();
     $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 0);
 
@@ -762,9 +770,13 @@ test('a waived setup fee is restored even when free setup is disabled after chec
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
-    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+    $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
-        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+        $em->persist($setupItem);
+    $em->flush();
+    $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
+    $em->persist($prize);
     $em->flush();
     $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
 
@@ -799,9 +811,13 @@ test('a staff-repriced setup line is left alone when the waiver is restored', fu
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
-    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+    $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
         ->setUnit('service')->setTitle('PRIZE setup')->setPrice(5)->setQuantity(1)->setTaxed(false)
-        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+        $em->persist($setupItem);
+    $em->flush();
+    $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
+    $em->persist($prize);
     $em->flush();
     $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
 
@@ -905,7 +921,7 @@ test('staff without invoice and promo grants cannot trigger sibling discount cle
     $context['auth']->adminLoggedIn = true;
     $context['staff']->allowInvoice = false;
 
-    expect(fn () => $context['service']->deleteFromOrder($gate))
+    expect(fn () => $context['service']->deleteFromOrder($gate, false, 'admin'))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'manage_invoices');
 
     $em->clear();
