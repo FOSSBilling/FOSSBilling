@@ -4587,6 +4587,8 @@ class Service implements InjectionAwareInterface
             $orderService = $this->di['mod_service']('Order');
             $entityManager = $this->di['em'];
             $movedOrderIds = [];
+            $movedOrders = [];
+            $copiedItemsByOriginalId = [];
             $discountOrderIds = [];
             foreach ($this->getInvoiceItemRepository()->findByInvoiceId((int) $original->getId()) as $item) {
                 $orderToLink = null;
@@ -4618,8 +4620,10 @@ class Service implements InjectionAwareInterface
                 $copy->setPrice($item->getPrice() ?? 0);
                 $copy->setTaxed($item->getTaxed());
                 $entityManager->persist($copy);
+                $copiedItemsByOriginalId[(int) $item->getId()] = $copy;
 
                 if ($orderToLink instanceof Order) {
+                    $movedOrders[(int) $orderToLink->getId()] = $orderToLink;
                     // Keep the replacement's legacy reference aligned with its validated order.
                     $copy->setRelId((string) $orderToLink->getId());
                     $copy->setOrderId((int) $orderToLink->getId());
@@ -4633,6 +4637,20 @@ class Service implements InjectionAwareInterface
                         }
                     }
                     $movedOrderIds[] = (int) $orderToLink->getId();
+                }
+            }
+            $entityManager->flush();
+
+            // Point each moved order's recorded setup line at its exact copy
+            // on the replacement invoice, so a later waiver restoration still
+            // targets the line that carries the waived fee.
+            foreach ($movedOrders as $movedOrder) {
+                $movedConfig = $movedOrder->getConfig() ?? [];
+                $recordedSetupItemId = $movedConfig['setup_invoice_item_id'] ?? null;
+                if ($recordedSetupItemId !== null && isset($copiedItemsByOriginalId[(int) $recordedSetupItemId])) {
+                    $movedConfig['setup_invoice_item_id'] = (int) $copiedItemsByOriginalId[(int) $recordedSetupItemId]->getId();
+                    $movedOrder->setConfig($movedConfig);
+                    $entityManager->persist($movedOrder);
                 }
             }
             $entityManager->flush();

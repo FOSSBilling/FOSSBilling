@@ -65,6 +65,11 @@ function dependentDiscountContext(): array
         {
             return 14;
         }
+
+        public function reserveNextNumericParamValue(...$args): int
+        {
+            return 99;
+        }
     };
 
     $di = container();
@@ -132,7 +137,7 @@ function dependentDiscountContext(): array
         default => throw new RuntimeException('Unexpected module service ' . $name . '/' . $sub),
     });
 
-    return ['connection' => $connection, 'em' => $em, 'service' => $service, 'subscription' => $subscription, 'auth' => $authService, 'staff' => $staffService];
+    return ['connection' => $connection, 'em' => $em, 'service' => $service, 'subscription' => $subscription, 'auth' => $authService, 'staff' => $staffService, 'invoice' => $invoiceService];
 }
 
 function dependentDiscountOrder(EntityManager $em, array $attributes): Order
@@ -928,4 +933,50 @@ test('staff without invoice and promo grants cannot trigger sibling discount cle
     expect($em->find(Order::class, $gateId))->not->toBeNull()
         ->and($em->find(ServiceLicense::class, $licenseId))->not->toBeNull()
         ->and((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(80.0);
+});
+
+test('reissuing an invoice remaps the recorded setup line for later waiver restoration', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    $promo = dependentDiscountPromo($em, 'PRIZE100', [(int) $gateProduct->getId()]);
+    $promo->setFreeSetup(true);
+    $em->flush();
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 200, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+        'Config' => ['setup_price' => 20, 'discount_setup' => 20, 'discount_setup_invoice' => 20, 'setup_price_invoice' => 20],
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 200],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    $setupItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)
+        ->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+    $em->persist($setupItem);
+    $em->flush();
+    $prize->setConfig(array_merge($prize->getConfig() ?? [], ['setup_invoice_item_id' => $setupItem->getId()]));
+    $em->persist($prize);
+    $em->flush();
+    dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+
+    $replacementId = $context['invoice']->reissueInvoice($invoice);
+
+    $em->clear();
+    $replacementSetupId = (int) $connection->fetchOne("SELECT id FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$replacementId]);
+    $reissuedPrize = $em->find(Order::class, $prize->getId());
+    expect((int) ($reissuedPrize->getConfig()['setup_invoice_item_id'] ?? 0))->toBe($replacementSetupId);
+
+    $gateId = $gate->getId();
+    expect($context['service']->deleteFromOrder($em->find(Order::class, $gateId)))->toBeTrue();
+
+    $em->clear();
+    expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(0.0)
+        ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$replacementId]))->toBe(20.0);
 });
