@@ -444,11 +444,14 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
         $asked = isset($match[2]) && hash_equals($this->askedSignature((int) $match[1], $match[2], $this->moneyFormat($amount, $currency), $currency), $match[3]) ? $match[2] : '';
         $row = ['invoice_id' => $invoice->getId(), 'txn_id' => $txnId, 'type' => 'paypal_nvp', 'amount' => $amount, 'currency' => $currency, 'updated_at' => date('Y-m-d H:i:s')];
         if (in_array($status, ['Pending', 'In-Progress'], true)) {
-            if ($this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
-                throw new Payment_Exception('PayPal payment cannot be recorded while an order deletion is in progress for this invoice');
-            }
-            // No other charge or reminder until PayPal settles the payment.
-            $api_admin->invoice_transaction_update($row + ['id' => $id, 'txn_status' => 'processing', 'status' => Transaction::STATUS_RECEIVED, 'error' => 'PayPal is holding the payment: ' . ($payment['PENDINGREASON'] ?? 'pending')]);
+            $this->di['em']->wrapInTransaction(function () use ($api_admin, $row, $id, $payment, $invoice): void {
+                $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
+                if ($this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
+                    throw new Payment_Exception('PayPal payment cannot be recorded while an order deletion is in progress for this invoice');
+                }
+                // No other charge or reminder until PayPal settles the payment.
+                $api_admin->invoice_transaction_update($row + ['id' => $id, 'txn_status' => 'processing', 'status' => Transaction::STATUS_RECEIVED, 'error' => 'PayPal is holding the payment: ' . ($payment['PENDINGREASON'] ?? 'pending')]);
+            });
 
             return;
         }

@@ -2523,13 +2523,17 @@ class Service implements InjectionAwareInterface
                     if (!$resume && $prepareSettlement !== null) {
                         $prepareSettlement();
                     }
+                    $heldForDeletion = false;
                     if (!$resume && $invoice instanceof Invoice) {
                         // Serialize against order deletion: a deletion claim
-                        // holds this invoice lock while its hold is recorded,
-                        // and no new payment is admitted while it is held.
+                        // holds this invoice lock while its hold is recorded.
+                        // Verified funds are still recorded below, but are not
+                        // applied to the held invoice; a provider retry after
+                        // deletion completes resumes settlement from the receipt.
                         $this->lockAndRefreshInvoice($invoice);
-                        if ($this->invoiceHasDeletionHold($invoice)) {
-                            throw new InformationException('Payment cannot be processed while an order deletion is in progress for this invoice.');
+                        $heldForDeletion = $this->invoiceHasDeletionHold($invoice);
+                        if ($heldForDeletion) {
+                            $complete = false;
                         }
                     }
                     if (!$resume) {
@@ -2558,7 +2562,7 @@ class Service implements InjectionAwareInterface
                     // invoice before any other credit operation can spend it.
                     $this->di['em']->flush();
 
-                    if ($invoice instanceof Invoice && $invoice->getStatus() !== Invoice::STATUS_PAID) {
+                    if ($invoice instanceof Invoice && $invoice->getStatus() !== Invoice::STATUS_PAID && !$heldForDeletion) {
                         $this->settleGatewayInvoiceInTransaction($invoice, $client, $paid);
                         if ($paid && !$complete) {
                             $complete = true;

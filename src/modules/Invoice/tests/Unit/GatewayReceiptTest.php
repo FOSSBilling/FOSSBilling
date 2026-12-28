@@ -27,7 +27,7 @@ test('gateway receipts are durable and duplicate provider payments do not credit
         ->and($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED);
 });
 
-test('gateway receipts are rejected while an order deletion is held on the invoice', function (): void {
+test('gateway receipts are recorded without settling while an order deletion is held on the invoice', function (): void {
     [$service, $em, $client, $gateway, $transaction] = receiptTestContext();
     $order = (new Order())->setClientId($client->getId())->setCurrency('USD')->setStatus(Order::STATUS_PENDING_SETUP)->setPrice(15)->setQuantity(1)->setTitle('Order');
     $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true);
@@ -39,9 +39,9 @@ test('gateway receipts are rejected while an order deletion is held on the invoi
     $em->flush();
     Box\Mod\Order\DeletionRecovery::setState($em->getConnection(), (int) $order->getId(), Box\Mod\Order\DeletionRecovery::STARTED);
 
-    expect(fn () => $service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $transaction->getId()))
-        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'order deletion is in progress')
-        ->and($em->getConnection()->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(0);
+    expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $transaction->getId()))->toBeTrue()
+        ->and($em->getConnection()->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(1)
+        ->and($em->find(Invoice::class, $invoice->getId())->getStatus())->toBe(Invoice::STATUS_UNPAID);
 });
 
 test('an interrupted receipt transaction rolls back its wallet entry and can be retried', function (string $providerId, string $type): void {

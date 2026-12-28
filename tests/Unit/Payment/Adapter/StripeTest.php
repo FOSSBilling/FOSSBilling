@@ -204,6 +204,7 @@ function buildEntityManagerMocks(): array
 
     $invoiceRepo->shouldReceive('find')->byDefault()->andReturn(null);
     $invoiceRepo->shouldReceive('findByHash')->byDefault()->andReturn(null);
+    $invoiceRepo->shouldReceive('lockAndGetStatus')->byDefault()->andReturn(Invoice::STATUS_UNPAID);
 
     $clientRepo = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
     $clientRepo->shouldReceive('find')->byDefault()->andReturnUsing(fn (int $id) => createEntity(Box\Mod\Client\Entity\Client::class, ['id' => $id, 'currency' => 'USD']));
@@ -227,6 +228,7 @@ function buildEntityManagerMocks(): array
     $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('persist')->byDefault();
     $em->shouldReceive('remove')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->byDefault()->andReturnUsing(static fn (callable $callback) => $callback());
 
     return ['em' => $em, 'txRepo' => $txRepo, 'subRepo' => $subRepo, 'invoiceRepo' => $invoiceRepo, 'connection' => $connection];
 }

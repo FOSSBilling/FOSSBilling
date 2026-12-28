@@ -1284,6 +1284,7 @@ class Service implements InjectionAwareInterface
                             'price' => $setup_price,
                             'quantity' => 1,
                             'unit' => 'service',
+                            'rel_id' => $order->getId(),
                             'taxed' => $taxed,
                         ];
                     }
@@ -1324,18 +1325,18 @@ class Service implements InjectionAwareInterface
                         }
                     }
                     if ($hasSetupWaiver) {
-                        $setupLines = array_values(array_filter($invoiceService->getInvoiceItemRepository()->findByInvoiceId((int) $invoiceModel->getId()), static fn ($item): bool => $item->getUnit() === 'service'));
-                        usort($setupLines, static fn ($a, $b): int => $a->getId() <=> $b->getId());
+                        $setupLineIdsByOrder = [];
+                        foreach ($invoiceService->getInvoiceItemRepository()->findByInvoiceId((int) $invoiceModel->getId()) as $setupLine) {
+                            if ($setupLine->getUnit() === 'service' && is_numeric((string) $setupLine->getRelId())) {
+                                $setupLineIdsByOrder[(int) $setupLine->getRelId()] = (int) $setupLine->getId();
+                            }
+                        }
                         foreach ($orders as $order) {
                             $config = $order->getConfig() ?? [];
-                            if ((float) ($config['discount_setup'] ?? 0) <= 0) {
+                            if ((float) ($config['discount_setup'] ?? 0) <= 0 || !isset($setupLineIdsByOrder[(int) $order->getId()])) {
                                 continue;
                             }
-                            $setupLine = array_shift($setupLines);
-                            if (!$setupLine) {
-                                break;
-                            }
-                            $config['setup_invoice_item_id'] = (int) $setupLine->getId();
+                            $config['setup_invoice_item_id'] = $setupLineIdsByOrder[(int) $order->getId()];
                             $order->setConfig($config);
                             $this->di['em']->persist($order);
                         }

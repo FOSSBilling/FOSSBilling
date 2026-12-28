@@ -682,36 +682,45 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             return;
         }
 
-        if ($invoice instanceof Invoice && $this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
-            throw new FOSSBilling\Core\Exception\BaseException('Payment cannot be processed while an order deletion is in progress for this invoice.');
-        }
-
-        if ($charge->status === 'succeeded') {
-            $tx->setStatus(Transaction::STATUS_PROCESSING);
-            if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {
-                $this->di['em']->remove($tx);
-                $this->di['em']->flush();
+        $this->di['em']->wrapInTransaction(function () use ($tx, $invoice, $charge): void {
+            if ($invoice instanceof Invoice) {
+                // Serialize with the deletion claim's invoice lock. Verified
+                // successes still flow into receipt recording (which defers
+                // settlement while held); only admission of a not-yet-funded
+                // processing state is refused while held.
+                $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
+                if ($charge->status !== 'succeeded' && $this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
+                    throw new FOSSBilling\Core\Exception\BaseException('Payment cannot be processed while an order deletion is in progress for this invoice.');
+                }
             }
 
-            return;
-        }
+            if ($charge->status === 'succeeded') {
+                $tx->setStatus(Transaction::STATUS_PROCESSING);
+                if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {
+                    $this->di['em']->remove($tx);
+                    $this->di['em']->flush();
+                }
 
-        $paymentStatus = match ($charge->status) {
-            'succeeded' => Transaction::STATUS_PROCESSED,
-            'requires_action' => Transaction::STATUS_RECEIVED,
-            'requires_confirmation' => Transaction::STATUS_RECEIVED,
-            'requires_capture' => Transaction::STATUS_RECEIVED,
-            'processing' => Transaction::STATUS_RECEIVED,
-            'pending' => Transaction::STATUS_RECEIVED,
-            'requires_payment_method' => Transaction::STATUS_ERROR,
-            'canceled' => Transaction::STATUS_ERROR,
-            'failed' => Transaction::STATUS_ERROR,
-            default => Transaction::STATUS_ERROR,
-        };
+                return;
+            }
 
-        $tx->setStatus($paymentStatus);
-        $tx->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
+            $paymentStatus = match ($charge->status) {
+                'succeeded' => Transaction::STATUS_PROCESSED,
+                'requires_action' => Transaction::STATUS_RECEIVED,
+                'requires_confirmation' => Transaction::STATUS_RECEIVED,
+                'requires_capture' => Transaction::STATUS_RECEIVED,
+                'processing' => Transaction::STATUS_RECEIVED,
+                'pending' => Transaction::STATUS_RECEIVED,
+                'requires_payment_method' => Transaction::STATUS_ERROR,
+                'canceled' => Transaction::STATUS_ERROR,
+                'failed' => Transaction::STATUS_ERROR,
+                default => Transaction::STATUS_ERROR,
+            };
+
+            $tx->setStatus($paymentStatus);
+            $tx->setUpdatedAt(new DateTimeImmutable());
+            $this->di['em']->flush();
+        });
     }
 
     private function processSetupIntent($api_admin, Transaction $tx, ?Invoice $invoice, array $data, int $gateway_id): void
