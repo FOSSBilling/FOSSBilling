@@ -821,6 +821,36 @@ test('processes the rest of a received transaction batch after a failure', funct
     expect($service->processReceivedATransactions())->toBeTrue();
 });
 
+test('a retryable refusal with a closed manager does not stop the received batch', function (): void {
+    $first = createEntity(Transaction::class, ['id' => 1]);
+    $second = createEntity(Transaction::class, ['id' => 2]);
+
+    $transactionRepository = Mockery::mock(TransactionRepository::class);
+    $transactionRepository->shouldReceive('find')->once()->with(1)->andReturn($first);
+    $transactionRepository->shouldReceive('find')->once()->with(2)->andReturn($second);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('isOpen')->once()->andReturnFalse();
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactionRepository);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $service = Mockery::mock(ServiceTransaction::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('getReceived')->once()->andReturn([
+        ['id' => 1],
+        ['id' => 2],
+    ]);
+    $service->shouldReceive('preProcessTransaction')->once()->with($first)
+        ->andThrow(new Box\Mod\Invoice\Exception\RetryableCallbackException('Payment cannot be processed while an order deletion is in progress for this invoice.'));
+    $service->shouldReceive('preProcessTransaction')->once()->with($second)->andReturnTrue();
+    $service->shouldReceive('resetEntityManager')->once();
+    $service->setDi($di);
+
+    expect($service->processReceivedATransactions())->toBeTrue();
+});
+
 test('claimForProcessing includes error status in claim query', function (): void {
     $execArgs = [];
     $connection = Mockery::mock(Doctrine\DBAL\Connection::class);

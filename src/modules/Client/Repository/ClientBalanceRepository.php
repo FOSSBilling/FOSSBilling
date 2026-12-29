@@ -130,13 +130,18 @@ class ClientBalanceRepository extends EntityRepository
         return null;
     }
 
-    /** Receipt-backed funds attached to an invoice, excluding manual payments. */
+    /**
+     * Receipt-backed funds from processed transactions only, excluding
+     * manual payments. Callers subtract this from processed transaction
+     * totals, so still-retryable (received/processing) receipts must not
+     * count here; wider-status sums belong to reservations above.
+     */
     public function getGatewayReceiptSumForInvoice(int $invoiceId): float
     {
         $connection = $this->getEntityManager()->getConnection();
         $txTable = $connection->quoteSingleIdentifier('transaction');
 
-        return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status IN ('processed', 'received', 'processing') AND b.gateway_receipt_key IS NOT NULL", [$invoiceId]);
+        return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status = ? AND b.gateway_receipt_key IS NOT NULL", [$invoiceId, 'processed']);
     }
 
     /** @return array<int, float> */

@@ -48,7 +48,11 @@ test('gateway receipts are recorded without settling while an order deletion is 
     expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $transaction->getId()))->toBeTrue()
         ->and($em->getConnection()->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(1)
         ->and($em->getConnection()->fetchOne('SELECT status FROM "transaction" WHERE id = ?', [$transaction->getId()]))->toBe(Transaction::STATUS_RECEIVED)
-        ->and($em->find(Invoice::class, $invoice->getId())->getStatus())->toBe(Invoice::STATUS_UNPAID);
+        ->and($em->find(Invoice::class, $invoice->getId())->getStatus())->toBe(Invoice::STATUS_UNPAID)
+        // The held receipt stays reserved, but processed-only accounting
+        // sums must not count it until its transaction is processed.
+        ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptReservationForInvoice((int) $invoice->getId()))->toBe(15.0)
+        ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptSumForInvoice((int) $invoice->getId()))->toBe(0.0);
 
     $em->getConnection()->executeStatement('DELETE FROM client_order_meta WHERE client_order_id = ?', [(int) $order->getId()]);
     $em->clear();

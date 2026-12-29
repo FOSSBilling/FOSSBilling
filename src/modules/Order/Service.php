@@ -3163,31 +3163,33 @@ class Service implements InjectionAwareInterface
      */
     private function deleteValidatedOrderSet(array $orders, bool $forceDelete, bool $staffActor): bool
     {
-        foreach ($orders as $orderIndex => $order) {
+        // Resolve targets by id through the current manager on every
+        // attempt: a linkage retry (or an inner deletion) can rebuild
+        // the manager, after which the original objects are detached.
+        $orderIds = array_map($this->orderId(...), $orders);
+
+        foreach ($orderIds as $orderId) {
             $this->withLinkageRetries(
-                function () use ($order, $staffActor): void {
-                    $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor);
+                function () use ($orderId, $staffActor): void {
+                    $order = $this->di['em']->find(Order::class, $orderId);
+                    if ($order instanceof Order) {
+                        $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor);
+                    }
                 },
-                function () use (&$orders, $orderIndex, &$order): void {
+                function (): void {
                     if (!$this->di['em']->isOpen()) {
-                        // The aborted eligibility closed the manager; rebuild
-                        // it and reload every order still to check or delete.
                         $this->resetEntityManager();
-                        foreach ($orders as $i => $setOrder) {
-                            $fresh = $this->di['em']->find(Order::class, $this->orderId($setOrder));
-                            if ($fresh instanceof Order) {
-                                $orders[$i] = $fresh;
-                            }
-                        }
-                        $order = $orders[$orderIndex];
                     }
                 },
             );
         }
 
         $result = true;
-        foreach ($orders as $order) {
-            $result = $this->deleteFromOrder($order, $forceDelete, $staffActor);
+        foreach ($orderIds as $orderId) {
+            $order = $this->di['em']->find(Order::class, $orderId);
+            if ($order instanceof Order) {
+                $result = $this->deleteFromOrder($order, $forceDelete, $staffActor);
+            }
         }
 
         return $result;

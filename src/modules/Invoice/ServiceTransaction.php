@@ -23,6 +23,7 @@ use Box\Mod\Invoice\Event\BeforeAdminTransactionUpdateEvent;
 use Box\Mod\Invoice\Repository\TransactionRepository;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Exception\InformationException;
@@ -56,6 +57,18 @@ class ServiceTransaction implements InjectionAwareInterface
         return $this->di['em']->getRepository(Transaction::class);
     }
 
+    protected function resetEntityManager(): void
+    {
+        $connection = $this->di['em']->getConnection();
+        unset($this->di['em']);
+        $this->di['em'] = $this->createEntityManager($connection);
+    }
+
+    protected function createEntityManager(?\Doctrine\DBAL\Connection $connection = null): \Doctrine\ORM\EntityManagerInterface
+    {
+        return EntityManagerFactory::create($connection);
+    }
+
     public function getDi(): ?\Pimple\Container
     {
         return $this->di;
@@ -84,9 +97,22 @@ class ServiceTransaction implements InjectionAwareInterface
             try {
                 $this->preProcessTransaction($model);
             } catch (\Throwable $exception) {
-                // A displaced worker must stop, and a closed manager cannot
-                // safely claim more work for this batch.
-                if ($exception instanceof OwnershipLost || !$this->di['em']->isOpen()) {
+                if ($exception instanceof OwnershipLost) {
+                    break;
+                }
+                if ($exception instanceof Exception\RetryableCallbackException) {
+                    // Expected temporary refusal (e.g. a deletion hold): the
+                    // transaction was restored to RECEIVED for a later run.
+                    // Rebuild the manager if the guard closed it and move on,
+                    // so this row cannot starve older rows in this run.
+                    if (!$this->di['em']->isOpen()) {
+                        $this->resetEntityManager();
+                    }
+
+                    continue;
+                }
+                // A closed manager cannot safely claim more work for this batch.
+                if (!$this->di['em']->isOpen()) {
                     break;
                 }
             }
