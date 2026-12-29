@@ -239,7 +239,7 @@ test('gateway failure leaves a durable billing hold and retry skips completed ba
 test('held orders cannot enter alternate fulfillment paths', function (string $entry): void {
     $c = deletionRecoveryContext();
     $order = failDeletionAtGateway($c);
-    expect(fn () => $c['service']->$entry($order, ...($entry === 'activateOrder' ? [['force' => true]] : [])))
+    expect(fn () => $c['service']->{$entry}($order, ...($entry === 'activateOrder' ? [['force' => true]] : [])))
         ->toThrow(InformationException::class, 'awaiting recovery');
     expect($c['backend']->calls)->toBe(1);
 })->with(['renewFromOrder', 'createFromOrder', 'activateOrder', 'unsuspendFromOrder', 'uncancelFromOrder']);
