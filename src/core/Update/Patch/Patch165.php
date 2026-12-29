@@ -14,11 +14,10 @@ class Patch165 implements PatchInterface
 {
     public function apply(Patcher $patcher): void
     {
-        // Promo redemptions snapshot the required products in effect at
-        // checkout. The portable schema sync covers non-MySQL drivers; the
-        // guard makes reruns a no-op.
-        if (!$patcher->tableHasColumn('promo_redemption', 'required_product_ids')) {
-            $patcher->executeSql('ALTER TABLE `promo_redemption` ADD COLUMN `required_product_ids` JSON DEFAULT NULL');
+        if (!$patcher->tableHasColumn('invoice', 'issue_notification_not_before')) {
+            $patcher->executeSql('ALTER TABLE `invoice` ADD COLUMN `issue_notification_not_before` DATETIME NULL');
         }
+
+        $patcher->initializePendingInvoiceNotificationExpiry();
     }
 }
