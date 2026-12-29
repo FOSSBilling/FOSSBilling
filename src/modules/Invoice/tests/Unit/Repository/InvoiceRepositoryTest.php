@@ -65,7 +65,7 @@ test('getSearchQueryBuilder filters by client_id, status, currency and issued', 
         ->and($query->getParameter('issued')->getValue())->toBeTrue();
 });
 
-test('getSearchQueryBuilder normalizes the issued filter via \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean', function (): void {
+test('getSearchQueryBuilder normalizes the issued filter via \\' . FOSSBilling\Core\Utils\Normalizer::class . '::normalizeBoolean', function (): void {
     $repository = invoiceEntityManager()->getRepository(Invoice::class);
 
     foreach ([1, '1', true, 'on', 'true'] as $truthy) {

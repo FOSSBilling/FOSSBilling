@@ -86,7 +86,7 @@ test('converts an admin client list entity to the legacy API shape', function ()
     ];
 
     foreach ($values as $property => $value) {
-        $client->$property = $value;
+        $client->{$property} = $value;
     }
 
     $admin = \Tests\Helpers\createEntity(Box\Mod\Staff\Entity\Admin::class);
