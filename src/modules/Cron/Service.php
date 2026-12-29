@@ -247,8 +247,14 @@ class Service
         $this->di['em']->getRepository(Setting::class)->clearRequestCache();
         $api->{$method}($params);
 
-        if (Environment::isCLI()) {
-            echo "\e[32mSuccessfully ran {$method}(" . json_encode($params) . ").\e[0m\n";
+        $this->writeCliProgress("\e[32mSuccessfully ran {$method}(" . json_encode($params) . ").\e[0m\n");
+    }
+
+    protected function writeCliProgress(string $message): void
+    {
+        if (Environment::isCLI() && defined('STDOUT')) {
+            // Write directly to STDOUT so progress does not mark PHP's response output as started.
+            fwrite(STDOUT, $message);
         }
     }
 

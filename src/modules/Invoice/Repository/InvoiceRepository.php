@@ -23,6 +23,27 @@ use FOSSBilling\Core\SortOptions;
 
 class InvoiceRepository extends EntityRepository
 {
+    /**
+     * Lightweight id selection for notification batches that reload each row.
+     *
+     * @param list<int> $states
+     *
+     * @return list<int>
+     */
+    public function findIdsByIssueNotificationState(array $states): array
+    {
+        if ($states === []) {
+            return [];
+        }
+
+        return array_map(intval(...), $this->createQueryBuilder('i')
+            ->select('i.id')
+            ->where('i.issueNotificationState IN (:states)')
+            ->setParameter('states', $states)
+            ->getQuery()
+            ->getSingleColumnResult());
+    }
+
     public function findByHash(?string $hash): ?Invoice
     {
         if ($hash === null || $hash === '') {
@@ -352,7 +373,7 @@ class InvoiceRepository extends EntityRepository
             ->andWhere('i.dueAt IS NOT NULL')
             ->andWhere('DATE_DIFF(CURRENT_TIMESTAMP(), i.dueAt) > :days')
             // Nor an invoice whose bank debit is clearing: its orders are kept with it.
-            ->andWhere("NOT EXISTS (SELECT 1 FROM Box\\Mod\\Invoice\\Entity\\Transaction pp WHERE pp.invoice = i AND pp.status = 'received' AND pp.txnStatus = 'processing' AND pp.createdAt > :pending_since)")
+            ->andWhere('NOT EXISTS (SELECT 1 FROM ' . \Box\Mod\Invoice\Entity\Transaction::class . ' pp WHERE pp.invoice = i AND pp.status = \'received\' AND pp.txnStatus = \'processing\' AND pp.createdAt > :pending_since)')
             ->setParameter('status', Invoice::STATUS_UNPAID)
             ->setParameter('days', $days)
             ->setParameter('pending_since', new \DateTimeImmutable('-21 days'))
