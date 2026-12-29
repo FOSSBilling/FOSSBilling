@@ -105,7 +105,7 @@ test('isLate returns boolean indicating if cron execution is late', function ():
     expect($result)->toBeFalse();
 });
 
-test('exec passes empty array when cron task has no params', function (): void {
+test('exec passes empty params without sending response output before later tasks start a session', function (): void {
     $service = new Service();
     $api = new CronServiceApiDouble();
     $repository = Mockery::mock(Box\Mod\System\Repository\SettingRepository::class);
@@ -117,8 +117,9 @@ test('exec passes empty array when cron task has no params', function (): void {
     $method = new ReflectionMethod(Service::class, '_exec');
     ob_start();
     $method->invoke($service, $api, 'invoice_batch_pay_with_credits');
-    ob_end_clean();
+    $output = ob_get_clean();
 
+    expect($output)->toBe('');
     expect($api->method)->toBe('invoice_batch_pay_with_credits');
     expect($api->params)->toBe([]);
 });
