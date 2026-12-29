@@ -990,3 +990,40 @@ test('reissuing an invoice remaps the recorded setup line for later waiver resto
     expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(0.0)
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$replacementId]))->toBe(20.0);
 });
+
+test('a combined deletion is refused as a whole when the parent has a processing payment', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+
+    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
+    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
+
+    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
+    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
+
+    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
+    $parentInvoice = dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]);
+
+    $gateway = (new PayGateway())->setGateway('Stripe');
+    $em->persist($gateway);
+    $em->flush();
+    $em->persist((new Transaction())->setInvoice($parentInvoice)->setGateway($gateway)
+        ->setAmount('100.00')->setCurrency('USD')
+        ->setStatus(Transaction::STATUS_RECEIVED)->setTxnStatus('processing'));
+    $em->flush();
+
+    $addonId = $addon->getId();
+    $addonLicenseId = $addon->getServiceId();
+    $parentId = $parent->getId();
+    $parentLicenseId = $parent->getServiceId();
+
+    expect(fn () => $context['service']->deleteFromOrderSet([$addon, $parent], false, 'admin'))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'being processed');
+
+    $em = new EntityManager($context['connection'], $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $addonId))->not->toBeNull()
+        ->and($em->find(ServiceLicense::class, $addonLicenseId))->not->toBeNull()
+        ->and($em->find(Order::class, $parentId))->not->toBeNull()
+        ->and($em->find(ServiceLicense::class, $parentLicenseId))->not->toBeNull();
+});

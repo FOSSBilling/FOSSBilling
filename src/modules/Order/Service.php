@@ -3076,27 +3076,51 @@ class Service implements InjectionAwareInterface
     /**
      * Delete a set of orders (e.g. a parent with its add-ons) while holding
      * every order's lifecycle lock, acquired in id order, so the set is
-     * deleted or refused as a whole instead of partially.
+     * deleted or refused as a whole instead of partially. Eligibility for
+     * every target is also validated under those locks, together with the
+     * cancel-request locks the renewal-quote path takes before linking an
+     * order to a new invoice, before the first deletion runs.
      */
     public function deleteFromOrderSet(array $orders, bool $forceDelete = false, ?string $actorType = null): bool
     {
         $byId = array_values($orders);
         usort($byId, static fn (Order $a, Order $b): int => $a->getId() <=> $b->getId());
 
-        $acquire = function (int $index) use (&$acquire, $byId, $orders, $forceDelete, $actorType): bool {
-            if ($index >= count($byId)) {
-                $result = true;
-                foreach ($orders as $order) {
-                    $result = $this->deleteFromOrder($order, $forceDelete, $actorType);
-                }
+        $connection = $this->di['em']->getConnection();
+        $heldCancelLocks = [];
 
-                return $result;
+        try {
+            foreach ($byId as $order) {
+                $lockName = 'fb:cancel-request-order:' . $order->getId();
+                if (!NamedLock::acquire($connection, $lockName, 0)) {
+                    throw new InformationException('Another worker is changing this order. Please retry.');
+                }
+                $heldCancelLocks[] = $lockName;
             }
 
-            return $this->withLifecycleLock($byId[$index], fn (): bool => $acquire($index + 1));
-        };
+            $acquire = function (int $index) use (&$acquire, $byId, $orders, $forceDelete, $actorType): bool {
+                if ($index >= count($byId)) {
+                    foreach ($orders as $order) {
+                        $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $actorType);
+                    }
 
-        return $acquire(0);
+                    $result = true;
+                    foreach ($orders as $order) {
+                        $result = $this->deleteFromOrder($order, $forceDelete, $actorType);
+                    }
+
+                    return $result;
+                }
+
+                return $this->withLifecycleLock($byId[$index], fn (): bool => $acquire($index + 1));
+            };
+
+            return $acquire(0);
+        } finally {
+            foreach (array_reverse($heldCancelLocks) as $lockName) {
+                NamedLock::release($connection, $lockName);
+            }
+        }
     }
 
     protected function deleteStaleUnpaidOrder(Order $order, ?int $expectedInvoiceId, ?\DateTimeImmutable $ageCutoff = null): bool
