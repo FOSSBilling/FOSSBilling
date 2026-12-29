@@ -2524,7 +2524,7 @@ class Service implements InjectionAwareInterface
                         $prepareSettlement();
                     }
                     $heldForDeletion = false;
-                    if (!$resume && $invoice instanceof Invoice) {
+                    if ($invoice instanceof Invoice) {
                         // Serialize against order deletion: a deletion claim
                         // holds this invoice lock while its hold is recorded.
                         // Verified funds are still recorded below, but are not
@@ -2967,7 +2967,11 @@ class Service implements InjectionAwareInterface
             }
 
             try {
-                $walletProcessed = min($transactions[$id] ?? 0.0, $receiptRepository->getGatewayReceiptReservationForInvoice((int) $id));
+                // Receipt-backed funds stay reserved even while their
+                // transaction is replayable (received/processing) rather
+                // than processed, so deferred settlement cannot lose its
+                // reservation to another invoice.
+                $walletProcessed = $receiptRepository->getGatewayReceiptReservationForInvoice((int) $id);
             } catch (InformationException) {
                 // Preserve the reservation until staff identifies the legacy receipt.
                 $walletProcessed = $transactions[$id] ?? 0.0;
@@ -5373,14 +5377,37 @@ class Service implements InjectionAwareInterface
 
     public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId): bool
     {
-        $count = $this->di['em']->createQueryBuilder()->select('COUNT(o.id)')->from(Order::class, 'o')
-            ->where('o.unpaidInvoiceId = :invoiceId AND o.id != :deletedId AND o.discount > 0')
+        $siblings = $this->di['em']->createQueryBuilder()->select('o')->from(Order::class, 'o')
+            ->where('o.unpaidInvoiceId = :invoiceId AND o.id != :deletedId')
             ->setParameter('invoiceId', $invoiceId)
             ->setParameter('deletedId', $deletedId)
             ->getQuery()
+            ->getResult();
+
+        $siblingIds = [];
+        foreach ($siblings as $sibling) {
+            if ((float) ($sibling->getDiscount() ?? 0) > 0) {
+                return true;
+            }
+            $siblingIds[] = (int) $sibling->getId();
+        }
+
+        if ($siblingIds === []) {
+            return false;
+        }
+
+        // A setup-only promotion leaves the order discount at zero while its
+        // reserved redemption and setup waiver can still be reconciled.
+        $redemptionCount = $this->di['em']->createQueryBuilder()->select('COUNT(r.id)')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
+            ->where('r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status AND r.clientOrderId IN (:siblingIds)')
+            ->setParameter('invoiceId', $invoiceId)
+            ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
+            ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED)
+            ->setParameter('siblingIds', $siblingIds, \Doctrine\DBAL\ArrayParameterType::INTEGER)
+            ->getQuery()
             ->getSingleScalarResult();
 
-        return (int) $count > 0;
+        return (int) $redemptionCount > 0;
     }
 
     private function throwIfProcessingPendingPayment(int $invoiceId): void

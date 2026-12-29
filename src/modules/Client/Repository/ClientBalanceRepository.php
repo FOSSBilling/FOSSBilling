@@ -48,7 +48,10 @@ class ClientBalanceRepository extends EntityRepository
         $paypalIds = [];
         foreach ($receipts as $receipt) {
             if ($receipt['gateway_transaction_id'] !== null) {
-                if ((int) $receipt['linked_invoice_id'] === $invoiceId && $receipt['linked_status'] === 'processed') {
+                // Verified receipts stay reserved while their transaction is
+                // replayable (received/processing) as well as once processed,
+                // so deferred settlement cannot lose its reservation.
+                if ((int) $receipt['linked_invoice_id'] === $invoiceId && in_array($receipt['linked_status'], ['processed', 'received', 'processing'], true)) {
                     $sum += (float) $receipt['amount'];
                 }
 
@@ -133,7 +136,7 @@ class ClientBalanceRepository extends EntityRepository
         $connection = $this->getEntityManager()->getConnection();
         $txTable = $connection->quoteSingleIdentifier('transaction');
 
-        return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status = ? AND b.gateway_receipt_key IS NOT NULL", [$invoiceId, 'processed']);
+        return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status IN ('processed', 'received', 'processing') AND b.gateway_receipt_key IS NOT NULL", [$invoiceId]);
     }
 
     /** @return array<int, float> */

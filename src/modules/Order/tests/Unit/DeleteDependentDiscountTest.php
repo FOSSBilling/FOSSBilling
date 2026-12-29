@@ -744,6 +744,15 @@ test('a setup-only gated promotion is released and its waiver restored', functio
     $em->flush();
     $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 0);
 
+    $context['auth']->adminLoggedIn = true;
+    $context['staff']->allowInvoice = false;
+    expect(fn () => $context['service']->deleteFromOrder($gate, false, 'admin'))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'manage_invoices');
+    $context['staff']->allowInvoice = true;
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $context['service']->getDi()['em'] = $em;
+    $gate = $em->find(Order::class, $gate->getId());
+
     expect($context['service']->deleteFromOrder($gate))->toBeTrue();
 
     $em->clear();
@@ -929,6 +938,7 @@ test('staff without invoice and promo grants cannot trigger sibling discount cle
     expect(fn () => $context['service']->deleteFromOrder($gate, false, 'admin'))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'manage_invoices');
 
+    $em = new EntityManager($connection, $em->getConfiguration());
     $em->clear();
     expect($em->find(Order::class, $gateId))->not->toBeNull()
         ->and($em->find(ServiceLicense::class, $licenseId))->not->toBeNull()

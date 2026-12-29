@@ -3073,6 +3073,32 @@ class Service implements InjectionAwareInterface
         return $this->deleteOrderWithLifecycleLock($order, $forceDelete, false, null, null, $actorType);
     }
 
+    /**
+     * Delete a set of orders (e.g. a parent with its add-ons) while holding
+     * every order's lifecycle lock, acquired in id order, so the set is
+     * deleted or refused as a whole instead of partially.
+     */
+    public function deleteFromOrderSet(array $orders, bool $forceDelete = false, ?string $actorType = null): bool
+    {
+        $byId = array_values($orders);
+        usort($byId, static fn (Order $a, Order $b): int => $a->getId() <=> $b->getId());
+
+        $acquire = function (int $index) use (&$acquire, $byId, $orders, $forceDelete, $actorType): bool {
+            if ($index >= count($byId)) {
+                $result = true;
+                foreach ($orders as $order) {
+                    $result = $this->deleteFromOrder($order, $forceDelete, $actorType);
+                }
+
+                return $result;
+            }
+
+            return $this->withLifecycleLock($byId[$index], fn (): bool => $acquire($index + 1));
+        };
+
+        return $acquire(0);
+    }
+
     protected function deleteStaleUnpaidOrder(Order $order, ?int $expectedInvoiceId, ?\DateTimeImmutable $ageCutoff = null): bool
     {
         return $this->deleteOrderWithLifecycleLock($order, false, true, $expectedInvoiceId, $ageCutoff);
@@ -3117,6 +3143,13 @@ class Service implements InjectionAwareInterface
                 $this->refreshLockedOrder($order);
             }
 
+            if ($order->getUnpaidInvoiceId() !== null && $order->getUnpaidInvoiceId() !== $checkedInvoiceId) {
+                // The linkage changed after eligibility ran under the old
+                // invoice lock; roll back and retry the claim so the current
+                // invoice is locked before the order row instead of here.
+                throw new DeletionLinkageChangedException();
+            }
+
             $this->di['event_dispatcher']->dispatch(new BeforeAdminOrderDeleteEvent($orderId));
 
             $state = DeletionRecovery::getState($connection, $orderId, $staleUnpaidOnly);
@@ -3126,15 +3159,23 @@ class Service implements InjectionAwareInterface
             if ($state !== null && !$forceDelete) {
                 throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
             }
-            if ($order->getUnpaidInvoiceId() !== null && $order->getUnpaidInvoiceId() !== $checkedInvoiceId) {
-                $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $actorType);
-            }
             DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);
 
             return DeletionRecovery::STARTED;
         };
 
-        $state = $connection->transactional($claim);
+        $state = null;
+        for ($attempt = 0; $attempt < 4; ++$attempt) {
+            try {
+                $state = $connection->transactional($claim);
+
+                break;
+            } catch (DeletionLinkageChangedException) {
+                if ($attempt === 3) {
+                    throw new InformationException('The order invoice changed repeatedly during deletion. Please retry.');
+                }
+            }
+        }
         if ($state === null) {
             return false;
         }

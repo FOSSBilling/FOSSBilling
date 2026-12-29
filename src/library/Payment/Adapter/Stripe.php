@@ -1005,7 +1005,10 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
 
         if ($keepTransaction) {
-            if ($tx->getStatus() !== Transaction::STATUS_ERROR) {
+            // Preserve a deferred RECEIVED status a handler set for a held
+            // receipt so cron and provider retries can replay settlement;
+            // only promote the intermediate PROCESSING state.
+            if ($tx->getStatus() === Transaction::STATUS_PROCESSING) {
                 $tx->setStatus(Transaction::STATUS_PROCESSED);
             }
         } else {
