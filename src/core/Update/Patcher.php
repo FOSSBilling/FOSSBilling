@@ -793,7 +793,7 @@ class Patcher implements InjectionAwareInterface
     /**
      * @param array<string, mixed> $row
      *
-     * @return array{hash: string, expires: ?string}|null
+     * @return array{hash: ?string, expires: ?string}|null
      */
     private function resolvePendingNotificationExpiryUpdate(array $row, ?string $expires, int $now): ?array
     {
@@ -804,7 +804,7 @@ class Patcher implements InjectionAwareInterface
         }
 
         $newTimestamp = $expires === null ? null : strtotime($expires);
-        $hash = (string) ($row['hash'] ?? '');
+        $hash = isset($row['hash']) ? (string) $row['hash'] : null;
         if ($currentTimestamp === null) {
             return $newTimestamp === null ? null : ['hash' => $hash, 'expires' => $expires];
         }

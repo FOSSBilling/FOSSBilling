@@ -4546,6 +4546,44 @@ test('portable schema sync initializes expiry for legacy pending invoice notific
     });
 });
 
+test('pending notification expiry migration preserves NULL hashes while setting or shortening expiry', function (): void {
+    withNonMysqlDbDriver(function (): void {
+        $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+        FOSSBilling\Core\Doctrine\SchemaInstaller::createSchema($entityManager);
+        $now = date('Y-m-d H:i:s');
+        $connection->insert('setting', ['param' => 'invoice_hash_lifetime_days', 'value' => '30', 'public' => 0, 'created_at' => $now, 'updated_at' => $now]);
+        foreach ([
+            1 => [2, null],
+            2 => [1, (new DateTimeImmutable('+90 days'))->format('Y-m-d H:i:s')],
+        ] as $id => [$state, $hashExpiresAt]) {
+            $connection->insert('invoice', [
+                'id' => $id,
+                'status' => 'unpaid',
+                'issued' => 1,
+                'issue_notification_state' => $state,
+                'hash' => null,
+                'hash_expires_at' => $hashExpiresAt,
+            ]);
+        }
+
+        $patcher = new Patcher();
+        $patcher->setDi(new Pimple\Container(['em' => $entityManager, 'logger' => new Tests\Helpers\TestLogger()]));
+        $before = time();
+        $patcher->syncPortableSchema();
+
+        $rows = $connection->fetchAllAssociative('SELECT id, hash, hash_expires_at FROM invoice ORDER BY id');
+        $earliest = strtotime('+30 days', $before - 1);
+        $latest = strtotime('+30 days', time() + 1);
+        expect($rows)->toHaveCount(2);
+        foreach ($rows as $row) {
+            expect($row['hash'])->toBeNull();
+            $expiry = strtotime((string) $row['hash_expires_at']);
+            expect($expiry)->toBeGreaterThanOrEqual($earliest)->toBeLessThanOrEqual($latest);
+        }
+    });
+});
+
 test('pending notification expiry initialization matches runtime hash lifetime semantics', function (mixed $stored): void {
     withNonMysqlDbDriver(function () use ($stored): void {
         $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
