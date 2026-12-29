@@ -3095,16 +3095,23 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * What an invoice has received: processed payments plus applied account
-     * credit. Either waits on the invoice until it is paid.
+     * What an invoice has received: processed payments, applied account
+     * credit, and verified gateway receipts whose settlement is deferred
+     * (still received/processing, e.g. held during an order deletion).
+     * The deferred receipts are already in the client's balance waiting
+     * on this invoice, so payment-facing balances must recognize them
+     * even though replay eligibility keeps their transactions unprocessed.
+     * Accounting callers that subtract receipt sums from processed
+     * transaction totals use the processed-only sums directly.
      */
     public function getAmountPaid(Invoice $invoice): float
     {
         $id = (int) $invoice->getId();
         $transactions = $this->getTransactionRepository()->getProcessedSumsByInvoiceIds([$id]);
         $credits = $this->getInvoiceCreditRepository()->getSumsByInvoiceIds([$id]);
+        $deferredReceipts = $this->di['em']->getRepository(ClientBalance::class)->getDeferredGatewayReceiptSumForInvoice($id);
 
-        return round(($transactions[$id] ?? 0.0) + ($credits[$id] ?? 0.0), 2);
+        return round(($transactions[$id] ?? 0.0) + ($credits[$id] ?? 0.0) + $deferredReceipts, 2);
     }
 
     public function getBalanceDue(Invoice $invoice): float
@@ -5565,10 +5572,10 @@ class Service implements InjectionAwareInterface
      * this transaction rolls back and releases the order lock, and the
      * caller restarts against the current linkage.
      */
-    public function assertDeletionEligible(Order $order, bool $staffActor): void
+    public function assertDeletionEligible(Order $order, bool $staffActor, array $alsoExcludedOrderIds = []): void
     {
         $em = $this->di['em'];
-        $em->wrapInTransaction(function () use ($em, $order, $staffActor): void {
+        $em->wrapInTransaction(function () use ($em, $order, $staffActor, $alsoExcludedOrderIds): void {
             /** @var InvoiceRepository $invoiceRepository */
             $invoiceRepository = $em->getRepository(Invoice::class);
 
@@ -5595,7 +5602,7 @@ class Service implements InjectionAwareInterface
                 return;
             }
 
-            if ($staffActor && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId())) {
+            if ($staffActor && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId(), $alsoExcludedOrderIds)) {
                 $staff = $this->di['mod_service']('Staff');
                 $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
                 $staff->checkPermissionsAndThrowException('product', 'manage_promos');
@@ -5615,7 +5622,7 @@ class Service implements InjectionAwareInterface
      * promotion (or one whose requirements the remaining orders still
      * satisfy) is left unchanged, so it needs no reconciliation.
      */
-    public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId): bool
+    public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId, array $alsoExcludedOrderIds = []): bool
     {
         $em = $this->di['em'];
         $deletedOrder = $em->getRepository(Order::class)->find($deletedId);
@@ -5623,11 +5630,23 @@ class Service implements InjectionAwareInterface
             return false;
         }
 
+        // For a combined deletion every target leaves together, so all of
+        // them are excluded from what remains; checking one target at a
+        // time would let co-targets hide each other's dependencies.
+        $excludedIds = array_values(array_unique(array_map(intval(...), [$deletedId, ...$alsoExcludedOrderIds])));
+        $deletedProductIds = [];
+        foreach ($excludedIds as $excludedId) {
+            $excludedOrder = $excludedId === $deletedId ? $deletedOrder : $em->getRepository(Order::class)->find($excludedId);
+            if ($excludedOrder instanceof Order && $excludedOrder->getProductId() !== null) {
+                $deletedProductIds[] = $excludedOrder->getProductId();
+            }
+        }
+
         $siblings = [];
         foreach ($em->createQueryBuilder()->select('o')->from(Order::class, 'o')
-            ->where('o.unpaidInvoiceId = :invoiceId AND o.id != :deletedId')
+            ->where('o.unpaidInvoiceId = :invoiceId AND o.id NOT IN (:excludedIds)')
             ->setParameter('invoiceId', $invoiceId)
-            ->setParameter('deletedId', $deletedId)
+            ->setParameter('excludedIds', $excludedIds, \Doctrine\DBAL\ArrayParameterType::INTEGER)
             ->getQuery()
             ->getResult() as $sibling) {
             $siblings[(int) $sibling->getId()] = $sibling;
@@ -5640,7 +5659,7 @@ class Service implements InjectionAwareInterface
                 $linkedId = $item->getType() === InvoiceItem::TYPE_ORDER
                     ? $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId())
                     : null;
-                if ($linkedId === null || $linkedId === $deletedId) {
+                if ($linkedId === null || in_array($linkedId, $excludedIds, true)) {
                     continue;
                 }
                 $checkoutLineOrderIds[$linkedId] ??= $item->getTask() === InvoiceItem::TASK_ACTIVATE;
@@ -5673,10 +5692,10 @@ class Service implements InjectionAwareInterface
             $shares = $promoData['shares'];
 
             foreach ($promoData['required'] as $required) {
-                // Only a missing product the deleted order itself supplied
+                // Only a missing product a deleted order itself supplied
                 // makes the promotion dependent on this deletion; a
                 // requirement already unmet before it stays untouched.
-                if (in_array((int) $deletedOrder->getProductId(), array_diff($required, $remainingProductIds), true)) {
+                if (array_intersect($deletedProductIds, array_diff($required, $remainingProductIds)) !== []) {
                     return true;
                 }
             }

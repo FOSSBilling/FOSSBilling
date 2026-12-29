@@ -739,7 +739,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         // credit and mark paid whatever invoice_id was supplied.
         if ($setupIntent->status === 'succeeded' && $invoice instanceof Invoice && $this->setupIntentBelongsToInvoice($setupIntent, $invoice, $gateway_id)) {
             $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-            $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
+            $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice, $tx);
 
             try {
                 $subscription = $this->createStripeSubscription($customerId, $priceId, $setupIntent, $invoice, $tx);
@@ -1585,7 +1585,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $this->di['em']->flush();
 
         $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-        $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
+        $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice, $tx);
 
         // createStripeSubscription uses an idempotency key based on the
         // invoice ID, so this is safe even if the redirect flow races.
@@ -2493,8 +2493,19 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
      * see resolveSubscriptionCustomerId() for why that's just avoiding a
      * redundant lookup rather than a correctness requirement.
      */
-    private function resolveSubscriptionPriceId(Stripe\SetupIntent $setupIntent, Invoice $invoice): string
+    private function resolveSubscriptionPriceId(Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): string
     {
+        if ($transaction !== null && $transaction->getSId() && $this->ownsSubscriptionCredit($transaction)) {
+            // The subscription already exists and its verified receipt is
+            // recorded (possibly deferred RECEIVED during an order
+            // deletion): resume it by stored identity instead of
+            // re-checking new-subscription eligibility, which would fail
+            // during the hold and error the retryable receipt. The price
+            // is unused on this path; createStripeSubscription() retrieves
+            // the recorded subscription.
+            return (string) ($setupIntent->metadata->price_id ?? '');
+        }
+
         $period = $this->requireSubscriptionPeriod($invoice);
         $priceId = $setupIntent->metadata->price_id ?? null;
         if (!empty($priceId)) {

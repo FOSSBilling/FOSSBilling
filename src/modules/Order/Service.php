@@ -3105,9 +3105,9 @@ class Service implements InjectionAwareInterface
         $this->di['em']->flush();
     }
 
-    public function deleteFromOrder(Order $order, bool $forceDelete = false, bool $staffActor = false): bool
+    public function deleteFromOrder(Order $order, bool $forceDelete = false, bool $staffActor = false, bool $preClaimed = false): bool
     {
-        return $this->deleteOrderWithLifecycleLock($order, $forceDelete, false, null, null, $staffActor);
+        return $this->deleteOrderWithLifecycleLock($order, $forceDelete, false, null, null, $staffActor, $preClaimed);
     }
 
     /**
@@ -3155,9 +3155,13 @@ class Service implements InjectionAwareInterface
 
     /**
      * Set deletion proper, called with every lifecycle and
-     * cancel-request lock held: validate eligibility for the whole set
-     * first, then delete each order. A reissue during eligibility
-     * aborts that check so it restarts on the current invoice.
+     * cancel-request lock held: first commit a coordinated deletion
+     * claim (eligibility plus durable hold) for every target in one
+     * transaction, then delete each order. Payment admission against
+     * any claimed invoice is refused or deferred from that commit on,
+     * so a payment racing the set cannot refuse a later target after
+     * an earlier one was already deleted. A reissue during claiming
+     * aborts it so it restarts on the current linkage.
      *
      * @param list<Order> $orders
      */
@@ -3167,36 +3171,42 @@ class Service implements InjectionAwareInterface
         // attempt: a linkage retry (or an inner deletion) can rebuild
         // the manager, after which the original objects are detached.
         $orderIds = array_map($this->orderId(...), $orders);
+        sort($orderIds);
+        $connection = $this->di['em']->getConnection();
 
-        foreach ($orderIds as $orderId) {
-            $this->withLinkageRetries(
-                function () use ($orderId, $staffActor, $forceDelete): void {
-                    $order = $this->di['em']->find(Order::class, $orderId);
-                    if ($order instanceof Order) {
+        $this->withLinkageRetries(
+            function () use ($connection, $orderIds, $staffActor, $forceDelete): void {
+                $connection->transactional(function () use ($connection, $orderIds, $staffActor, $forceDelete): void {
+                    foreach ($orderIds as $orderId) {
+                        $order = $this->di['em']->find(Order::class, $orderId);
+                        if (!$order instanceof Order) {
+                            continue;
+                        }
                         // The endpoint may have loaded this order before a
                         // new invoice link committed; a plain refresh (no
                         // row lock, preserving invoice-before-order order)
                         // keeps eligibility from checking a stale null link.
                         $this->di['em']->refresh($order);
-                        $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor);
-                        if (!$forceDelete && DeletionRecovery::getState($this->di['em']->getConnection(), $orderId) === DeletionRecovery::STARTED) {
+                        $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor, $orderIds);
+                        if (!$forceDelete && DeletionRecovery::getState($connection, $orderId, true) === DeletionRecovery::STARTED) {
                             throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
                         }
+                        DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);
                     }
-                },
-                function (): void {
-                    if (!$this->di['em']->isOpen()) {
-                        $this->resetEntityManager();
-                    }
-                },
-            );
-        }
+                });
+            },
+            function (): void {
+                if (!$this->di['em']->isOpen()) {
+                    $this->resetEntityManager();
+                }
+            },
+        );
 
         $result = true;
         foreach ($orderIds as $orderId) {
             $order = $this->di['em']->find(Order::class, $orderId);
             if ($order instanceof Order) {
-                $result = $this->deleteFromOrder($order, $forceDelete, $staffActor);
+                $result = $this->deleteFromOrder($order, $forceDelete, $staffActor, true);
             }
         }
 
@@ -3208,20 +3218,20 @@ class Service implements InjectionAwareInterface
         return $this->deleteOrderWithLifecycleLock($order, false, true, $expectedInvoiceId, $ageCutoff);
     }
 
-    private function deleteOrderWithLifecycleLock(Order $order, bool $forceDelete, bool $staleUnpaidOnly = false, ?int $expectedInvoiceId = null, ?\DateTimeImmutable $ageCutoff = null, bool $staffActor = false): bool
+    private function deleteOrderWithLifecycleLock(Order $order, bool $forceDelete, bool $staleUnpaidOnly = false, ?int $expectedInvoiceId = null, ?\DateTimeImmutable $ageCutoff = null, bool $staffActor = false, bool $preClaimed = false): bool
     {
         if ($this->di['em']->getConnection()->isTransactionActive()) {
             throw new InformationException('Order deletion cannot run inside a database transaction.');
         }
 
-        return $this->withLifecycleLock($order, fn (): bool => $this->deleteHeldOrder($order, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $staffActor));
+        return $this->withLifecycleLock($order, fn (): bool => $this->deleteHeldOrder($order, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $staffActor, $preClaimed));
     }
 
-    private function deleteHeldOrder(Order $order, bool $forceDelete, bool $staleUnpaidOnly, ?int $expectedInvoiceId, ?\DateTimeImmutable $ageCutoff, bool $staffActor = false): bool
+    private function deleteHeldOrder(Order $order, bool $forceDelete, bool $staleUnpaidOnly, ?int $expectedInvoiceId, ?\DateTimeImmutable $ageCutoff, bool $staffActor = false, bool $preClaimed = false): bool
     {
         $orderId = $this->orderId($order);
         $connection = $this->di['em']->getConnection();
-        $claim = function () use (&$order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $staffActor): ?string {
+        $claim = function () use (&$order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $staffActor, $preClaimed): ?string {
             // Eligibility (staff grants for any sibling reconciliation and
             // processing-payment refusal) is checked under the invoice lock
             // in this claim transaction, before the durable hold is recorded
@@ -3260,7 +3270,9 @@ class Service implements InjectionAwareInterface
             if ($state === DeletionRecovery::SERVICE_DELETED) {
                 return $state;
             }
-            if ($state !== null && !$forceDelete) {
+            if ($state !== null && !$forceDelete && !$preClaimed) {
+                // A pre-claimed STARTED state was recorded by the combined
+                // set claim above, after the same interrupted-state check.
                 throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
             }
             DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);

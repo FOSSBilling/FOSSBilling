@@ -1153,6 +1153,76 @@ test('a combined deletion is refused as a whole when a target deletion was inter
         ->and($em->find(Order::class, $parentId))->not->toBeNull();
 });
 
+test('a combined deletion claims every target before deleting the first one', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
+    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
+
+    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
+    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
+
+    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
+    dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]);
+
+    $addonId = $addon->getId();
+    $parentId = $parent->getId();
+    $heldDuringFirstDeletion = null;
+    $context['subscription']->onCancel = function () use ($connection, $parentId, &$heldDuringFirstDeletion): void {
+        $heldDuringFirstDeletion ??= Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $parentId);
+    };
+
+    expect($context['service']->deleteFromOrderSet([$addon, $parent]))->toBeTrue()
+        ->and($heldDuringFirstDeletion)->toBeTrue();
+
+    $em->clear();
+    expect($em->find(Order::class, $addonId))->toBeNull()
+        ->and($em->find(Order::class, $parentId))->toBeNull();
+});
+
+test('a combined deletion evaluates promotion dependencies against the whole target set', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    $promo = dependentDiscountPromo($em, 'PRIZE100', [(int) $gateProduct->getId()]);
+
+    $gateOne = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 200, 'Title' => 'GATE']);
+    $gateTwo = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 200, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gateOne, 'price' => 200],
+        ['order' => $gateTwo, 'price' => 200],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+    $gateOneId = $gateOne->getId();
+    $gateTwoId = $gateTwo->getId();
+    $prizeId = $prize->getId();
+
+    // Each gate alone still leaves the other supplying the required
+    // product, but together they are the dependency: staff without the
+    // billing grants must be refused before either is deleted.
+    $context['auth']->adminLoggedIn = true;
+    $context['staff']->allowInvoice = false;
+
+    expect(fn () => $context['service']->deleteFromOrderSet([$gateOne, $gateTwo], false, true))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'manage_invoices');
+
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $gateOneId))->not->toBeNull()
+        ->and($em->find(Order::class, $gateTwoId))->not->toBeNull()
+        ->and((float) $em->find(Order::class, $prizeId)->getDiscount())->toBe(80.0);
+});
+
 test('a combined deletion is refused as a whole when the parent has a processing payment', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];

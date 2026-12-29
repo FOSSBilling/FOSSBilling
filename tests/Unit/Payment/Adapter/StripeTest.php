@@ -4354,6 +4354,26 @@ test('Stripe recovery inspects without confirming and validates invoice and gate
     ['requires_action', 'unknown', '21', '1'], ['succeeded', 'reject', '22', '1'], ['succeeded', 'reject', '21', '2'],
 ]);
 
+test('an owned subscription receipt resumes by stored identity without re-checking eligibility', function (): void {
+    ['em' => $em, 'connection' => $connection] = buildEntityManagerMocks();
+    $connection->shouldReceive('fetchAssociative')->with(Mockery::pattern('/WHERE gateway_transaction_id/'), [5])->andReturn(['client_id' => 5, 'rel_id' => '5', 'amount' => '15.00']);
+
+    $subscriptionService = Mockery::mock();
+    $subscriptionService->shouldNotReceive('getSubscriptionPeriod');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService(['invoice:subscription' => $subscriptionService]));
+    $this->adapter->setDi($di);
+
+    $tx = createEntity(Transaction::class, ['id' => 5, 's_id' => 'sub_recorded']);
+    $setupIntent = Stripe\SetupIntent::constructFrom(['id' => 'seti_1', 'metadata' => ['price_id' => 'price_123']]);
+
+    $priceId = invokePrivateMethod($this->adapter, 'resolveSubscriptionPriceId', [$setupIntent, createEntity(Invoice::class, ['id' => 95]), $tx]);
+
+    expect($priceId)->toBe('price_123');
+});
+
 test('Stripe setup recovery retrieves the recorded subscription instead of creating another', function (bool $matches): void {
     $invoice = createEntity(Invoice::class, ['id' => 95, 'client_id' => 5]);
     $tx = (new Transaction())->setSId('sub_recorded');

@@ -741,6 +741,37 @@ test('batch deletes orders', function (): void {
     expect($result)->toBeTrue();
 });
 
+test('batch delete resolves later targets through the manager replaced by an earlier deletion', function (): void {
+    $first = createEntity(Box\Mod\Order\Entity\Order::class, ['id' => 1]);
+    $second = createEntity(Box\Mod\Order\Entity\Order::class, ['id' => 2]);
+
+    $firstRepository = Mockery::mock(OrderRepository::class);
+    $firstRepository->shouldReceive('find')->once()->with(1)->andReturn($first);
+    $firstEm = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $firstEm->shouldReceive('getRepository')->with(Box\Mod\Order\Entity\Order::class)->andReturn($firstRepository);
+
+    $secondRepository = Mockery::mock(OrderRepository::class);
+    $secondRepository->shouldReceive('find')->once()->with(2)->andReturn($second);
+    $secondEm = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $secondEm->shouldReceive('getRepository')->with(Box\Mod\Order\Entity\Order::class)->andReturn($secondRepository);
+
+    $api = apiEndpoint(new Admin());
+    $di = $api->getDi();
+    $di['em'] = $firstEm;
+
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('deleteFromOrder')
+        ->twice()
+        ->andReturnUsing(function () use ($di, $secondEm): bool {
+            $di['em'] = $secondEm;
+
+            return true;
+        });
+    $api->setService($serviceMock);
+
+    expect($api->batch_delete(['ids' => [1, 2]]))->toBeTrue();
+});
+
 test('export_csv requires both view and export permissions', function (): void {
     $api = apiEndpoint(new Admin());
 

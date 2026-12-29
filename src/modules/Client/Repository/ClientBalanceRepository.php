@@ -145,6 +145,20 @@ class ClientBalanceRepository extends EntityRepository
         return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status = ? AND b.gateway_receipt_key IS NOT NULL", [$invoiceId, 'processed']);
     }
 
+    /**
+     * Verified receipts whose transaction is still retryable
+     * (received/processing), excluding processed ones already counted by
+     * processed-transaction sums. Used only to recognize funds already
+     * received for payment-facing balances.
+     */
+    public function getDeferredGatewayReceiptSumForInvoice(int $invoiceId): float
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $txTable = $connection->quoteSingleIdentifier('transaction');
+
+        return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status IN (?, ?) AND b.gateway_receipt_key IS NOT NULL", [$invoiceId, 'received', 'processing']);
+    }
+
     /** @return array<int, float> */
     public function getUnpaidDepositReceiptReservations(array $clientIds, int $exceptInvoiceId = 0): array
     {

@@ -52,7 +52,10 @@ test('gateway receipts are recorded without settling while an order deletion is 
         // The held receipt stays reserved, but processed-only accounting
         // sums must not count it until its transaction is processed.
         ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptReservationForInvoice((int) $invoice->getId()))->toBe(15.0)
-        ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptSumForInvoice((int) $invoice->getId()))->toBe(0.0);
+        ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptSumForInvoice((int) $invoice->getId()))->toBe(0.0)
+        // Payment-facing balances do recognize the verified deferred funds.
+        ->and($service->getAmountPaid($invoice))->toBe(15.0)
+        ->and($service->getBalanceDue($invoice))->toBe(0.0);
 
     // Even if a failed retry moves the transaction to ERROR, the verified
     // receipt's reservation is retained until staff reconcile it.

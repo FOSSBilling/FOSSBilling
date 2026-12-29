@@ -26,13 +26,13 @@ use Symfony\Component\HttpFoundation\Response;
 
 class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
-    private ?OrderRepository $orderRepository = null;
-
     protected function getOrderRepository(): OrderRepository
     {
-        $this->orderRepository ??= $this->getDi()['em']->getRepository(Order::class);
-
-        return $this->orderRepository;
+        // Fetch through the current manager on every call: a deletion in
+        // this request can replace the manager, and a cached repository
+        // would keep loading targets through the closed one. Doctrine
+        // caches repositories within each manager.
+        return $this->getDi()['em']->getRepository(Order::class);
     }
 
     /**
@@ -316,11 +316,20 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
         // Preflight the billing grants for the whole set before deleting
         // anything, so a combined deletion cannot remove add-ons and only
-        // then be refused on the parent.
-        foreach (array_merge($addons, [$order]) as $deletionTarget) {
+        // then be refused on the parent. Targets sharing an invoice are
+        // evaluated together: co-targets must not hide each other's
+        // supplier products from the dependency check.
+        $targets = array_merge($addons, [$order]);
+        $targetIdsByInvoice = [];
+        foreach ($targets as $target) {
+            if ($target->getUnpaidInvoiceId() !== null) {
+                $targetIdsByInvoice[$target->getUnpaidInvoiceId()][] = (int) $target->getId();
+            }
+        }
+        foreach ($targets as $deletionTarget) {
             $linkedInvoiceId = $deletionTarget->getUnpaidInvoiceId();
             $linkedInvoice = $linkedInvoiceId !== null ? $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Invoice::class)->find($linkedInvoiceId) : null;
-            if ($linkedInvoiceId !== null && $linkedInvoice instanceof \Box\Mod\Invoice\Entity\Invoice && $linkedInvoice->getStatus() === \Box\Mod\Invoice\Entity\Invoice::STATUS_UNPAID && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId())) {
+            if ($linkedInvoiceId !== null && $linkedInvoice instanceof \Box\Mod\Invoice\Entity\Invoice && $linkedInvoice->getStatus() === \Box\Mod\Invoice\Entity\Invoice::STATUS_UNPAID && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId(), $targetIdsByInvoice[$linkedInvoiceId] ?? [])) {
                 $this->checkPermissions('invoice', 'manage_invoices');
                 $this->checkPermissions('product', 'manage_promos');
 
