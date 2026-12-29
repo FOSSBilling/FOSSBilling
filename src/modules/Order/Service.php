@@ -3136,7 +3136,7 @@ class Service implements InjectionAwareInterface
             }
 
             // Lifecycle locks nest through withLifecycleLock(), whose
-            // reentrancy map lets each inner deletion run directly.
+            // held-lock map lets each inner deletion run directly.
             $acquire = function (int $index) use (&$acquire, $byId, $orders, $forceDelete, $staffActor): bool {
                 if ($index >= count($byId)) {
                     return $this->deleteValidatedOrderSet($orders, $forceDelete, $staffActor);
@@ -3795,7 +3795,7 @@ class Service implements InjectionAwareInterface
                                 }
                             }
 
-                            if (($invoiceHandled[$invoiceId] ?? true) !== false) {
+                            if ($invoiceHandled[$invoiceId] ?? true) {
                                 // The removal itself refuses a draft that any linked order
                                 // still depends on, re-checked under the invoice's row lock
                                 // so a payment or a concurrently attached paid order is seen
