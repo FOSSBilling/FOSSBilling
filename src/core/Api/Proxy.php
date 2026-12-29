@@ -65,7 +65,7 @@ final class Proxy implements InjectionAwareInterface
 
         $dispatcher = $this->di['api_dispatcher'];
         if (!$dispatcher instanceof Dispatcher) {
-            throw new \LogicException('API dispatcher service must resolve to a FOSSBilling\Core\Api\Dispatcher instance');
+            throw new \LogicException('API dispatcher service must resolve to a ' . Dispatcher::class . ' instance');
         }
 
         return $this->dispatcher = $dispatcher;
