@@ -1458,6 +1458,39 @@ describe('processPaymentIntent', function (): void {
         expect($tx->status)->toBe(Transaction::STATUS_PROCESSED);
     });
 
+    test('a processing PaymentIntent during an order deletion stays retryable', function (): void {
+        $invoice = createEntity(Invoice::class, [
+            'id' => 15,
+            'client_id' => 7,
+            'issued' => true,
+        ]);
+
+        $tx = buildTransaction();
+        $tx->gateway = createEntity(PayGateway::class, ['id' => 4]);
+        $tx->invoice = $invoice;
+
+        $charge = (object) [
+            'id' => 'pi_hold',
+            'status' => 'processing',
+            'amount' => 1000,
+            'currency' => 'usd',
+        ];
+
+        $invoiceService = Mockery::mock();
+        $invoiceService->shouldReceive('invoiceHasDeletionHold')->once()->with($invoice)->andReturnTrue();
+        $invoiceService->shouldNotReceive('recordGatewayPayment', 'gatewayReceiptExists');
+
+        ['em' => $em] = buildEntityManagerMocks();
+
+        $di = container();
+        $di['em'] = $em;
+        $di['mod_service'] = $di->protect(fn ($module, $service = null) => $invoiceService);
+        $this->adapter->setDi($di);
+
+        expect(fn () => invokePrivateMethod($this->adapter, 'processPaymentIntentUnderLock', [$tx, $invoice, $charge]))
+            ->toThrow(Box\Mod\Invoice\Exception\RetryableCallbackException::class, 'order deletion is in progress');
+    });
+
     test('deletes the redirect transaction when the webhook already recorded the PaymentIntent', function (): void {
         $tx = buildTransaction();
         $tx->id = 401;

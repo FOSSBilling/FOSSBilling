@@ -18,8 +18,10 @@ declare(strict_types=1);
  */
 
 use Box\Mod\Client\Entity\Client;
+use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\Transaction;
+use Box\Mod\Invoice\Exception\RetryableCallbackException;
 use FOSSBilling\Core\Doctrine\NamedLock;
 
 class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\InjectionAwareInterface
@@ -447,7 +449,7 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
             $this->di['em']->wrapInTransaction(function () use ($api_admin, $row, $id, $payment, $invoice): void {
                 $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
                 if ($this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
-                    throw new Payment_Exception('PayPal payment cannot be recorded while an order deletion is in progress for this invoice');
+                    throw new RetryableCallbackException('PayPal payment cannot be recorded while an order deletion is in progress for this invoice');
                 }
                 // No other charge or reminder until PayPal settles the payment.
                 $api_admin->invoice_transaction_update($row + ['id' => $id, 'txn_status' => 'processing', 'status' => Transaction::STATUS_RECEIVED, 'error' => 'PayPal is holding the payment: ' . ($payment['PENDINGREASON'] ?? 'pending')]);
@@ -485,6 +487,24 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
             if ((int) $done !== $id) {
                 $api_admin->invoice_transaction_update(['id' => $id, 'txn_id' => $txnId, 'status' => Transaction::STATUS_PROCESSED, 'note' => 'Payment ' . $txnId . ' was already recorded on transaction #' . $done . '.', 'updated_at' => date('Y-m-d H:i:s')]);
             }
+
+            return;
+        }
+        $existingReceipt = $this->di['em']->getRepository(ClientBalance::class)->findOneBy(['gatewayTransactionId' => $id]);
+        if ($existingReceipt instanceof ClientBalance && $existingReceipt->getGatewayReceiptKey()) {
+            // An owned verified receipt resumes through local receipt
+            // processing without revalidating its amount against a total
+            // that may have changed since it was recorded (e.g. a dependent
+            // discount removed during order deletion while it was held).
+            $payment = $this->di['em']->getRepository(Transaction::class)->find($id);
+            if (!$payment instanceof Transaction) {
+                throw new Payment_Exception('Transaction not found');
+            }
+            $receiptClient = $existingReceipt->getClient();
+            if (!$receiptClient instanceof Client) {
+                throw new Payment_Exception('Transaction not found');
+            }
+            $this->di['mod_service']('Invoice')->recordGatewayPayment($payment, $receiptClient, $txnId, 'PayPal transaction ' . $txnId, 'PayPal', $txnId);
 
             return;
         }

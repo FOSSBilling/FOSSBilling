@@ -233,6 +233,23 @@ class Service implements InjectionAwareInterface
         return $reloaded;
     }
 
+    /**
+     * Recovery after a linkage change aborted an eligibility or cleanup
+     * transaction: wrapInTransaction() closes the shared manager when
+     * its closure throws, so rebuild it and reload the order through the
+     * new manager before the caller retries against the current invoice.
+     */
+    private function reloadOrderAfterLinkageChange(Order $order): Order
+    {
+        if ($this->di['em']->isOpen()) {
+            return $order;
+        }
+
+        $this->resetEntityManager();
+
+        return $this->di['em']->find(Order::class, $this->orderId($order)) ?? $order;
+    }
+
     public function getOrderMetaRepository(): OrderMetaRepository
     {
         $this->orderMetaRepository ??= $this->di['em']->getRepository(OrderMeta::class);
@@ -3100,8 +3117,34 @@ class Service implements InjectionAwareInterface
 
             $acquire = function (int $index) use (&$acquire, $byId, $orders, $forceDelete, $actorType): bool {
                 if ($index >= count($byId)) {
-                    foreach ($orders as $order) {
-                        $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $actorType);
+                    foreach ($orders as $orderIndex => $order) {
+                        // A reissue during eligibility throws so the locks are
+                        // released and the check restarts on the current
+                        // invoice instead of reversing lock order.
+                        for ($attempt = 0;; ++$attempt) {
+                            try {
+                                $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $actorType);
+
+                                break;
+                            } catch (DeletionLinkageChangedException) {
+                                if ($attempt === 3) {
+                                    throw new InformationException('The order invoice changed repeatedly during deletion. Please retry.');
+                                }
+                                if (!$this->di['em']->isOpen()) {
+                                    // The aborted eligibility closed the
+                                    // manager; rebuild it and reload every
+                                    // order still to check or delete through it.
+                                    $this->resetEntityManager();
+                                    foreach ($orders as $i => $setOrder) {
+                                        $fresh = $this->di['em']->find(Order::class, $this->orderId($setOrder));
+                                        if ($fresh instanceof Order) {
+                                            $orders[$i] = $fresh;
+                                        }
+                                    }
+                                    $order = $orders[$orderIndex];
+                                }
+                            }
+                        }
                     }
 
                     $result = true;
@@ -3141,7 +3184,7 @@ class Service implements InjectionAwareInterface
     {
         $orderId = $this->orderId($order);
         $connection = $this->di['em']->getConnection();
-        $claim = function () use ($order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $actorType): ?string {
+        $claim = function () use (&$order, $orderId, $connection, $forceDelete, $staleUnpaidOnly, $expectedInvoiceId, $ageCutoff, $actorType): ?string {
             // Eligibility (staff grants for any sibling reconciliation and
             // processing-payment refusal) is checked under the invoice lock
             // in this claim transaction, before the durable hold is recorded
@@ -3198,6 +3241,9 @@ class Service implements InjectionAwareInterface
                 if ($attempt === 3) {
                     throw new InformationException('The order invoice changed repeatedly during deletion. Please retry.');
                 }
+                // Eligibility may have closed the manager when it threw;
+                // rebuild it and reload the order for the retry.
+                $order = $this->reloadOrderAfterLinkageChange($order);
             }
         }
         if ($state === null) {
@@ -3227,20 +3273,36 @@ class Service implements InjectionAwareInterface
         // The invoice is locked by the discount cleanup before the deleted
         // order's own lines are removed, in the same transaction, so a
         // concurrent settlement cannot act on the partially deleted invoice.
-        $this->di['em']->wrapInTransaction(function () use ($order, $orderId): void {
-            $this->di['mod_service']('Invoice')->removeDependentDiscountsForDeletedOrder($order);
-            if ($order->getStatus() === Order::STATUS_PENDING_SETUP) {
-                $this->rmInvoiceItemByOrder($order);
+        // A reissue during the cleanup throws DeletionLinkageChangedException
+        // before any write, so this attempt rolls back and the final removal
+        // restarts against the replacement invoice.
+        for ($attempt = 0;; ++$attempt) {
+            try {
+                $this->di['em']->wrapInTransaction(function () use ($order, $orderId): void {
+                    $this->di['mod_service']('Invoice')->removeDependentDiscountsForDeletedOrder($order);
+                    if ($order->getStatus() === Order::STATUS_PENDING_SETUP) {
+                        $this->rmInvoiceItemByOrder($order);
+                    }
+                    $productService = $this->di['mod_service']('Product');
+                    $productService->releaseReservedPromoRedemptionsForOrder($order, 'order_deleted');
+                    $productService->releaseReservedStockForOrder($order, 'order_deleted');
+                    $this->rmClientOrderStatusByOrder($order);
+                    $this->di['em']->getConnection()->delete('client_order_cancel_request', ['client_order_id' => $orderId]);
+                    $this->getOrderMetaRepository()->deleteByOrderId($orderId);
+                    $this->di['em']->getConnection()->delete('client_order_cancel_request', ['client_order_id' => $orderId]);
+                    $this->rmOrder($order);
+                });
+
+                break;
+            } catch (DeletionLinkageChangedException) {
+                if ($attempt === 3) {
+                    throw new InformationException('The order invoice changed repeatedly during deletion. Please retry.');
+                }
+                // The aborted cleanup closed the manager; rebuild it and
+                // reload the order for the retry against the new invoice.
+                $order = $this->reloadOrderAfterLinkageChange($order);
             }
-            $productService = $this->di['mod_service']('Product');
-            $productService->releaseReservedPromoRedemptionsForOrder($order, 'order_deleted');
-            $productService->releaseReservedStockForOrder($order, 'order_deleted');
-            $this->rmClientOrderStatusByOrder($order);
-            $this->di['em']->getConnection()->delete('client_order_cancel_request', ['client_order_id' => $orderId]);
-            $this->getOrderMetaRepository()->deleteByOrderId($orderId);
-            $this->di['em']->getConnection()->delete('client_order_cancel_request', ['client_order_id' => $orderId]);
-            $this->rmOrder($order);
-        });
+        }
 
         $this->di['event_dispatcher']->dispatch(new AfterAdminOrderDeleteEvent($orderId));
         $this->di['logger']->info('Deleted order #{order_id}', ['order_id' => $orderId]);
@@ -3707,7 +3769,11 @@ class Service implements InjectionAwareInterface
                             // on it, including siblings'. An admin actor needs the
                             // invoice and promotion grants for that, as in single
                             // deletion; without them the invoice is skipped this run.
-                            if ($this->di['auth']->isAdminLoggedIn() === true && $invoiceService->invoiceHasSiblingDiscount($invoiceId, $orderId)) {
+                            // Genuine cron execution is not a browser staff
+                            // session (a retained session must not lend its
+                            // grants to, or withhold them from, cron cleanup),
+                            // so the grant gate applies only outside cron.
+                            if (empty($this->di['is_cron']) && $this->di['auth']->isAdminLoggedIn() === true && $invoiceService->invoiceHasSiblingDiscount($invoiceId, $orderId)) {
                                 try {
                                     $staff = $this->di['mod_service']('Staff');
                                     $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');

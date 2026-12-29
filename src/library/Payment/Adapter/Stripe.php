@@ -701,7 +701,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                 // with the deletion claim's invoice lock.
                 $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
                 if ($this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
-                    throw new FOSSBilling\Core\Exception\BaseException('Payment cannot be processed while an order deletion is in progress for this invoice.');
+                    throw new RetryableCallbackException('Payment cannot be processed while an order deletion is in progress for this invoice.');
                 }
             }
 

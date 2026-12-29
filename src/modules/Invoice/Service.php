@@ -5541,9 +5541,13 @@ class Service implements InjectionAwareInterface
      * invoice and promotion grants are required, and a processing payment
      * on the invoice refuses the deletion before any claim is recorded.
      * Runs in its own (possibly nested) transaction, locking the invoice
-     * before the order row and revalidating the linkage under the lock so
-     * a reissue committed after the caller loaded the order is followed to
-     * the replacement invoice.
+     * before the order row and revalidating the linkage under the lock.
+     * When a reissue committed after the caller loaded the order moved it
+     * to a replacement invoice, the order row lock is already held here,
+     * so locking the replacement invoice would reverse settlement's
+     * invoice-before-order lock order and can deadlock. Throw instead:
+     * this transaction rolls back and releases the order lock, and the
+     * caller restarts against the current linkage.
      */
     public function assertDeletionEligible(Order $order, ?string $actorType): void
     {
@@ -5557,72 +5561,137 @@ class Service implements InjectionAwareInterface
                 return;
             }
 
-            for ($attempt = 0; $attempt < 4; ++$attempt) {
-                $status = $invoiceRepository->lockAndGetStatus($invoiceId);
-                if ($status === Invoice::STATUS_PAID) {
-                    return;
-                }
+            $status = $invoiceRepository->lockAndGetStatus($invoiceId);
+            if ($status === Invoice::STATUS_PAID) {
+                return;
+            }
 
-                $em->refresh($order, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-                $currentInvoiceId = $order->getUnpaidInvoiceId();
-                if ($currentInvoiceId === null) {
-                    return;
+            $em->refresh($order, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            $currentInvoiceId = $order->getUnpaidInvoiceId();
+            if ($currentInvoiceId === null || $currentInvoiceId !== $invoiceId) {
+                if ($currentInvoiceId !== null) {
+                    throw new \Box\Mod\Order\DeletionLinkageChangedException();
                 }
-                if ($currentInvoiceId !== $invoiceId) {
-                    $invoiceId = $currentInvoiceId;
-
-                    continue;
-                }
-                if ($status !== Invoice::STATUS_UNPAID) {
-                    return;
-                }
-
-                if ($actorType === 'admin' && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId())) {
-                    $staff = $this->di['mod_service']('Staff');
-                    $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
-                    $staff->checkPermissionsAndThrowException('product', 'manage_promos');
-                }
-
-                $this->throwIfProcessingPendingPayment($invoiceId);
 
                 return;
             }
+            if ($status !== Invoice::STATUS_UNPAID) {
+                return;
+            }
+
+            if ($actorType === 'admin' && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId())) {
+                $staff = $this->di['mod_service']('Staff');
+                $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
+                $staff->checkPermissionsAndThrowException('product', 'manage_promos');
+            }
+
+            $this->throwIfProcessingPendingPayment($invoiceId);
         });
     }
 
+    /**
+     * Whether deleting the order would change a sibling's dependent
+     * benefit on this invoice, mirroring the reconciliation in
+     * removeDependentDiscountsForDeletedOrder(): a reserved checkout
+     * promotion whose required products would no longer all remain, or
+     * the remaining share of a checkout discount that came from the free
+     * domain offer behind the deleted hosting order. An unconditional
+     * promotion (or one whose requirements the remaining orders still
+     * satisfy) is left unchanged, so it needs no reconciliation.
+     */
     public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId): bool
     {
-        $siblings = $this->di['em']->createQueryBuilder()->select('o')->from(Order::class, 'o')
+        $em = $this->di['em'];
+        $deletedOrder = $em->getRepository(Order::class)->find($deletedId);
+        if (!$deletedOrder instanceof Order) {
+            return false;
+        }
+
+        $siblings = [];
+        foreach ($em->createQueryBuilder()->select('o')->from(Order::class, 'o')
             ->where('o.unpaidInvoiceId = :invoiceId AND o.id != :deletedId')
             ->setParameter('invoiceId', $invoiceId)
             ->setParameter('deletedId', $deletedId)
             ->getQuery()
-            ->getResult();
-
-        $siblingIds = [];
-        foreach ($siblings as $sibling) {
-            if ((float) ($sibling->getDiscount() ?? 0) > 0) {
-                return true;
-            }
-            $siblingIds[] = (int) $sibling->getId();
+            ->getResult() as $sibling) {
+            $siblings[(int) $sibling->getId()] = $sibling;
         }
 
-        if ($siblingIds === []) {
+        $invoice = $em->getRepository(Invoice::class)->find($invoiceId);
+        $checkoutLineOrderIds = [];
+        if ($invoice instanceof Invoice) {
+            foreach ($this->getInvoiceItemRepository()->findByInvoiceId($invoiceId) as $item) {
+                $linkedId = $item->getType() === InvoiceItem::TYPE_ORDER
+                    ? $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId())
+                    : null;
+                if ($linkedId === null || $linkedId === $deletedId) {
+                    continue;
+                }
+                $checkoutLineOrderIds[$linkedId] ??= $item->getTask() === InvoiceItem::TASK_ACTIVATE;
+                if (!isset($siblings[$linkedId])) {
+                    $linked = $em->getRepository(Order::class)->find($linkedId);
+                    if ($linked instanceof Order) {
+                        $siblings[$linkedId] = $linked;
+                    }
+                }
+            }
+        }
+
+        if ($siblings === []) {
             return false;
         }
 
-        // A setup-only promotion leaves the order discount at zero while its
-        // reserved redemption and setup waiver can still be reconciled.
-        $redemptionCount = $this->di['em']->createQueryBuilder()->select('COUNT(r.id)')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
-            ->where('r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status AND r.clientOrderId IN (:siblingIds)')
-            ->setParameter('invoiceId', $invoiceId)
-            ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
-            ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED)
-            ->setParameter('siblingIds', $siblingIds, \Doctrine\DBAL\ArrayParameterType::INTEGER)
-            ->getQuery()
-            ->getSingleScalarResult();
+        $remainingProductIds = [];
+        foreach ($siblings as $sibling) {
+            if ($sibling->getProductId() !== null) {
+                $remainingProductIds[] = (int) $sibling->getProductId();
+            }
+        }
 
-        return (int) $redemptionCount > 0;
+        $productService = $this->di['mod_service']('Product');
+
+        foreach ($siblings as $siblingId => $sibling) {
+            $discount = (float) ($sibling->getDiscount() ?? 0);
+
+            $promos = [];
+            $shares = [];
+            $snapshots = [];
+            foreach ($em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
+                ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status')
+                ->setParameter('siblingId', $siblingId)
+                ->setParameter('invoiceId', $invoiceId)
+                ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
+                ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED)
+                ->getQuery()
+                ->getResult() as $redemption) {
+                $promo = $redemption->getPromo();
+                if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
+                    continue;
+                }
+                $promoId = (int) $promo->getId();
+                $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
+                $promos[$promoId] = $promo;
+                $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
+            }
+
+            foreach ($promos as $promoId => $promo) {
+                // Judge the condition by the requirements recorded at
+                // checkout when present, as reconciliation does; rows
+                // recorded before the snapshot fall back to the
+                // promotion's current requirements.
+                $required = $snapshots[$promoId] ?? $productService->getPromoRequiredProducts($promo);
+                if ($required !== [] && array_diff($required, $remainingProductIds) !== []) {
+                    return true;
+                }
+            }
+
+            $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
+            if ($relatedPortion > 0 && ($checkoutLineOrderIds[$siblingId] ?? false) && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function throwIfProcessingPendingPayment(int $invoiceId): void
@@ -5639,9 +5708,14 @@ class Service implements InjectionAwareInterface
      * to order deletion removing the deleted order's own lines: it only ever
      * removes a dependent discount share, under the invoice row lock, in the
      * caller's transaction. Linkage to the invoice is revalidated under the
-     * lock so a reissue during deletion reconciles the replacement invoice,
-     * and the sibling, line, and redemption reads are locking reads taken
-     * after the lock so concurrent deletions cannot act on a stale snapshot.
+     * lock; when a reissue moved the deleted order to a replacement
+     * invoice, DeletionLinkageChangedException is thrown before any
+     * write so the caller's transaction rolls back, releases the order
+     * lock, and retries against the replacement invoice (locking it
+     * here while holding the order lock would reverse settlement's
+     * invoice-before-order lock order and can deadlock). The sibling,
+     * line, and redemption reads are locking reads taken after the lock
+     * so concurrent deletions cannot act on a stale snapshot.
      * Throws when a gateway payment is still processing for the invoice,
      * matching the PendingPayments contract that such invoices' orders are
      * not removed.
@@ -5662,34 +5736,27 @@ class Service implements InjectionAwareInterface
             return;
         }
 
-        $invoice = null;
-        for ($attempt = 0; $attempt < 4; ++$attempt) {
-            $status = $invoiceRepository->lockAndGetStatus($invoiceId);
-            if ($status === Invoice::STATUS_PAID) {
-                return;
-            }
-
-            // Locking refresh: current read of the linkage, taken after the
-            // invoice lock so a reissue committed while waiting is seen, and
-            // with the same invoice-before-order lock order as attachment.
-            $em->refresh($deletedOrder, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-            $currentInvoiceId = $deletedOrder->getUnpaidInvoiceId();
-            if ($currentInvoiceId === null) {
-                return;
-            }
-            if ($currentInvoiceId !== $invoiceId) {
-                $invoiceId = $currentInvoiceId;
-
-                continue;
-            }
-            if ($status !== Invoice::STATUS_UNPAID) {
-                return;
-            }
-
-            $invoice = $invoiceRepository->find($invoiceId);
-
-            break;
+        $status = $invoiceRepository->lockAndGetStatus($invoiceId);
+        if ($status === Invoice::STATUS_PAID) {
+            return;
         }
+
+        // Locking refresh: current read of the linkage, taken after the
+        // invoice lock so a reissue committed while waiting is seen, and
+        // with the same invoice-before-order lock order as attachment.
+        $em->refresh($deletedOrder, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        $currentInvoiceId = $deletedOrder->getUnpaidInvoiceId();
+        if ($currentInvoiceId === null) {
+            return;
+        }
+        if ($currentInvoiceId !== $invoiceId) {
+            throw new \Box\Mod\Order\DeletionLinkageChangedException();
+        }
+        if ($status !== Invoice::STATUS_UNPAID) {
+            return;
+        }
+
+        $invoice = $invoiceRepository->find($invoiceId);
         if (!$invoice instanceof Invoice) {
             return;
         }

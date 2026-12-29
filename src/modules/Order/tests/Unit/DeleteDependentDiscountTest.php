@@ -334,6 +334,78 @@ test('deleting an unrelated order leaves an unconditional promo discount intact'
     expect((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-80.0);
 });
 
+test('staff without billing grants may delete an unrelated order beside an unconditional promo', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    $promo = dependentDiscountPromo($em, 'PRIZE100', []);
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 50, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 50],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+
+    // The unconditional promotion needs no reconciliation, so the invoice
+    // and promotion grants must not gate this deletion.
+    $context['auth']->adminLoggedIn = true;
+    $context['staff']->allowInvoice = false;
+    $context['staff']->allowPromos = false;
+
+    expect($context['service']->deleteFromOrder($gate, false, 'admin'))->toBeTrue();
+
+    $em->clear();
+    expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(80.0)
+        ->and($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED)
+        ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-80.0);
+});
+
+test('staff without billing grants cannot delete hosting behind a free domain discount', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $hostingProduct = dependentDiscountProduct($em, 'Hosting', 'hosting', [
+        'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y'],
+    ]);
+    $domainProduct = dependentDiscountProduct($em, 'Domain', 'domain');
+
+    $hosting = dependentDiscountOrder($em, [
+        'ProductId' => $hostingProduct->getId(), 'Price' => 100, 'Title' => 'Hosting',
+        'Period' => '1Y', 'GroupId' => 'family-1',
+        'Config' => ['domain' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com']],
+    ]);
+    $domain = dependentDiscountOrder($em, [
+        'ProductId' => $domainProduct->getId(), 'Price' => 11.99, 'Title' => 'example.com',
+        'Period' => '1Y', 'GroupId' => 'family-1', 'Discount' => 11.99,
+        'Config' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $hosting, 'price' => 100],
+        ['order' => $domain, 'price' => 11.99],
+    ], $domain, 11.99);
+    $hostingId = $hosting->getId();
+
+    $context['auth']->adminLoggedIn = true;
+    $context['staff']->allowInvoice = false;
+
+    expect(fn () => $context['service']->deleteFromOrder($hosting, false, 'admin'))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'manage_invoices');
+
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $hostingId))->not->toBeNull()
+        ->and((float) $em->find(Order::class, $domain->getId())->getDiscount())->toBe(11.99);
+});
+
 test('deleting one of two required product orders keeps the promo discount', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];

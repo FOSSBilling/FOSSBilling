@@ -10,8 +10,10 @@ namespace Box\Mod\Order;
 
 /**
  * Internal signal that the deleted order's invoice linkage changed while
- * its deletion claim was being recorded, so the claim retries against the
- * current invoice instead of validating eligibility under the wrong locks.
+ * its deletion eligibility was checked or its claim was being recorded,
+ * so the caller rolls back (releasing the order lock) and retries
+ * against the current invoice instead of locking it under the wrong
+ * lock order.
  */
 class DeletionLinkageChangedException extends \RuntimeException
 {
