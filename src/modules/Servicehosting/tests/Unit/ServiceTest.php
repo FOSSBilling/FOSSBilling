@@ -127,7 +127,7 @@ test('validate order data', function (string $field, string $exceptionMessage, i
 
     try {
         $service->validateOrderData($data);
-        expect(true)->toBeFalse('Expected FOSSBilling\Core\Exception\BaseException was not thrown.');
+        expect(true)->toBeFalse('Expected ' . FOSSBilling\Core\Exception\BaseException::class . ' was not thrown.');
     } catch (FOSSBilling\Core\Exception\BaseException $e) {
         expect($e->getMessage())->toBe($exceptionMessage);
         expect($e->getCode())->toBe($excCode);
@@ -1992,7 +1992,7 @@ test('validateOrderData rejects admin-controlled values differing from product c
 
     try {
         $service->validateOrderData($data, $product);
-        expect(true)->toBeFalse('Expected FOSSBilling\Core\Exception\InformationException was not thrown.');
+        expect(true)->toBeFalse('Expected ' . FOSSBilling\Core\Exception\InformationException::class . ' was not thrown.');
     } catch (FOSSBilling\Core\Exception\InformationException $e) {
         expect($e->getMessage())->toBe('The requested configuration does not match the selected product.');
         expect($e->getCode())->toBe(705);

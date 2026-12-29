@@ -81,7 +81,7 @@ final class Dispatcher implements InjectionAwareInterface
 
         $api = new $apiClass();
         if (!$api instanceof AbstractApi) {
-            throw new BaseException('Api class must be an instance of FOSSBilling\Core\Api\AbstractApi', null, 730);
+            throw new BaseException('Api class must be an instance of ' . AbstractApi::class, null, 730);
         }
 
         $module = $this->getDi()['mod']($mod);
