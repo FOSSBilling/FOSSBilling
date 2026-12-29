@@ -10,7 +10,7 @@ declare(strict_types=1);
  */
 
 use Random\RandomException;
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 /**
  * cPanel API.
@@ -684,15 +684,16 @@ class Server_Manager_Whm extends Server_Manager
                 'headers' => ['Authorization' => $authHeader],
                 'body' => ['api.version' => 1] + $params,
             ]);
-        } catch (HttpExceptionInterface $error) {
-            $e = new Server_Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
-            $this->getLog()->error($e->getMessage());
+            // Responses are lazy: read inside the try so transport and status errors are caught here.
+            $body = $response->getContent();
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $error->getMessage());
+            $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
 
-            throw $e;
+            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         // Decode the response from JSON into a PHP variable
-        $body = $response->getContent();
         $json = json_decode($body);
 
         // Check the response for errors and throw a Server_Exception if any are found

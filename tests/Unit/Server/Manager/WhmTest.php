@@ -346,3 +346,36 @@ test('WHM refuses reseller recovery when the account has disappeared', function 
             ->and($actions)->toBe(['listaccts']);
     }
 })->with(['setupreseller', 'setacls']);
+
+test('lazy network and HTTP errors become a generic Server_Exception and are logged', function (MockResponse $response, string $expectedError): void {
+    $manager = createWhmManager(new MockHttpClient($response));
+    $logger = new Tests\Helpers\TestLogger();
+    $manager->setLog($logger);
+
+    try {
+        $manager->testConnection();
+        $this->fail('Expected a Server_Exception');
+    } catch (Server_Exception $e) {
+        expect($e->getMessage())->toBe('Failed to version on the cPanel server, check the error logs for further details');
+    }
+
+    expect($logger->calls)->toHaveCount(2)
+        ->and($logger->calls[1]['method'])->toBe('error')
+        ->and($logger->calls[1]['params'][0])->toContain('HttpClientException:')
+        ->toContain($expectedError);
+})->with([
+    'network error' => [new MockResponse('', ['error' => 'Could not connect to server']), 'Could not connect to server'],
+    'HTTP 500' => [new MockResponse('', ['http_code' => 500]), 'HTTP 500 returned for'],
+]);
+
+test('WHM login URLs fall back to the panel URL when the lazy response fails', function (string $method, string $fallback, MockResponse $response): void {
+    $manager = createWhmManager(new MockHttpClient($response));
+    $manager->setLog(new Psr\Log\NullLogger());
+
+    expect($manager->{$method}(createWhmAccount(new Server_Package(), false)))->toBe($fallback);
+})->with([
+    'cPanel login network error' => ['getLoginUrl', 'https://whm.example.com/cpanel', new MockResponse('', ['error' => 'Could not connect to server'])],
+    'WHM login network error' => ['getResellerLoginUrl', 'https://whm.example.com/whm', new MockResponse('', ['error' => 'Could not connect to server'])],
+    'cPanel login HTTP 500' => ['getLoginUrl', 'https://whm.example.com/cpanel', new MockResponse('', ['http_code' => 500])],
+    'WHM login HTTP 500' => ['getResellerLoginUrl', 'https://whm.example.com/whm', new MockResponse('', ['http_code' => 500])],
+]);
