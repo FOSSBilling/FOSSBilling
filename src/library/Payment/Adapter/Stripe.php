@@ -682,26 +682,27 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             return;
         }
 
-        $this->di['em']->wrapInTransaction(function () use ($tx, $invoice, $charge): void {
-            if ($invoice instanceof Invoice) {
-                // Serialize with the deletion claim's invoice lock. Verified
-                // successes still flow into receipt recording (which defers
-                // settlement while held); only admission of a not-yet-funded
-                // processing state is refused while held.
-                $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
-                if ($charge->status !== 'succeeded' && $this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
-                    throw new FOSSBilling\Core\Exception\BaseException('Payment cannot be processed while an order deletion is in progress for this invoice.');
-                }
+        if ($charge->status === 'succeeded') {
+            // Receipt recording owns its transaction and credit lock; keep it
+            // outside any wrapper here so it can record verified funds even
+            // while a deletion hold defers settlement.
+            $tx->setStatus(Transaction::STATUS_PROCESSING);
+            if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {
+                $this->di['em']->remove($tx);
+                $this->di['em']->flush();
             }
 
-            if ($charge->status === 'succeeded') {
-                $tx->setStatus(Transaction::STATUS_PROCESSING);
-                if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {
-                    $this->di['em']->remove($tx);
-                    $this->di['em']->flush();
-                }
+            return;
+        }
 
-                return;
+        $this->di['em']->wrapInTransaction(function () use ($tx, $invoice, $charge): void {
+            if ($invoice instanceof Invoice) {
+                // Serialize admission of a not-yet-funded processing state
+                // with the deletion claim's invoice lock.
+                $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
+                if ($this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
+                    throw new FOSSBilling\Core\Exception\BaseException('Payment cannot be processed while an order deletion is in progress for this invoice.');
+                }
             }
 
             $paymentStatus = match ($charge->status) {

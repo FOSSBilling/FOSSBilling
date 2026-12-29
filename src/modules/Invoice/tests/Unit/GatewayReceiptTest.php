@@ -38,10 +38,29 @@ test('gateway receipts are recorded without settling while an order deletion is 
     $transaction->setInvoice($invoice);
     $em->flush();
     Box\Mod\Order\DeletionRecovery::setState($em->getConnection(), (int) $order->getId(), Box\Mod\Order\DeletionRecovery::STARTED);
+    $service = gatewayDepositTestService($em);
+    $gatewayDi = $service->getDi();
+    $baseModService = $gatewayDi['mod_service'];
+    unset($gatewayDi['mod_service']);
+    $orderStub = new class {
+        public function unsetUnpaidInvoice(object $order): void
+        {
+        }
+    };
+    $gatewayDi['mod_service'] = $gatewayDi->protect(fn ($module, $service = '') => ($module === 'Order' || $module === 'order') ? $orderStub : $baseModService($module, $service));
 
     expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $transaction->getId()))->toBeTrue()
         ->and($em->getConnection()->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(1)
+        ->and($em->getConnection()->fetchOne('SELECT status FROM "transaction" WHERE id = ?', [$transaction->getId()]))->toBe(Transaction::STATUS_RECEIVED)
         ->and($em->find(Invoice::class, $invoice->getId())->getStatus())->toBe(Invoice::STATUS_UNPAID);
+
+    $em->getConnection()->executeStatement('DELETE FROM client_order_meta WHERE client_order_id = ?', [(int) $order->getId()]);
+    $em->clear();
+    $retryTransaction = $em->find(Transaction::class, $transaction->getId());
+    $retryClient = $em->find(Client::class, $client->getId());
+    expect($service->recordGatewayPayment($retryTransaction, $retryClient, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $retryTransaction->getId()))->toBeTrue()
+        ->and((int) $em->getConnection()->fetchOne('SELECT COALESCE(SUM(amount), 0) FROM client_balance'))->toBe(0)
+        ->and($em->find(Invoice::class, $invoice->getId())->getStatus())->toBe(Invoice::STATUS_PAID);
 });
 
 test('an interrupted receipt transaction rolls back its wallet entry and can be retried', function (string $providerId, string $type): void {

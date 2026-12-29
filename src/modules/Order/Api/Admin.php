@@ -319,7 +319,8 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         // then be refused on the parent.
         foreach (array_merge($addons, [$order]) as $deletionTarget) {
             $linkedInvoiceId = $deletionTarget->getUnpaidInvoiceId();
-            if ($linkedInvoiceId !== null && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId())) {
+            $linkedInvoice = $linkedInvoiceId !== null ? $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Invoice::class)->find($linkedInvoiceId) : null;
+            if ($linkedInvoiceId !== null && $linkedInvoice instanceof \Box\Mod\Invoice\Entity\Invoice && $linkedInvoice->getStatus() === \Box\Mod\Invoice\Entity\Invoice::STATUS_UNPAID && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId())) {
                 $this->checkPermissions('invoice', 'manage_invoices');
                 $this->checkPermissions('product', 'manage_promos');
 

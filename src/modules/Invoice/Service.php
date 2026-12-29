@@ -2550,7 +2550,11 @@ class Service implements InjectionAwareInterface
                         ->setGatewayTransactionId($transaction->getId());
                         $this->di['em']->persist($receipt);
                     }
-                    $transaction->setStatus(Transaction::STATUS_PROCESSED);
+                    // Held receipts stay RECEIVED so the transaction cron and
+                    // provider retries replay them through the resume path
+                    // once the deletion hold clears, instead of being marked
+                    // processed with no settlement work outstanding.
+                    $transaction->setStatus($heldForDeletion ? Transaction::STATUS_RECEIVED : Transaction::STATUS_PROCESSED);
                     if ($complete) {
                         $transaction->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
                     }
@@ -5467,6 +5471,9 @@ class Service implements InjectionAwareInterface
         $itemQueryLockingQuery = $itemQuery->getQuery();
         $itemQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
         $items = $itemQueryLockingQuery->getResult();
+        foreach ($items as $item) {
+            $em->refresh($item, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        }
 
         $linkedIds = [];
         foreach ($items as $item) {
@@ -5507,6 +5514,8 @@ class Service implements InjectionAwareInterface
             // discount and discount line at zero; redemptions are therefore
             // reconciled independently of a positive product discount, and
             // the discount line is only adjusted when one exists.
+            // The locking query does not refresh already-managed entities.
+            $em->refresh($sibling, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             $discount = (float) ($sibling->getDiscount() ?? 0);
 
             $line = null;
@@ -5552,6 +5561,7 @@ class Service implements InjectionAwareInterface
             $snapshots = [];
             $freeSetupSnapshots = [];
             foreach ($redemptions as $redemption) {
+                $em->refresh($redemption, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
                 $promo = $redemption->getPromo();
                 if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
                     continue;
@@ -5597,6 +5607,7 @@ class Service implements InjectionAwareInterface
                 $remainingRedemptions = $remainingQueryLockingQuery->getResult();
                 $remainingPromos = [];
                 foreach ($remainingRedemptions as $remainingRedemption) {
+                    $em->refresh($remainingRedemption, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
                     $remainingPromo = $remainingRedemption->getPromo();
                     if ($remainingPromo instanceof \Box\Mod\Product\Entity\Promo) {
                         $remainingPromos[(int) $remainingPromo->getId()] = $remainingPromo;
