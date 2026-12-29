@@ -2373,7 +2373,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $provision = fn () => $uncancel ? $orderService->uncancelFromOrder($order) : $orderService->createFromOrder($order);
 
     for ($attempt = 0; $attempt < $failureAttempts; ++$attempt) {
-        expect($provision)->toThrow($timedOut ? Symfony\Component\HttpClient\Exception\TransportException::class : ($failedStep === 'createacct' ? Server_Exception::class : Server_PartialProvisioningException::class));
+        expect($provision)->toThrow($timedOut || $failedStep === 'createacct' ? Server_Exception::class : Server_PartialProvisioningException::class);
         expect($order->getStatus())->toBe($uncancel ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP)
             ->and($snapshot->getUsername())->toBe('example')
             ->and($snapshot->getProvisioningStep())->toBe(match ($failedStep) {
