@@ -12,6 +12,8 @@
 /src/data/update-finalization.lock
 /src/.update-lock
 /src/.update-extraction-pending
+/src/.update-runtime.lock
+/src/.update-lock-location
 !/src/data/cache/.gitkeep
 /src/public/assets
 /src/vendor/*

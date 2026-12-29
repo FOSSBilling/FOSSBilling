@@ -13,6 +13,8 @@ node_modules
 output.log
 
 src/config.php
+src/.update-runtime.lock
+src/.update-lock-location
 src/vendor
 src/**/node_modules
 src/public/assets

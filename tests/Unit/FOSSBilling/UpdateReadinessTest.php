@@ -1,0 +1,50 @@
+<?php
+
+declare(strict_types=1);
+
+use FOSSBilling\Core\Update\RuntimeLock;
+use FOSSBilling\UpdateReadinessCheck;
+use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Filesystem\Path;
+
+beforeEach(function (): void {
+    $this->filesystem = new Filesystem();
+    $this->directory = Path::join(sys_get_temp_dir(), 'fossbilling-readiness-' . bin2hex(random_bytes(8)));
+    $this->root = $this->directory . '/app';
+    foreach (['data/cache', 'data/log', 'data/uploads', 'vendor', 'core', 'library', 'modules', 'themes', 'public', 'locale'] as $path) {
+        $this->filesystem->mkdir($this->root . '/' . $path);
+    }
+    $this->filesystem->dumpFile($this->root . '/config.php', '<?php return [];');
+});
+
+afterEach(function (): void {
+    $this->filesystem->remove($this->directory);
+});
+
+test('a writable default installation is ready before its legacy lock is created', function (): void {
+    $result = (new UpdateReadinessCheck($this->root, $this->root . '/data', $this->root . '/config.php'))->check();
+
+    expect($result)->toBe(['can_update' => true, 'issues' => []]);
+});
+
+test('update readiness rejects a missing selected root lock', function (): void {
+    $this->filesystem->touch($this->root . '/' . RuntimeLock::LOCATION_MARKER);
+    $result = (new UpdateReadinessCheck($this->root, $this->root . '/data', $this->root . '/config.php'))->check();
+
+    expect($result['can_update'])->toBeFalse()
+        ->and($result['issues'])->toHaveCount(1)
+        ->and($result['issues'][0])->toMatchArray(['path' => $this->root . '/' . RuntimeLock::ROOT_FILENAME, 'reason' => 'invalid']);
+});
+
+test('update readiness allows missing uploads when extraction can create it', function (string $missing): void {
+    $data = $this->directory . '/external-data';
+    $this->filesystem->mkdir([$data . '/cache', $data . '/log']);
+    $this->filesystem->touch($this->root . '/' . RuntimeLock::LOCATION_MARKER);
+    $this->filesystem->touch($this->root . '/' . RuntimeLock::ROOT_FILENAME);
+    $this->filesystem->remove($this->root . '/' . $missing);
+
+    $check = new UpdateReadinessCheck($this->root, $data, $this->root . '/config.php');
+
+    expect($check->check())->toBe(['can_update' => true, 'issues' => []])
+        ->and($this->filesystem->exists($this->root . '/' . $missing))->toBeFalse();
+})->with(['uploads directory missing' => ['data/uploads'], 'data directory missing' => ['data']]);
