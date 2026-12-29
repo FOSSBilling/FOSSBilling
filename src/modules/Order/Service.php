@@ -3703,27 +3703,45 @@ class Service implements InjectionAwareInterface
                             // to it alone instead of deleting one out from under that.
                             $invoiceHandled[$invoiceId] = false;
                         } elseif ($status === Invoice::STATUS_UNPAID) {
-                            // The removal itself refuses a draft that any linked order
-                            // still depends on, re-checked under the invoice's row lock
-                            // so a payment or a concurrently attached paid order is seen
-                            // rather than raced.
-                            $detachedOrderIds = null;
-
-                            try {
-                                $removed = $invoiceService->deleteInvoiceByAdmin(
-                                    $invoice,
-                                    true,
-                                    $detachedOrderIds,
-                                    ['id' => $orderId, 'cutoff' => $cutoff],
-                                );
-                                if ($removed === null) {
-                                    continue;
+                            // Removing the invoice releases every reserved redemption
+                            // on it, including siblings'. An admin actor needs the
+                            // invoice and promotion grants for that, as in single
+                            // deletion; without them the invoice is skipped this run.
+                            if ($this->di['auth']->isAdminLoggedIn() === true && $invoiceService->invoiceHasSiblingDiscount($invoiceId, $orderId)) {
+                                try {
+                                    $staff = $this->di['mod_service']('Staff');
+                                    $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
+                                    $staff->checkPermissionsAndThrowException('product', 'manage_promos');
+                                } catch (InformationException) {
+                                    $invoiceHandled[$invoiceId] = false;
                                 }
-                                $invoiceHandled[$invoiceId] = $removed;
-                            } finally {
-                                // The draft can be committed even if its completion event throws.
-                                foreach ($detachedOrderIds ?? [] as $detachedOrderId) {
-                                    $detachedOrders[$detachedOrderId] = $invoiceId;
+                            }
+
+                            if (($invoiceHandled[$invoiceId] ?? true) === false) {
+                                // fall through to the handled check below
+                            } else {
+                                // The removal itself refuses a draft that any linked order
+                                // still depends on, re-checked under the invoice's row lock
+                                // so a payment or a concurrently attached paid order is seen
+                                // rather than raced.
+                                $detachedOrderIds = null;
+
+                                try {
+                                    $removed = $invoiceService->deleteInvoiceByAdmin(
+                                        $invoice,
+                                        true,
+                                        $detachedOrderIds,
+                                        ['id' => $orderId, 'cutoff' => $cutoff],
+                                    );
+                                    if ($removed === null) {
+                                        continue;
+                                    }
+                                    $invoiceHandled[$invoiceId] = $removed;
+                                } finally {
+                                    // The draft can be committed even if its completion event throws.
+                                    foreach ($detachedOrderIds ?? [] as $detachedOrderId) {
+                                        $detachedOrders[$detachedOrderId] = $invoiceId;
+                                    }
                                 }
                             }
                         } else {

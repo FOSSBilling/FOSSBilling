@@ -779,7 +779,9 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                 return;
             }
             $tx->setAmount((string) $firstCharge);
-            $tx->setStatus(Transaction::STATUS_PROCESSED);
+            if ($tx->getStatus() === Transaction::STATUS_PROCESSING) {
+                $tx->setStatus(Transaction::STATUS_PROCESSED);
+            }
         } else {
             $tx->setStatus(Transaction::STATUS_ERROR);
         }
@@ -825,7 +827,13 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                     if (!$invoice->isIssued()) {
                         $invoiceService->issueInvoice($invoice, ['use_credits' => false]);
                     }
-                    $invoiceService->payInvoiceWithCredits($invoice);
+                    $paid = $invoiceService->payInvoiceWithCredits($invoice);
+                    if (!$paid && $invoiceService->invoiceHasDeletionHold($invoice)) {
+                        // Settlement is deferred while the deletion hold
+                        // exists; stay RECEIVED so cron/provider retries
+                        // replay the receipt instead of completing it.
+                        $tx->setStatus(Transaction::STATUS_RECEIVED);
+                    }
                 }
             }
 
