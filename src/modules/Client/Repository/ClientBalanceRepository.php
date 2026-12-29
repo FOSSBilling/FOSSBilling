@@ -48,8 +48,8 @@ class ClientBalanceRepository extends EntityRepository
         $paypalIds = [];
         foreach ($receipts as $receipt) {
             if ($receipt['gateway_transaction_id'] !== null) {
-                // Verified receipts stay reserved while their transaction is
-                // replayable (received/processing) as well as once processed,
+                // Verified receipts stay reserved while their transaction can
+                // be retried (received/processing) as well as once processed,
                 // so deferred settlement cannot lose its reservation.
                 if ((int) $receipt['linked_invoice_id'] === $invoiceId && in_array($receipt['linked_status'], ['processed', 'received', 'processing'], true)) {
                     $sum += (float) $receipt['amount'];

@@ -2968,7 +2968,7 @@ class Service implements InjectionAwareInterface
 
             try {
                 // Receipt-backed funds stay reserved even while their
-                // transaction is replayable (received/processing) rather
+                // transaction can be retried (received/processing) rather
                 // than processed, so deferred settlement cannot lose its
                 // reservation to another invoice.
                 $walletProcessed = $receiptRepository->getGatewayReceiptReservationForInvoice((int) $id);
