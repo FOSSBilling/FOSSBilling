@@ -1,40 +1,23 @@
 # Built-in upgrades
 
-Use the administration update screen after taking a backup. The updater downloads
-and verifies the release archive, stops new application work, and waits for active
-requests and cron jobs before replacing application files. If work does not drain
-within the wait limit, no files are extracted; retry once that work finishes.
-Requests arriving during extraction receive the maintenance/retry response and
-restart with a fresh bootstrap after the update. Cron can retry on its next run.
+Back up the installation and start the update from the administration screen.
+The updater verifies the archive and drains active web and cron work before
+replacing files. If the drain times out, retry once active work finishes.
+The next request applies configuration and database patches before normal
+requests resume. If a patch fails, correct the reported problem and retry
+finalization while maintenance mode remains active.
 
-After extraction, a request running the newly installed code applies pending
-configuration and database patches before normal application requests resume.
-The finalization screen retains its review and completion step. A patch failure
-keeps finalization pending and maintenance enabled. Correct the reported problem
-and retry finalization.
-Interrupted patches are designed to resume on retry. This does not roll back a
-partially extracted archive: restore a backup or replace the application files
-with a complete verified release if extraction itself was interrupted.
-
-Built-in upgrades require write access to the application root and selected
-bootstrap lock. The configured data directory must also be
-writable for finalization state and its lock. Keep the selected bootstrap lock
-and the finalization lock in place while application processes are running.
-
-Every web, CLI and cron process must load the application bootstrap and share the
-same lock storage with working advisory-lock semantics. Built-in coordination
-does not cover direct database scripts or multi-node installations whose lock
-files are independent. Those installations and manual file replacement require a
-coordinated rollout appropriate to their infrastructure.
+PHP needs write access to the application root, the selected bootstrap lock,
+and the configured data directory. Every web, CLI, cron and updater process
+must share the same lock storage for in-place updates. Keep the bootstrap and
+finalization lock files in place while workers are running.
 
 ## Using the application-root bootstrap lock
 
-On a writable installation, bootstrap selects `.update-runtime.lock` at the
-application root automatically when it can hard-link the existing
-`data/uploads/.update-runtime.lock` to it. Both paths then refer to the same file,
-so older processes keep coordinating with the new release. Keep the legacy
-name in place for compatibility. If bootstrap cannot create the hard link,
-it keeps using the legacy path until a root lock is selected. Both paths are
+Bootstrap automatically selects the root `.update-runtime.lock` when it can
+hard-link it to `data/uploads/.update-runtime.lock` and open it. Both names
+refer to the same file. Keep the legacy name for older processes and rollbacks.
+If promotion fails, bootstrap keeps using the legacy path. Lock selection is
 independent of `path_data`.
 
 The Docker runtime image leaves lock selection to bootstrap. If containers
@@ -56,15 +39,11 @@ Before starting that release, verify that PHP can open
 `data/uploads/.update-runtime.lock` for reading and writing under the application
 root. Restore the directory and lock file if needed.
 
-Replacing the code with a new version still requires FOSSBilling update
-finalization. Through completion, PHP must be able to back up and replace
-`config.php` in its containing directory when enabling and restoring
-maintenance mode. For an existing installation, omit `install/` from the
-served replacement or keep it removable during finalization. If needed,
-complete finalization in a writable phase before serving the read-only
-release. In that phase, PHP needs write access to the deployment's
-configuration, data directory, database and any files changed by upgrade
-patches.
+A replacement release still needs update finalization. Keep `install/`
+removable or omit it from the served replacement. PHP must be able to replace
+`config.php` in its containing directory, write to the data directory and
+database, and modify files touched by upgrade patches. Complete finalization
+in a writable phase if the served release is read-only.
 
 ## Recovering a missing bootstrap lock on shared hosting
 
@@ -91,23 +70,16 @@ Re-enable site traffic and check that the site loads before resuming cron.
 
 ## Transition from older releases
 
-Request and cron coordination was merged into `0.8-next` in
-[#4699](https://github.com/FOSSBilling/FOSSBilling/pull/4699). Processes already
-running a release without this coordination cannot join the lock protocol
-retroactively. During the first transition, let those processes finish and use
-the installation's existing maintenance controls if needed. Subsequent built-in
-updates drain participating requests and cron jobs automatically.
+Drain web, CLI, cron and update processes before upgrading from a version
+that predates request and cron coordination. Later built-in upgrades drain
+participating processes automatically. [Coordination backport](https://github.com/FOSSBilling/FOSSBilling/pull/4699)
 
 ## Interrupted extraction recovery
 
-Before replacing application files, the updater records `.update-extraction-pending`
-in the application root. It removes this marker only after extraction succeeds and
-finalization state is saved. An exception or killed updater leaves the marker in
-place; it does not expire. New web and cron requests stay blocked before Composer
-loads, so they cannot execute a partially replaced release.
+The updater writes `.update-extraction-pending` before replacing application
+files. Once written, it blocks requests and cron until extraction succeeds
+and finalization state is saved. The marker does not expire.
 
-An archive rejected before any writes leaves the application available. After an
-interrupted write, stop the updater and restore a complete verified release or
-backup, then remove `.update-extraction-pending` before retrying finalization.
-Do not clear this marker merely to bypass the recovery check. Release archives
-must exclude it, alongside the transient update lock and other runtime state.
+If extraction was interrupted, stop the updater and restore a complete
+verified release or backup. Then remove `.update-extraction-pending`
+and retry finalization. Release archives exclude lock and recovery files.

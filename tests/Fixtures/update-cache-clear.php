@@ -34,8 +34,9 @@ if (in_array($scenario, ['uploads_creation_failure', 'uploads_write_failure', 'u
     $filesystem->touch(PATH_ROOT . '/' . RuntimeLock::LOCATION_MARKER);
     if ($scenario === 'uploads_creation_failure') {
         $filesystem->dumpFile(PATH_ROOT . '/data/uploads', 'blocks directory creation');
+    } elseif ($scenario !== 'uploads_write_failure') {
+        $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/index.html' => 'uploads']);
     }
-    $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/index.html' => 'uploads']);
 } else {
     $filesystem->mkdir(PATH_ROOT . '/data/uploads');
 }

@@ -44,7 +44,7 @@ test('only interrupted writes retain the durable extraction recovery marker', fu
     'success' => ['normal', false, true],
     'external data without uploads' => ['external_data', false, true],
     'uploads cannot be created before extraction' => ['uploads_creation_failure', false, false],
-    'uploads exists but cannot accept files' => ['uploads_write_failure', false, false],
+    'archive without an uploads index still requires writable uploads' => ['uploads_write_failure', false, false],
     'uploads index installation is denied' => ['uploads_rename_failure', false, false],
     'invalid archive before writes' => ['extraction_failure', false, false],
     'protected state before writes' => ['protected_extraction_marker', false, false],

@@ -128,6 +128,12 @@ test('the missing bootstrap lock gives hosting-panel recovery steps before loadi
             ->and($filesystem->exists($root . '/' . $filename))->toBeFalse()
             ->and($filesystem->exists($root . '/' . RuntimeLock::LOCATION_MARKER))->toBe($rootSelected);
 
+        if ($legacyExists) {
+            $cli = new Process([PHP_BINARY, $root . '/load.php'], env: ['APP_ENV' => 'prod']);
+            expect($cli->run())->toBe(1)
+                ->and($cli->getErrorOutput())->toContain('update lock at ' . $filename);
+        }
+
         $filesystem->mkdir($root . '/data/uploads');
         if ($rootSelected) {
             expect($body)->toContain('remove .update-lock-location');

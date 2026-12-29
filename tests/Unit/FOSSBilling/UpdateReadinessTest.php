@@ -21,26 +21,19 @@ afterEach(function (): void {
     $this->filesystem->remove($this->directory);
 });
 
-test('a writable installation with the legacy lock is ready to update', function (): void {
+test('a writable default installation is ready before its legacy lock is created', function (): void {
     $result = (new UpdateReadinessCheck($this->root, $this->root . '/data', $this->root . '/config.php'))->check();
 
     expect($result)->toBe(['can_update' => true, 'issues' => []]);
 });
 
-test('update readiness checks the selected root lock and accepts external data without uploads', function (): void {
-    $data = $this->directory . '/external-data';
-    $lock = $this->root . '/' . RuntimeLock::ROOT_FILENAME;
-    $this->filesystem->mkdir([$data . '/cache', $data . '/log']);
+test('update readiness rejects a missing selected root lock', function (): void {
     $this->filesystem->touch($this->root . '/' . RuntimeLock::LOCATION_MARKER);
-    $check = new UpdateReadinessCheck($this->root, $data, $this->root . '/config.php');
+    $result = (new UpdateReadinessCheck($this->root, $this->root . '/data', $this->root . '/config.php'))->check();
 
-    $result = $check->check();
     expect($result['can_update'])->toBeFalse()
         ->and($result['issues'])->toHaveCount(1)
-        ->and($result['issues'][0]['path'])->toBe($lock);
-
-    $this->filesystem->touch($lock);
-    expect($check->check())->toBe(['can_update' => true, 'issues' => []]);
+        ->and($result['issues'][0])->toMatchArray(['path' => $this->root . '/' . RuntimeLock::ROOT_FILENAME, 'reason' => 'invalid']);
 });
 
 test('update readiness allows missing uploads when extraction can create it', function (string $missing): void {
