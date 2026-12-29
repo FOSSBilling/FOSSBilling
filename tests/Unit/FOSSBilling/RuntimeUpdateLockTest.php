@@ -122,6 +122,40 @@ test('bootstrap cannot load application classes while extraction owns the select
     }
 })->with(['automatic promotion' => [false], 'root lock already selected' => [true]]);
 
+test('promotion publishes the selector only when bootstrap can open the root lock', function (bool $readable): void {
+    $root = sys_get_temp_dir() . '/fb-lock-promotion-' . bin2hex(random_bytes(6));
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($root . '/data/uploads');
+    // Simulate a path-based policy without affecting other tests or changing the inode.
+    $code = <<<'PHP'
+        namespace FOSSBilling\Core\Update;
+
+        function fopen(string $path, string $mode) {
+            if ($path === $GLOBALS['argv'][2] . '/' . RuntimeLock::ROOT_FILENAME
+                && ($mode !== 'r' || $GLOBALS['argv'][3] === 'blocked')) {
+                return false;
+            }
+
+            return \fopen($path, $mode);
+        }
+
+        require $argv[1];
+        $root = $argv[2];
+        $legacy = \fopen($root . '/' . RuntimeLock::FILENAME, 'c');
+        flock($legacy, LOCK_SH);
+        RuntimeLock::promoteLegacyLock($root, $legacy);
+        fclose($legacy);
+        PHP;
+
+    try {
+        (new Process([PHP_BINARY, '-r', $code, PATH_ROOT . '/core/Update/RuntimeLock.php', $root, $readable ? 'read-only' : 'blocked']))->mustRun();
+        expect(fileinode($root . '/' . RuntimeLock::ROOT_FILENAME))->toBe(fileinode($root . '/' . RuntimeLock::FILENAME))
+            ->and(RuntimeLock::filename($root))->toBe($readable ? RuntimeLock::ROOT_FILENAME : RuntimeLock::FILENAME);
+    } finally {
+        $filesystem->remove($root);
+    }
+})->with(['root path blocked' => [false], 'root path read-only' => [true]]);
+
 test('read-only code can bootstrap with either lock layout and cannot update in place', function (bool $rootLockSelected): void {
     $root = sys_get_temp_dir() . '/fb-read-only-update-' . bin2hex(random_bytes(6));
     $lockFilename = $rootLockSelected ? RuntimeLock::ROOT_FILENAME : RuntimeLock::FILENAME;

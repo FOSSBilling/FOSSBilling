@@ -41,7 +41,13 @@ final class RuntimeLock
         }
 
         clearstatcache(true, $rootPath);
-        $linked = @stat($rootPath);
+        $rootLock = self::open($root, self::ROOT_FILENAME, allowReadOnly: true);
+        if ($rootLock === false) {
+            return;
+        }
+
+        $linked = fstat($rootLock);
+        fclose($rootLock);
         if ($linked === false || $opened['dev'] !== $linked['dev'] || $opened['ino'] !== $linked['ino']) {
             return;
         }
@@ -53,9 +59,8 @@ final class RuntimeLock
     }
 
     /** @return resource|false */
-    private static function open(string $root, bool $allowReadOnly = false): mixed
+    private static function open(string $root, string $filename, bool $allowReadOnly = false): mixed
     {
-        $filename = self::filename($root);
         $path = $root . '/' . $filename;
         if ($filename === self::ROOT_FILENAME && (!is_file($path) || is_link($path))) {
             return false;
@@ -111,7 +116,7 @@ final class RuntimeLock
         if (isset(self::$readers[$root])) {
             return;
         }
-        $handle = $bootstrapLock ?? self::open($root, allowReadOnly: true);
+        $handle = $bootstrapLock ?? self::open($root, self::filename($root), allowReadOnly: true);
         if ($handle === false || !flock($handle, LOCK_SH)) {
             if (is_resource($handle)) {
                 fclose($handle);
@@ -152,7 +157,7 @@ final class RuntimeLock
     public static function exclusively(string $root, \Closure $callback, float $timeout = 30): mixed
     {
         $held = isset(self::$readers[$root]);
-        $handle = $held ? self::$readers[$root] : self::open($root);
+        $handle = $held ? self::$readers[$root] : self::open($root, self::filename($root));
         if ($handle === false || stream_get_meta_data($handle)['mode'] === 'r') {
             throw new \RuntimeException('Unable to open the application update lock for writing.');
         }
