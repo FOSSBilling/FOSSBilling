@@ -71,7 +71,7 @@ test('old updater work retains the finalization reader after the extraction gate
     $fs = new Filesystem();
     $fs->mkdir($root . '/data/uploads');
     $input = new Symfony\Component\Process\InputStream();
-    $code = 'require $argv[1]; $root = $argv[2]; FOSSBilling\\Core\\Update\\RuntimeLock::acquire($root); FOSSBilling\\Core\\Update\\RuntimeLock::acquireFinalizationReader($argv[3]); FOSSBilling\\Core\\Update\\RuntimeLock::exclusively($root, static fn () => null); FOSSBilling\\Core\\Update\\RuntimeLock::release($root); echo "ready\n"; fflush(STDOUT); fgets(STDIN);';
+    $code = 'require $argv[1]; $root = $argv[2]; ' . FOSSBilling\Core\Update\RuntimeLock::class . '::acquire($root); ' . FOSSBilling\Core\Update\RuntimeLock::class . '::acquireFinalizationReader($argv[3]); ' . FOSSBilling\Core\Update\RuntimeLock::class . '::exclusively($root, static fn () => null); ' . FOSSBilling\Core\Update\RuntimeLock::class . '::release($root); echo "ready\n"; fflush(STDOUT); fgets(STDIN);';
     $process = new Process([PHP_BINARY, '-r', $code, PATH_ROOT . '/core/Update/RuntimeLock.php', $root, PATH_DATA]);
     $process->setInput($input);
     $handle = null;
