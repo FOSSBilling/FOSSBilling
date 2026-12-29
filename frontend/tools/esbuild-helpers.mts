@@ -166,6 +166,7 @@ export async function purgeCssFile(cssFilePath: string, options: PurgeOptions) {
     const purgeCSSResult = await new PurgeCSS().purge({
       content: [
         `${themePath}/html/**/*.twig`,
+        `${resolve(themePath, '../shared/html')}/**/*.twig`,
         `${themePath}/assets/**/*.{js,ts}`,
         `${modulesPath}/*/templates/${moduleArea}/**/*.twig`,
       ],
