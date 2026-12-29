@@ -512,7 +512,7 @@ test('scheduled cancellation recovery accepts failed-renew orders', function (st
     $di['em'] = $em;
     $di['mod_service'] = $di->protect(fn (): object => $subscriptions);
     $service->setDi($di);
-    expect($service->$entry($order))->toBeTrue();
+    expect($service->{$entry}($order))->toBeTrue();
 })->with(['processScheduledCancellation', 'finalizeCancellationFromGateway']);
 
 test('hosting cancellation excludes provisioning until local completion', function (string $entry): void {
@@ -549,7 +549,7 @@ test('hosting cancellation excludes provisioning until local completion', functi
     $di['mod_service'] = $di->protect(static fn (string $name): object => $name === 'Invoice' ? $subscriptions : $product);
     $service->setDi($di);
 
-    expect($service->$entry($order))->toBeTrue()
+    expect($service->{$entry}($order))->toBeTrue()
         ->and($em->getConnection()->fetchOne('SELECT status FROM client_order WHERE id = ?', [$order->getId()]))->toBe(Order::STATUS_CANCELED);
 })->with(['cancelFromOrder', 'processScheduledCancellation', 'finalizeCancellationFromGateway']);
 
