@@ -866,7 +866,7 @@ test('a staff-repriced setup line is left alone when the waiver is restored', fu
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$invoice->getId()]))->toBe(5.0);
 });
 
-test('legacy bundled orders keep their free domain linkage', function (): void {
+test('legacy bundled orders created a second apart keep their free domain linkage', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
     $connection = $context['connection'];
@@ -884,14 +884,17 @@ test('legacy bundled orders keep their free domain linkage', function (): void {
     ]);
     $domain = dependentDiscountOrder($em, [
         'ProductId' => $domainProduct->getId(), 'Price' => 11.99, 'Title' => 'example.com',
-        'Period' => '1Y', 'GroupId' => '3_2', 'CreatedAt' => $createdAt, 'Discount' => 11.99,
+        'Period' => '1Y', 'GroupId' => '3_2', 'CreatedAt' => $createdAt->modify('+1 second'), 'Discount' => 11.99,
         'Config' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
     ]);
     $invoice = dependentDiscountInvoice($em, [
         ['order' => $hosting, 'price' => 100],
         ['order' => $domain, 'price' => 11.99],
     ], $domain, 11.99);
-    $connection->executeStatement("UPDATE client_order SET created_at = '2026-01-01 10:00:00' WHERE id IN (?, ?)", [$hosting->getId(), $domain->getId()]);
+    // Checkout persists each order separately, so a valid tokenless pair
+    // can cross a second boundary.
+    $connection->executeStatement("UPDATE client_order SET created_at = '2026-01-01 10:00:00' WHERE id = ?", [$hosting->getId()]);
+    $connection->executeStatement("UPDATE client_order SET created_at = '2026-01-01 10:00:01' WHERE id = ?", [$domain->getId()]);
 
     expect($context['service']->deleteFromOrder($hosting))->toBeTrue();
 
@@ -1013,6 +1016,43 @@ test('reissuing an invoice remaps the recorded setup line for later waiver resto
     $em->clear();
     expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(0.0)
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'service'", [$replacementId]))->toBe(20.0);
+});
+
+test('setup line remapping preserves config saved concurrently through another manager', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $invoice = dependentDiscountInvoice($em, []);
+    $originalItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+    $copiedItem = (new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)->setUnit('service')->setTitle('PRIZE setup')->setPrice(0)->setQuantity(1)->setTaxed(false)->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT);
+    $em->persist($originalItem);
+    $em->persist($copiedItem);
+    $em->flush();
+
+    $order = dependentDiscountOrder($em, ['Config' => ['setup_invoice_item_id' => $originalItem->getId(), 'discount_setup' => 20]]);
+    $orderId = $order->getId();
+
+    // A second manager saves another config field after this manager
+    // loaded the order, leaving this manager's entity holding the older
+    // config array.
+    $otherEm = new EntityManager($connection, $em->getConfiguration());
+    $otherOrder = $otherEm->find(Order::class, $orderId);
+    $otherConfig = $otherOrder->getConfig() ?? [];
+    $otherConfig['concurrent_field'] = 'saved-by-other-request';
+    $otherOrder->setConfig($otherConfig);
+    $otherEm->flush();
+
+    $method = new ReflectionMethod($context['invoice'], 'remapMovedSetupLine');
+    $em->wrapInTransaction(function () use ($context, $em, $method, $order, $originalItem, $copiedItem): void {
+        $method->invoke($context['invoice'], $order, [$originalItem->getId() => $copiedItem]);
+        $em->flush();
+    });
+
+    $em->clear();
+    $reloaded = $em->find(Order::class, $orderId);
+    expect($reloaded->getConfig()['concurrent_field'] ?? null)->toBe('saved-by-other-request')
+        ->and($reloaded->getConfig()['setup_invoice_item_id'])->toBe($copiedItem->getId());
 });
 
 test('a combined deletion is refused as a whole when the parent has a processing payment', function (): void {

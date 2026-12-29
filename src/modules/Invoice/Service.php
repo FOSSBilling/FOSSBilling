@@ -4718,6 +4718,28 @@ class Service implements InjectionAwareInterface
         });
     }
 
+    /**
+     * Point a moved order's recorded setup line at its exact copy on the
+     * replacement invoice. The order was loaded without a locking read,
+     * so refresh it under the row lock first: rewriting the whole JSON
+     * config from the stale in-memory array would lose fields another
+     * request saved through updateOrderConfig() in the meantime.
+     *
+     * @param array<int, InvoiceItem> $copiedItemsByOriginalId
+     */
+    private function remapMovedSetupLine(Order $movedOrder, array $copiedItemsByOriginalId): void
+    {
+        $entityManager = $this->di['em'];
+        $entityManager->refresh($movedOrder, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        $movedConfig = $movedOrder->getConfig() ?? [];
+        $recordedSetupItemId = $movedConfig['setup_invoice_item_id'] ?? null;
+        if ($recordedSetupItemId !== null && isset($copiedItemsByOriginalId[(int) $recordedSetupItemId])) {
+            $movedConfig['setup_invoice_item_id'] = (int) $copiedItemsByOriginalId[(int) $recordedSetupItemId]->getId();
+            $movedOrder->setConfig($movedConfig);
+            $entityManager->persist($movedOrder);
+        }
+    }
+
     private function reissueInvoiceLocked(Invoice $original, array $data, array $orderIds): int
     {
         $attachPayload = (!empty($data['order_id']) || !empty($data['product_id']))
@@ -4862,13 +4884,7 @@ class Service implements InjectionAwareInterface
             // on the replacement invoice, so a later waiver restoration still
             // targets the line that carries the waived fee.
             foreach ($movedOrders as $movedOrder) {
-                $movedConfig = $movedOrder->getConfig() ?? [];
-                $recordedSetupItemId = $movedConfig['setup_invoice_item_id'] ?? null;
-                if ($recordedSetupItemId !== null && isset($copiedItemsByOriginalId[(int) $recordedSetupItemId])) {
-                    $movedConfig['setup_invoice_item_id'] = (int) $copiedItemsByOriginalId[(int) $recordedSetupItemId]->getId();
-                    $movedOrder->setConfig($movedConfig);
-                    $entityManager->persist($movedOrder);
-                }
+                $this->remapMovedSetupLine($movedOrder, $copiedItemsByOriginalId);
             }
             $entityManager->flush();
 

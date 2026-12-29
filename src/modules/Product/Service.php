@@ -3544,16 +3544,12 @@ class Service implements InjectionAwareInterface
 
         if ($groupId !== $hostingGroupId) {
             // Pre-stamping carts gave bundled rows separate groups (see
-            // Cart's resolveFamilyGroupId); they still share the cart
-            // prefix and checkout second, unlike unrelated families.
+            // Cart's resolveFamilyGroupId); they still share the cart id
+            // prefix, unlike unrelated families from different carts.
+            // Per-order creation seconds are not compared: checkout
+            // persists each order separately, so a valid pair can cross
+            // a second boundary.
             if ((int) $domainOrder->getClientId() !== (int) $hostingOrder->getClientId()) {
-                return false;
-            }
-
-            $domainCreatedAt = $domainOrder->getCreatedAt();
-            $hostingCreatedAt = $hostingOrder->getCreatedAt();
-            if ($domainCreatedAt === null || $hostingCreatedAt === null
-                || $domainCreatedAt->format('Y-m-d H:i:s') !== $hostingCreatedAt->format('Y-m-d H:i:s')) {
                 return false;
             }
 
