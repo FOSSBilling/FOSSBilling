@@ -14,6 +14,38 @@ use Box\Mod\Cart\Entity\Cart;
 
 use function Tests\Helpers\container;
 
+test('admin cart endpoints require order management permission', function (string $method, array $data): void {
+    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+
+    $serviceMock = Mockery::mock(Box\Mod\Cart\Service::class);
+    $serviceMock->shouldNotReceive('getSearchQuery');
+    $serviceMock->shouldNotReceive('toApiArray');
+
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldNotReceive('getRepository');
+    $emMock->shouldNotReceive('getConnection');
+
+    $di = container();
+    $di['em'] = $emMock;
+
+    $staffServiceMock = $di['mod_service']('staff');
+    $staffServiceMock->shouldReceive('hasPermission')->byDefault()->andReturn(false);
+    $staffServiceMock->shouldReceive('checkPermissionsAndThrowException')
+        ->once()
+        ->with('order', 'manage', null, Mockery::any())
+        ->andThrow(new FOSSBilling\InformationException('You need the "order.manage" permission to perform this action', [], 403));
+
+    $adminApi->setDi($di);
+    $adminApi->setService($serviceMock);
+
+    expect(fn () => $adminApi->{$method}($data))
+        ->toThrow(FOSSBilling\InformationException::class, 'order.manage');
+})->with([
+    'get_list' => ['get_list', []],
+    'get' => ['get', ['id' => 42]],
+    'batch_expire' => ['batch_expire', []],
+]);
+
 test('getList returns array', function (): void {
     $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
 

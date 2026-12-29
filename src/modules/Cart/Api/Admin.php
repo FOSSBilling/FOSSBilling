@@ -27,6 +27,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      */
     public function get_list($data)
     {
+        $this->checkPermissions('order', 'manage');
         [$sql, $params] = $this->getService()->getSearchQuery($data);
         $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, PaginationOptions::fromArray($data));
 
@@ -51,6 +52,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     #[RequiredParams(['id' => 'Shopping cart ID is missing'])]
     public function get($data)
     {
+        $this->checkPermissions('order', 'manage');
         $cart = $this->getDi()['em']->getRepository(Cart::class)->find((int) $data['id']);
         if (!$cart instanceof Cart) {
             throw new \FOSSBilling\Exception('Shopping cart not found');
@@ -66,6 +68,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      */
     public function batch_expire($data): bool
     {
+        $this->checkPermissions('order', 'manage');
         $this->getDi()['logger']->info('Executed action to clear expired shopping carts from database');
 
         $conn = $this->getDi()['em']->getConnection();
