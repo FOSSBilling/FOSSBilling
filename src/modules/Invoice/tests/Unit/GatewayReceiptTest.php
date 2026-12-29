@@ -501,10 +501,13 @@ test('processed foreign currency payments cannot settle an invoice as local mone
     $em->persist((new Transaction())->setInvoice($invoice)->setGateway($gateway)->setStatus('processed')->setAmount('60')->setCurrency($currency));
     $em->flush();
     $sum = fn () => $em->getRepository(Transaction::class)->getProcessedSumsByInvoiceIds([$invoice->getId()]);
+    $paymentSum = fn () => $em->getRepository(Transaction::class)->getPaymentSumForInvoice((int) $invoice->getId());
     if ($currency === 'usd') {
-        expect($sum())->toBe([$invoice->getId() => 100.0]);
+        expect($sum())->toBe([$invoice->getId() => 100.0])
+            ->and($paymentSum())->toBe(100.0);
     } else {
-        expect($sum)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'currency');
+        expect($sum)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'currency')
+            ->and($paymentSum)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'currency');
     }
 })->with(['JPY', 'usd', '']);
 

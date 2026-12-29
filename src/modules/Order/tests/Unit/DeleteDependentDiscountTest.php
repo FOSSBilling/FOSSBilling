@@ -1225,6 +1225,82 @@ test('a combined deletion evaluates promotion dependencies against the whole tar
         ->and((float) $em->find(Order::class, $prizeId)->getDiscount())->toBe(80.0);
 });
 
+test('a combined deletion uses the whole target set for grant dependency checks', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
+    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
+    $promo = dependentDiscountPromo($em, 'ADDON100', [(int) $parentProduct->getId()]);
+
+    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
+    $addon = dependentDiscountOrder($em, [
+        'ProductId' => $addonProduct->getId(), 'Price' => 80, 'Title' => 'Addon',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $parent, 'price' => 100],
+        ['order' => $addon, 'price' => 80],
+    ], $addon, 80);
+    dependentDiscountRedemption($em, $promo, (int) $addon->getId(), (int) $invoice->getId(), 80);
+    $parentId = $parent->getId();
+    $addonId = $addon->getId();
+
+    // The add-on's discount depends on the parent, but both are deleted
+    // together, so no surviving sibling needs reconciling and staff
+    // without the billing grants can delete both.
+    $context['auth']->adminLoggedIn = true;
+    $context['staff']->allowInvoice = false;
+
+    expect($context['service']->deleteFromOrderSet([$parent, $addon], false, true))->toBeTrue();
+
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $parentId))->toBeNull()
+        ->and($em->find(Order::class, $addonId))->toBeNull();
+});
+
+test('a combined deletion releases claims for targets it never attempted when an earlier deletion fails', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em);
+    $addonId = $addon->getId();
+    $parentId = $parent->getId();
+    $context['subscription']->onCancel = function (): void {
+        throw new RuntimeException('Backend unavailable');
+    };
+
+    expect(fn () => $context['service']->deleteFromOrderSet([$addon, $parent]))
+        ->toThrow(RuntimeException::class, 'Backend unavailable');
+
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $parentId))->not->toBeNull()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $addonId))->toBeTrue()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $parentId))->toBeFalse();
+});
+
+test('a deletion claim revalidates an initially unlinked order under the order lock', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $orderProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $dummyProduct = dependentDiscountProduct($em, 'Dummy', 'product');
+    $order = dependentDiscountOrder($em, ['ProductId' => $orderProduct->getId(), 'Price' => 50, 'Title' => 'GATE']);
+    $dummy = dependentDiscountOrder($em, ['ProductId' => $dummyProduct->getId(), 'Price' => 50, 'Title' => 'Dummy']);
+    $invoice = dependentDiscountInvoice($em, [['order' => $dummy, 'price' => 50]]);
+    // Link commits behind the loaded order entity.
+    $connection->executeStatement('UPDATE client_order SET unpaid_invoice_id = ? WHERE id = ?', [$invoice->getId(), $order->getId()]);
+
+    $method = new ReflectionMethod($context['service'], 'claimDeletionHold');
+    expect(fn () => $em->wrapInTransaction(fn () => $method->invoke($context['service'], $order, false, false)))
+        ->toThrow(Box\Mod\Order\DeletionLinkageChangedException::class);
+});
+
 test('a combined deletion is refused as a whole when the parent has a processing payment', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];

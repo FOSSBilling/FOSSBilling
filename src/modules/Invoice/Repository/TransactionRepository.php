@@ -55,6 +55,49 @@ class TransactionRepository extends EntityRepository
         return $sums;
     }
 
+    /**
+     * Verified payment total received on an invoice read from one
+     * consistent snapshot: processed transactions plus verified gateway
+     * receipts whose transactions are still retryable (received/processing).
+     * A processed payment whose currency does not match the invoice is
+     * refused for staff reconciliation, as with getProcessedSumsByInvoiceIds().
+     */
+    public function getPaymentSumForInvoice(int $invoiceId): float
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $txTable = $connection->quoteSingleIdentifier('transaction');
+        $row = $connection->fetchAssociative(
+            "SELECT
+                COALESCE((SELECT SUM(t.amount) FROM {$txTable} t WHERE t.invoice_id = ? AND t.status = ?), 0) AS processed_amount,
+                COALESCE((SELECT COUNT(*) FROM {$txTable} m JOIN invoice mi ON mi.id = m.invoice_id WHERE m.invoice_id = ? AND m.status = ? AND m.amount <> 0 AND (m.currency IS NULL OR m.currency = '' OR LOWER(m.currency) <> LOWER(COALESCE(mi.currency, '')))), 0) AS mismatches,
+                COALESCE((SELECT SUM(b.amount) FROM client_balance b JOIN {$txTable} d ON d.id = b.gateway_transaction_id WHERE d.invoice_id = ? AND d.status IN (?) AND b.gateway_receipt_key IS NOT NULL), 0) AS deferred_amount",
+            [
+                $invoiceId,
+                Transaction::STATUS_PROCESSED,
+                $invoiceId,
+                Transaction::STATUS_PROCESSED,
+                $invoiceId,
+                [Transaction::STATUS_RECEIVED, Transaction::STATUS_PROCESSING],
+            ],
+            [
+                \Doctrine\DBAL\ParameterType::INTEGER,
+                \Doctrine\DBAL\ParameterType::STRING,
+                \Doctrine\DBAL\ParameterType::INTEGER,
+                \Doctrine\DBAL\ParameterType::STRING,
+                \Doctrine\DBAL\ParameterType::INTEGER,
+                \Doctrine\DBAL\ArrayParameterType::STRING,
+            ],
+        );
+        if (!is_array($row)) {
+            return 0.0;
+        }
+        if ((int) ($row['mismatches'] ?? 0) > 0) {
+            throw new \FOSSBilling\Core\Exception\InformationException('A processed payment currency does not match its invoice and needs staff reconciliation.');
+        }
+
+        return round((float) ($row['processed_amount'] ?? 0.0) + (float) ($row['deferred_amount'] ?? 0.0), 2);
+    }
+
     public function existsByGatewayId(int $gatewayId): bool
     {
         return (bool) $this->createQueryBuilder('t')

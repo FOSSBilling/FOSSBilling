@@ -316,20 +316,16 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
         // Preflight the billing grants for the whole set before deleting
         // anything, so a combined deletion cannot remove add-ons and only
-        // then be refused on the parent. Targets sharing an invoice are
-        // evaluated together: co-targets must not hide each other's
-        // supplier products from the dependency check.
+        // then be refused on the parent. Every target is evaluated with
+        // the complete target set, matching the coordinated claim:
+        // co-targets must not hide each other's supplier products from
+        // the dependency check.
         $targets = array_merge($addons, [$order]);
-        $targetIdsByInvoice = [];
-        foreach ($targets as $target) {
-            if ($target->getUnpaidInvoiceId() !== null) {
-                $targetIdsByInvoice[$target->getUnpaidInvoiceId()][] = (int) $target->getId();
-            }
-        }
+        $targetIds = array_map(static fn (Order $target): int => (int) $target->getId(), $targets);
         foreach ($targets as $deletionTarget) {
             $linkedInvoiceId = $deletionTarget->getUnpaidInvoiceId();
             $linkedInvoice = $linkedInvoiceId !== null ? $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Invoice::class)->find($linkedInvoiceId) : null;
-            if ($linkedInvoiceId !== null && $linkedInvoice instanceof \Box\Mod\Invoice\Entity\Invoice && $linkedInvoice->getStatus() === \Box\Mod\Invoice\Entity\Invoice::STATUS_UNPAID && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId(), $targetIdsByInvoice[$linkedInvoiceId] ?? [])) {
+            if ($linkedInvoiceId !== null && $linkedInvoice instanceof \Box\Mod\Invoice\Entity\Invoice && $linkedInvoice->getStatus() === \Box\Mod\Invoice\Entity\Invoice::STATUS_UNPAID && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId(), $targetIds)) {
                 $this->checkPermissions('invoice', 'manage_invoices');
                 $this->checkPermissions('product', 'manage_promos');
 

@@ -1473,7 +1473,7 @@ test('admin mark as paid credits client balance for a deposit invoice with custo
     $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
     $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
     $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
-    $transactionRepo->shouldReceive('getProcessedSumsByInvoiceIds')->andReturn([]);
+    $transactionRepo->shouldReceive('getPaymentSumForInvoice')->andReturn(0.0);
     $creditRepo->shouldReceive('getSumsByInvoiceIds')->andReturn([]);
     $transactionRepo->shouldReceive('find')->once()->with(21)->andReturn($transactionModel);
     $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($invoiceItemRepo = Mockery::mock(InvoiceItemRepository::class));
@@ -11104,13 +11104,11 @@ test('getAmountPaid sums processed transactions and applied credit', function ()
 
     [$em] = invoiceItemEmAndRepo();
     $txRepo = Mockery::mock(TransactionRepository::class);
-    $txRepo->shouldReceive('getProcessedSumsByInvoiceIds')->once()->with([10])->andReturn([10 => 25.50]);
+    $txRepo->shouldReceive('getPaymentSumForInvoice')->once()->with(10)->andReturn(25.50);
     $creditRepo = Mockery::mock(InvoiceCreditRepository::class);
     $creditRepo->shouldReceive('getSumsByInvoiceIds')->once()->with([10])->andReturn([10 => 10.00]);
     $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
     $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo);
-    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
-    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
 
     $di = container();
     $di['em'] = $em;

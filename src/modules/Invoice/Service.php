@@ -3098,7 +3098,9 @@ class Service implements InjectionAwareInterface
      * What an invoice has received: processed payments, applied account
      * credit, and verified gateway receipts whose settlement is deferred
      * (still received/processing, e.g. held during an order deletion).
-     * The deferred receipts are already in the client's balance waiting
+     * Processed payments and deferred receipts are read together in one
+     * statement so a receipt replaying between reads cannot be missed;
+     * the deferred receipts are already in the client's balance waiting
      * on this invoice, so payment-facing balances must recognize them
      * even though replay eligibility keeps their transactions unprocessed.
      * Accounting callers that subtract receipt sums from processed
@@ -3107,11 +3109,10 @@ class Service implements InjectionAwareInterface
     public function getAmountPaid(Invoice $invoice): float
     {
         $id = (int) $invoice->getId();
-        $transactions = $this->getTransactionRepository()->getProcessedSumsByInvoiceIds([$id]);
+        $payments = $this->getTransactionRepository()->getPaymentSumForInvoice($id);
         $credits = $this->getInvoiceCreditRepository()->getSumsByInvoiceIds([$id]);
-        $deferredReceipts = $this->di['em']->getRepository(ClientBalance::class)->getDeferredGatewayReceiptSumForInvoice($id);
 
-        return round(($transactions[$id] ?? 0.0) + ($credits[$id] ?? 0.0) + $deferredReceipts, 2);
+        return round($payments + ($credits[$id] ?? 0.0), 2);
     }
 
     public function getBalanceDue(Invoice $invoice): float
@@ -5630,14 +5631,17 @@ class Service implements InjectionAwareInterface
             return false;
         }
 
-        // For a combined deletion every target leaves together, so all of
-        // them are excluded from what remains; checking one target at a
-        // time would let co-targets hide each other's dependencies.
+        // For a combined deletion every target leaves together, so all
+        // of them are excluded from what remains; checking one target at a
+        // time would let co-targets hide each other's dependencies. Only
+        // orders on this invoice can have supplied products to it.
         $excludedIds = array_values(array_unique(array_map(intval(...), [$deletedId, ...$alsoExcludedOrderIds])));
         $deletedProductIds = [];
         foreach ($excludedIds as $excludedId) {
             $excludedOrder = $excludedId === $deletedId ? $deletedOrder : $em->getRepository(Order::class)->find($excludedId);
-            if ($excludedOrder instanceof Order && $excludedOrder->getProductId() !== null) {
+            if ($excludedOrder instanceof Order
+                && (int) $excludedOrder->getUnpaidInvoiceId() === $invoiceId
+                && $excludedOrder->getProductId() !== null) {
                 $deletedProductIds[] = $excludedOrder->getProductId();
             }
         }
