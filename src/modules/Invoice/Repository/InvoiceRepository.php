@@ -14,6 +14,7 @@ namespace Box\Mod\Invoice\Repository;
 use Box\Mod\Client\Entity\Client;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
+use Box\Mod\Invoice\Entity\Transaction;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
@@ -373,7 +374,7 @@ class InvoiceRepository extends EntityRepository
             ->andWhere('i.dueAt IS NOT NULL')
             ->andWhere('DATE_DIFF(CURRENT_TIMESTAMP(), i.dueAt) > :days')
             // Nor an invoice whose bank debit is clearing: its orders are kept with it.
-            ->andWhere("NOT EXISTS (SELECT 1 FROM Box\\Mod\\Invoice\\Entity\\Transaction pp WHERE pp.invoice = i AND pp.status = 'received' AND pp.txnStatus = 'processing' AND pp.createdAt > :pending_since)")
+            ->andWhere('NOT EXISTS (SELECT 1 FROM ' . Transaction::class . " pp WHERE pp.invoice = i AND pp.status = 'received' AND pp.txnStatus = 'processing' AND pp.createdAt > :pending_since)")
             ->setParameter('status', Invoice::STATUS_UNPAID)
             ->setParameter('days', $days)
             ->setParameter('pending_since', new \DateTimeImmutable('-21 days'))
