@@ -110,7 +110,7 @@ class ClientRepository extends EntityRepository
         }
 
         if ($groupId) {
-            $qb->andWhere('EXISTS (SELECT 1 FROM Box\Mod\Client\Entity\ClientGroupMembership m WHERE m.client = c AND IDENTITY(m.clientGroup) = :group_id)')
+            $qb->andWhere('EXISTS (SELECT 1 FROM ' . \Box\Mod\Client\Entity\ClientGroupMembership::class . ' m WHERE m.client = c AND IDENTITY(m.clientGroup) = :group_id)')
                 ->setParameter('group_id', $groupId);
         }
 

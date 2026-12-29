@@ -309,7 +309,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $order_data = $orderService->toApiArray($order);
         $data = $this->toApiArray($model);
 
-        return $adapter->$method($data, $order_data, $params);
+        return $adapter->{$method}($data, $order_data, $params);
     }
 
     private function _getOrderService(Order $order): ServiceCustom

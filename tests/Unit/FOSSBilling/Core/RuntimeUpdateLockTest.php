@@ -207,7 +207,7 @@ test('stale marker takeover preserves its inode and excludes competing updaters'
         $owner = RuntimeLock::claimMarker($path, 600);
         expect(is_resource($owner))->toBeTrue()
             ->and(fstat($owner)['ino'])->toBe($original['ino']);
-        $contender = new Process([PHP_BINARY, '-r', 'require $argv[1]; $handle = FOSSBilling\Core\Update\RuntimeLock::claimMarker($argv[2], 600); echo is_resource($handle) ? "claimed" : "busy"; if (is_resource($handle)) { fclose($handle); }', PATH_ROOT . '/vendor/autoload.php', $path]);
+        $contender = new Process([PHP_BINARY, '-r', 'require $argv[1]; $handle = ' . RuntimeLock::class . '::claimMarker($argv[2], 600); echo is_resource($handle) ? "claimed" : "busy"; if (is_resource($handle)) { fclose($handle); }', PATH_ROOT . '/vendor/autoload.php', $path]);
         $contender->mustRun();
         expect($contender->getOutput())->toBe('busy');
         // Age alone must not let a second updater displace the live owner.

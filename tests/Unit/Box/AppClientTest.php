@@ -178,7 +178,7 @@ test('render() converts a Twig cache write failure into a report:false exception
 
     try {
         $app->triggerCacheWriteFailure(new RuntimeException($message));
-        expect(false)->toBeTrue('Expected a FOSSBilling\Core\Exception\InformationException to be thrown.');
+        expect(false)->toBeTrue('Expected a ' . FOSSBilling\Core\Exception\InformationException::class . ' to be thrown.');
     } catch (FOSSBilling\Core\Exception\InformationException $e) {
         expect($e->getCode())->toBe(5002)
             ->and(FOSSBilling\Core\Http\ErrorPage::getCodeInfo($e->getCode())['report'])->toBeFalse();

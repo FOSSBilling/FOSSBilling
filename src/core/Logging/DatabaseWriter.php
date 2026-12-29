@@ -43,7 +43,7 @@ class DatabaseWriter
         } catch (\Throwable $e) {
             // The database writer cannot use the application logger while it is
             // writing that logger, so retain PHP's last-resort error log here.
-            error_log(sprintf('[FOSSBilling\\Core\\Logging\\DatabaseWriter] writer failure: %s at %s:%d', $e->getMessage(), $e->getFile(), $e->getLine()));
+            error_log(sprintf('[' . self::class . '] writer failure: %s at %s:%d', $e->getMessage(), $e->getFile(), $e->getLine()));
         }
     }
 }
