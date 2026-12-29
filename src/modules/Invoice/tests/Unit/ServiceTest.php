@@ -2819,7 +2819,7 @@ test('typed invoice issue listener emails an unpaid invoice', function (): void 
     $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(14));
 });
 
-test('created invoice email includes the authenticated fallback route while the guest link is valid', function (): void {
+test('created invoice email includes guest and authenticated routes', function (): void {
     $invoice = createEntity(Invoice::class, ['id' => 17]);
     $invoice->setHashExpiresAt(new DateTimeImmutable('+1 hour'));
     $invoiceData = ['id' => 17, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
@@ -2833,8 +2833,7 @@ test('created invoice email includes the authenticated fallback route while the 
     $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
         && $email['code'] === 'mod_invoice_created'
         && $email['invoice'] === $invoiceData
-        && $email['invoice_url'] === 'https://billing.example/invoice'
-        && $email['guest_link_expired'] === false))->andReturn(true);
+        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
 
     $url = Mockery::mock(FOSSBilling\Core\Url::class);
     $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
@@ -2877,7 +2876,7 @@ test('editing an issued invoice does not bypass a held first notification', func
     expect($invoice->getIssueNotificationState())->toBe(2 | 8);
 });
 
-test('expired invoice link is rotated for the created email while keeping too-old links invalid', function (): void {
+test('expired invoice link is rotated for the created email', function (): void {
     $oldHash = str_repeat('c', 40);
     $invoice = createEntity(Invoice::class, ['id' => 15]);
     $invoice->setHash($oldHash)->setHashExpiresAt(new DateTimeImmutable('-1 day'));
@@ -2894,8 +2893,7 @@ test('expired invoice link is rotated for the created email while keeping too-ol
     $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
         && $email['code'] === 'mod_invoice_created'
         && $email['invoice']['hash'] !== $oldHash
-        && $email['invoice_url'] === 'https://billing.example/invoice'
-        && $email['guest_link_expired'] === false))->andReturn(true);
+        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
     $systemService = Mockery::mock(SystemService::class);
     $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn('30');
 

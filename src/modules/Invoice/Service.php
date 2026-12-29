@@ -722,7 +722,6 @@ class Service implements InjectionAwareInterface
                     }
                     $extraVars = [
                         'invoice_url' => $this->di['url']->link('invoice'),
-                        'guest_link_expired' => $this->isHashExpired($invoiceModel),
                     ];
                     $sent = false;
 
@@ -2258,7 +2257,7 @@ class Service implements InjectionAwareInterface
     }
 
     /** Deliver deferred checkout events at least once, serialized per invoice. */
-    public function notifyDeferredInvoiceIssued(Invoice $invoice, bool $retryCredit = false, bool $emailOnly = false, bool $ignoreNotBefore = false): void
+    public function notifyDeferredInvoiceIssued(Invoice $invoice, bool $retryCredit = false, bool $ignoreNotBefore = false): void
     {
         $connection = $this->di['em']->getConnection();
         $name = 'fb:invoice-issued:' . $invoice->getId();
@@ -2386,13 +2385,7 @@ class Service implements InjectionAwareInterface
 
                     continue;
                 }
-                $ignoreDeadline = $notBefore > $now;
-                if (!$dispatchComplete) {
-                    $this->notifyDeferredInvoiceIssued($invoice, true, false, $ignoreDeadline);
-
-                    continue;
-                }
-                $this->notifyDeferredInvoiceIssued($invoice, true, true, $ignoreDeadline);
+                $this->notifyDeferredInvoiceIssued($invoice, true, $notBefore > $now);
             } catch (\Throwable $e) {
                 $this->di['logger']->warning('Could not deliver deferred invoice issuance #{id}: {error}', ['id' => $invoiceId, 'error' => $e->getMessage()]);
                 if (!$this->di['em']->isOpen()) {
