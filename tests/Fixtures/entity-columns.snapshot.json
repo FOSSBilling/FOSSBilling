@@ -320,6 +320,7 @@
     "invoice.hash",
     "invoice.hash_expires_at",
     "invoice.id",
+    "invoice.issue_notification_not_before",
     "invoice.issue_notification_state",
     "invoice.issued",
     "invoice.notes",

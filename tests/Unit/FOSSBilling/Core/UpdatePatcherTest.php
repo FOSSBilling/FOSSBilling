@@ -4486,6 +4486,193 @@ test('syncPortableSchema heals and backfills a product_category table missing pr
     });
 });
 
+test('portable schema sync initializes expiry for legacy pending invoice notifications once', function (): void {
+    withNonMysqlDbDriver(function (): void {
+        $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+        FOSSBilling\Core\Doctrine\SchemaInstaller::createSchema($entityManager);
+        $now = date('Y-m-d H:i:s');
+        $extendingExpiry = (new DateTimeImmutable('+1 day'))->format('Y-m-d H:i:s');
+        $connection->insert('setting', ['param' => 'invoice_hash_lifetime_days', 'value' => '30', 'public' => 0, 'created_at' => $now, 'updated_at' => $now]);
+        foreach ([
+            1 => [1, null, str_repeat('a', 39) . '1'],
+            2 => [2, $extendingExpiry, str_repeat('b', 40)],
+            3 => [0, '2020-01-01 00:00:00', str_repeat('a', 39) . '3'],
+            4 => [5, '2020-01-01 00:00:00', str_repeat('a', 39) . '4'],
+            5 => [6, '2020-01-01 00:00:00', str_repeat('a', 39) . '5'],
+            6 => [9, '2020-01-01 00:00:00', str_repeat('a', 39) . '6'],
+            7 => [1, '2020-01-01 00:00:00', str_repeat('a', 39) . '7'],
+            8 => [2, '2099-01-01 00:00:00', str_repeat('c', 40)],
+        ] as $id => [$state, $hashExpiresAt, $hash]) {
+            $connection->insert('invoice', [
+                'id' => $id,
+                'status' => 'unpaid',
+                'issued' => 1,
+                'issue_notification_state' => $state,
+                'hash' => $hash,
+                'hash_expires_at' => $hashExpiresAt,
+            ]);
+        }
+
+        $patcher = new Patcher();
+        $patcher->setDi(new Pimple\Container(['em' => $entityManager, 'logger' => new Tests\Helpers\TestLogger()]));
+        $before = time();
+        $patcher->syncPortableSchema();
+
+        $expiries = $connection->fetchAllKeyValue('SELECT id, hash_expires_at FROM invoice ORDER BY id');
+        $hashes = $connection->fetchAllKeyValue('SELECT id, hash FROM invoice ORDER BY id');
+        $earliest = strtotime('+30 days', $before - 1);
+        $latest = strtotime('+30 days', time() + 1);
+        foreach ([1, 2, 8] as $id) {
+            $expiry = strtotime((string) $expiries[$id]);
+            expect($expiry)->toBeGreaterThanOrEqual($earliest)->toBeLessThanOrEqual($latest);
+        }
+        expect($hashes[1])->toBe(str_repeat('a', 39) . '1')
+            // Extending a live legacy credential rotates its hash instead.
+            ->and($hashes[2])->not->toBe(str_repeat('b', 40))
+            ->and($hashes[8])->toBe(str_repeat('c', 40))
+            ->and($expiries[3])->toBe('2020-01-01 00:00:00')
+            ->and($expiries[4])->toBe('2020-01-01 00:00:00')
+            ->and($expiries[5])->toBe('2020-01-01 00:00:00')
+            ->and($expiries[6])->toBe('2020-01-01 00:00:00')
+            // Expired legacy links stay expired until their notice is queued.
+            ->and($expiries[7])->toBe('2020-01-01 00:00:00')
+            ->and($connection->fetchOne("SELECT value FROM setting WHERE param = 'invoice_pending_notification_expiry_initialized'"))->toBe('1');
+
+        // The marker keeps later syncs from extending the compatibility expiry again.
+        $connection->executeStatement('UPDATE invoice SET hash_expires_at = ? WHERE id = 2', ['2099-06-01 00:00:00']);
+        $patcher->syncPortableSchema();
+        expect($connection->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = 2'))->toBe('2099-06-01 00:00:00');
+    });
+});
+
+test('pending notification expiry migration preserves NULL hashes while setting or shortening expiry', function (): void {
+    withNonMysqlDbDriver(function (): void {
+        $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+        FOSSBilling\Core\Doctrine\SchemaInstaller::createSchema($entityManager);
+        $now = date('Y-m-d H:i:s');
+        $connection->insert('setting', ['param' => 'invoice_hash_lifetime_days', 'value' => '30', 'public' => 0, 'created_at' => $now, 'updated_at' => $now]);
+        foreach ([
+            1 => [2, null],
+            2 => [1, (new DateTimeImmutable('+90 days'))->format('Y-m-d H:i:s')],
+        ] as $id => [$state, $hashExpiresAt]) {
+            $connection->insert('invoice', [
+                'id' => $id,
+                'status' => 'unpaid',
+                'issued' => 1,
+                'issue_notification_state' => $state,
+                'hash' => null,
+                'hash_expires_at' => $hashExpiresAt,
+            ]);
+        }
+
+        $patcher = new Patcher();
+        $patcher->setDi(new Pimple\Container(['em' => $entityManager, 'logger' => new Tests\Helpers\TestLogger()]));
+        $before = time();
+        $patcher->syncPortableSchema();
+
+        $rows = $connection->fetchAllAssociative('SELECT id, hash, hash_expires_at FROM invoice ORDER BY id');
+        $earliest = strtotime('+30 days', $before - 1);
+        $latest = strtotime('+30 days', time() + 1);
+        expect($rows)->toHaveCount(2);
+        foreach ($rows as $row) {
+            expect($row['hash'])->toBeNull();
+            $expiry = strtotime((string) $row['hash_expires_at']);
+            expect($expiry)->toBeGreaterThanOrEqual($earliest)->toBeLessThanOrEqual($latest);
+        }
+    });
+});
+
+test('pending notification expiry initialization matches runtime hash lifetime semantics', function (mixed $stored): void {
+    withNonMysqlDbDriver(function () use ($stored): void {
+        $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+        FOSSBilling\Core\Doctrine\SchemaInstaller::createSchema($entityManager);
+        if ($stored !== 'missing') {
+            $now = date('Y-m-d H:i:s');
+            $connection->insert('setting', ['param' => 'invoice_hash_lifetime_days', 'value' => $stored, 'public' => 0, 'created_at' => $now, 'updated_at' => $now]);
+        }
+        $connection->insert('invoice', [
+            'id' => 1,
+            'status' => 'unpaid',
+            'issued' => 1,
+            'issue_notification_state' => 2,
+            'hash' => str_repeat('b', 40),
+            'hash_expires_at' => '2099-01-01 00:00:00',
+        ]);
+
+        $patcher = new Patcher();
+        $patcher->setDi(new Pimple\Container(['em' => $entityManager, 'logger' => new Tests\Helpers\TestLogger()]));
+        $before = time();
+        $patcher->syncPortableSchema();
+
+        $expiry = $connection->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = 1');
+        if ($stored === 'missing') {
+            $timestamp = strtotime((string) $expiry);
+            expect($timestamp)->toBeGreaterThanOrEqual(strtotime('+90 days', $before - 1))
+                ->toBeLessThanOrEqual(strtotime('+90 days', time() + 1));
+        } else {
+            expect($expiry)->toBeNull();
+        }
+    });
+})->with([
+    'zero' => ['0'],
+    'empty' => [''],
+    'null' => [null],
+    'missing' => ['missing'],
+]);
+
+test('patch 165 initializes legacy pending notification expiry after adding its column', function (): void {
+    withNonMysqlDbDriver(function (): void {
+        $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $connection->executeStatement('CREATE TABLE setting (param TEXT, value TEXT, public INTEGER, created_at TEXT, updated_at TEXT)');
+        $connection->executeStatement('CREATE TABLE invoice (id INTEGER PRIMARY KEY, issue_notification_state INTEGER DEFAULT 0, hash TEXT, hash_expires_at TEXT)');
+        $now = date('Y-m-d H:i:s');
+        $connection->insert('setting', ['param' => 'invoice_hash_lifetime_days', 'value' => '30', 'public' => 0, 'created_at' => $now, 'updated_at' => $now]);
+        $connection->insert('invoice', ['id' => 1, 'issue_notification_state' => 2, 'hash_expires_at' => '2099-01-01 00:00:00']);
+        $connection->insert('invoice', ['id' => 2, 'issue_notification_state' => 2, 'hash_expires_at' => '2020-01-01 00:00:00']);
+
+        $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+        $patcher = new Patcher();
+        $patcher->setDi(new Pimple\Container([
+            'em' => $entityManager,
+            'pdo' => $connection->getNativeConnection(),
+            'logger' => new Tests\Helpers\TestLogger(),
+        ]));
+
+        (new FOSSBilling\Core\Update\Patch\Patch165())->apply($patcher);
+
+        expect($connection->createSchemaManager()->introspectTableByUnquotedName('invoice')->hasColumn('issue_notification_not_before'))->toBeTrue()
+            ->and((string) $connection->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = 1'))->not->toBe('2099-01-01 00:00:00')
+            ->and($connection->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = 2'))->toBe('2020-01-01 00:00:00')
+            ->and($connection->fetchOne("SELECT value FROM setting WHERE param = 'invoice_pending_notification_expiry_initialized'"))->toBe('1');
+    });
+});
+
+test('patch 165 rolls back the PDO expiry stamp when the one-time marker fails', function (): void {
+    withNonMysqlDbDriver(function (): void {
+        $pdo = new PDO('sqlite::memory:');
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $pdo->exec('CREATE TABLE setting (param TEXT, value TEXT, public INTEGER, created_at TEXT, updated_at TEXT)');
+        $pdo->exec('CREATE TABLE invoice (id INTEGER PRIMARY KEY, issue_notification_state INTEGER DEFAULT 0, hash TEXT, hash_expires_at TEXT)');
+        $pdo->exec("INSERT INTO setting (param, value, public) VALUES ('invoice_hash_lifetime_days', '30', 0)");
+        $pdo->exec("INSERT INTO invoice (id, issue_notification_state, hash_expires_at) VALUES (1, 2, '2099-01-01 00:00:00')");
+        $pdo->exec("CREATE TRIGGER fail_marker BEFORE INSERT ON setting WHEN NEW.param = 'invoice_pending_notification_expiry_initialized' BEGIN SELECT RAISE(ABORT, 'marker failure'); END");
+
+        $patcher = new Patcher();
+        $patcher->setDi(new Pimple\Container(['pdo' => $pdo, 'logger' => new Tests\Helpers\TestLogger()]));
+        expect(fn () => (new FOSSBilling\Core\Update\Patch\Patch165())->apply($patcher))->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+        expect($pdo->query('SELECT hash_expires_at FROM invoice WHERE id = 1')->fetchColumn())->toBe('2099-01-01 00:00:00')
+            ->and((int) $pdo->query("SELECT COUNT(*) FROM setting WHERE param = 'invoice_pending_notification_expiry_initialized'")->fetchColumn())->toBe(0);
+
+        $pdo->exec('DROP TRIGGER fail_marker');
+        (new FOSSBilling\Core\Update\Patch\Patch165())->apply($patcher);
+        expect($pdo->query('SELECT hash_expires_at FROM invoice WHERE id = 1')->fetchColumn())->not->toBe('2099-01-01 00:00:00')
+            ->and($pdo->query("SELECT COUNT(*) FROM setting WHERE param = 'invoice_pending_notification_expiry_initialized'")->fetchColumn())->toBe(1);
+    });
+});
+
 test('JSON migration bootstrap probe retries after database errors', function (string $stage): void {
     $failure = new class('Database unavailable') extends RuntimeException implements Doctrine\DBAL\Exception {};
     $em = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
@@ -4931,10 +5118,11 @@ test('a transient approval inspection failure stops additive sync and preserves 
 
 test('installations at the latest main migration still receive every Phase B and C migration', function (): void {
     $patches = (new ReflectionMethod(Patcher::class, 'getPatches'))->invoke(new Patcher(), 149);
-    expect(array_keys($patches))->toBe(range(150, 165))
+    expect(array_keys($patches))->toBe(range(150, 166))
         ->and($patches[150][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch150::class)
         ->and($patches[164][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch164::class)
-        ->and($patches[165][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch165::class);
+        ->and($patches[165][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch165::class)
+        ->and($patches[166][0])->toBeInstanceOf(FOSSBilling\Core\Update\Patch\Patch166::class);
     $patcher = Mockery::mock(Patcher::class);
     $patcher->shouldReceive('tableExists')->once()->with('client_order_cancel_request')->andReturnFalse();
     $patcher->shouldReceive('executeSql')->once()->withArgs(fn (string $sql): bool => str_contains($sql, 'CREATE TABLE `client_order_cancel_request`') && str_contains($sql, 'CHARSET=utf8mb4'));

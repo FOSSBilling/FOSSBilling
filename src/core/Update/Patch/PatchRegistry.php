@@ -150,5 +150,6 @@ final class PatchRegistry
         163 => Patch163::class,
         164 => Patch164::class,
         165 => Patch165::class,
+        166 => Patch166::class,
     ];
 }

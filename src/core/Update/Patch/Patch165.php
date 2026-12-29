@@ -14,8 +14,10 @@ class Patch165 implements PatchInterface
 {
     public function apply(Patcher $patcher): void
     {
-        if (!$patcher->tableHasColumn('tld', 'additional_fields')) {
-            $patcher->executeSql('ALTER TABLE `tld` ADD COLUMN `additional_fields` JSON DEFAULT NULL');
+        if (!$patcher->tableHasColumn('invoice', 'issue_notification_not_before')) {
+            $patcher->executeSql('ALTER TABLE `invoice` ADD COLUMN `issue_notification_not_before` DATETIME NULL');
         }
+
+        $patcher->initializePendingInvoiceNotificationExpiry();
     }
 }
