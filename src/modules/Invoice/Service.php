@@ -706,19 +706,41 @@ class Service implements InjectionAwareInterface
                     && ($invoice['status'] ?? null) === Invoice::STATUS_UNPAID
                     && isset($invoice['client']['id'])
                 ) {
-                    if ($this->isHashExpired($invoiceModel)
-                        && $this->rotateExpiredInvoiceHash($invoiceModel)
-                    ) {
-                        // Rotating leaves the old expired link invalid while
-                        // restoring a payable link for non-account recipients.
+                    $originalHash = $invoiceModel->getHash();
+                    $originalExpiry = $invoiceModel->getHashExpiresAt();
+                    $rotated = false;
+                    if ($this->isHashExpired($invoiceModel)) {
+                        // Throw on policy read failure so the notice stays
+                        // pending and can be retried instead of being
+                        // acknowledged with an unusable link.
+                        $expiration = $this->computeHashExpiration();
+                        $invoiceModel->setHash(bin2hex(random_bytes(random_int(15, 30))));
+                        $invoiceModel->setHashExpiresAt($expiration);
                         $invoice['hash'] = $invoiceModel->getHash();
-                        $invoice['hash_expires_at'] = DateTimeFormat::format($invoiceModel->getHashExpiresAt());
+                        $invoice['hash_expires_at'] = DateTimeFormat::format($expiration);
+                        $rotated = true;
                     }
                     $extraVars = [
                         'invoice_url' => $this->di['url']->link('invoice'),
                         'guest_link_expired' => $this->isHashExpired($invoiceModel),
                     ];
-                    $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id'], $extraVars);
+                    $sent = false;
+
+                    try {
+                        $sent = $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id'], $extraVars);
+                    } finally {
+                        if ($rotated && !$sent) {
+                            $invoiceModel->setHash($originalHash);
+                            $invoiceModel->setHashExpiresAt($originalExpiry);
+                            if ($this->di['em']->isOpen()) {
+                                $this->di['em']->flush();
+                            }
+                        }
+                    }
+                    if ($rotated && $sent && !$event->retryOnFailure) {
+                        $this->di['em']->persist($invoiceModel);
+                        $this->di['em']->flush();
+                    }
                 }
                 if ($event->retryOnFailure) {
                     $invoiceModel->setIssueNotificationState($invoiceModel->getIssueNotificationState() | 4);
@@ -773,7 +795,7 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    private function sendInvoiceEmail(Invoice $invoice, array $invoiceData, string $templateCode, ?int $clientId = null, array $extraVars = []): void
+    private function sendInvoiceEmail(Invoice $invoice, array $invoiceData, string $templateCode, ?int $clientId = null, array $extraVars = []): bool
     {
         $email = [
             'to_client' => $clientId ?? $invoice->getClientId(),
@@ -787,7 +809,7 @@ class Service implements InjectionAwareInterface
             $email['attachment'] = $attachment;
         }
 
-        $this->di['mod_service']('email')->sendTemplate($email);
+        return $this->di['mod_service']('email')->sendTemplate($email) !== false;
     }
 
     /**
@@ -2061,7 +2083,7 @@ class Service implements InjectionAwareInterface
             // with the draft's stale guest-link expiration.
             $this->recordJournalEvent($invoice, InvoiceEvent::TYPE_ISSUED);
             if ($freshlyIssued) {
-                $this->extendInvoiceHashLifetime($invoice, true);
+                $this->extendInvoiceHashLifetime($invoice, true, true);
             }
 
             return true;
@@ -7664,7 +7686,7 @@ class Service implements InjectionAwareInterface
      * hash is empty or in a legacy format by generating a fresh modern
      * hash. Called when an admin re-sends an invoice or payment reminder.
      */
-    public function extendInvoiceHashLifetime(Invoice $invoice, bool $skipOnReadFailure = false): void
+    public function extendInvoiceHashLifetime(Invoice $invoice, bool $skipOnReadFailure = false, bool $replaceExtendedCredential = false): void
     {
         try {
             $expiration = $this->computeHashExpiration();
@@ -7682,33 +7704,19 @@ class Service implements InjectionAwareInterface
 
         $hash = $invoice->getHash();
         $isModern = is_string($hash) && preg_match('/^[a-f0-9]{30,60}$/', $hash) === 1;
-        if (!$isModern) {
+        $currentExpiry = $invoice->getHashExpiresAt();
+        $extendsCredential = $replaceExtendedCredential
+            && $currentExpiry !== null
+            && ($expiration === null || $expiration > $currentExpiry);
+        if (!$isModern
+            || ($replaceExtendedCredential && $this->isHashExpired($invoice))
+            || $extendsCredential
+        ) {
             $invoice->setHash(bin2hex(random_bytes(random_int(15, 30))));
         }
         $invoice->setHashExpiresAt($expiration);
         $this->di['em']->persist($invoice);
         $this->di['em']->flush();
-    }
-
-    private function rotateExpiredInvoiceHash(Invoice $invoice): bool
-    {
-        try {
-            $expiration = $this->computeHashExpiration();
-        } catch (\Throwable $e) {
-            $this->di['logger']->warning(
-                'Could not rotate expired invoice link for invoice #{id}: {error}',
-                ['id' => $invoice->getId(), 'error' => $e->getMessage()]
-            );
-
-            return false;
-        }
-
-        $invoice->setHash(bin2hex(random_bytes(random_int(15, 30))));
-        $invoice->setHashExpiresAt($expiration);
-        $this->di['em']->persist($invoice);
-        $this->di['em']->flush();
-
-        return true;
     }
 
     /**

@@ -4492,22 +4492,24 @@ test('portable schema sync initializes expiry for legacy pending invoice notific
         $entityManager = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
         FOSSBilling\Core\Doctrine\SchemaInstaller::createSchema($entityManager);
         $now = date('Y-m-d H:i:s');
+        $extendingExpiry = (new DateTimeImmutable('+1 day'))->format('Y-m-d H:i:s');
         $connection->insert('setting', ['param' => 'invoice_hash_lifetime_days', 'value' => '30', 'public' => 0, 'created_at' => $now, 'updated_at' => $now]);
         foreach ([
-            1 => [1, null],
-            2 => [2, '2099-01-01 00:00:00'],
-            3 => [0, '2020-01-01 00:00:00'],
-            4 => [5, '2020-01-01 00:00:00'],
-            5 => [6, '2020-01-01 00:00:00'],
-            6 => [9, '2020-01-01 00:00:00'],
-            7 => [1, '2020-01-01 00:00:00'],
-        ] as $id => [$state, $hashExpiresAt]) {
+            1 => [1, null, str_repeat('a', 39) . '1'],
+            2 => [2, $extendingExpiry, str_repeat('b', 40)],
+            3 => [0, '2020-01-01 00:00:00', str_repeat('a', 39) . '3'],
+            4 => [5, '2020-01-01 00:00:00', str_repeat('a', 39) . '4'],
+            5 => [6, '2020-01-01 00:00:00', str_repeat('a', 39) . '5'],
+            6 => [9, '2020-01-01 00:00:00', str_repeat('a', 39) . '6'],
+            7 => [1, '2020-01-01 00:00:00', str_repeat('a', 39) . '7'],
+            8 => [2, '2099-01-01 00:00:00', str_repeat('c', 40)],
+        ] as $id => [$state, $hashExpiresAt, $hash]) {
             $connection->insert('invoice', [
                 'id' => $id,
                 'status' => 'unpaid',
                 'issued' => 1,
                 'issue_notification_state' => $state,
-                'hash' => str_repeat('a', 39) . $id,
+                'hash' => $hash,
                 'hash_expires_at' => $hashExpiresAt,
             ]);
         }
@@ -4518,13 +4520,18 @@ test('portable schema sync initializes expiry for legacy pending invoice notific
         $patcher->syncPortableSchema();
 
         $expiries = $connection->fetchAllKeyValue('SELECT id, hash_expires_at FROM invoice ORDER BY id');
+        $hashes = $connection->fetchAllKeyValue('SELECT id, hash FROM invoice ORDER BY id');
         $earliest = strtotime('+30 days', $before - 1);
         $latest = strtotime('+30 days', time() + 1);
-        foreach ([1, 2] as $id) {
+        foreach ([1, 2, 8] as $id) {
             $expiry = strtotime((string) $expiries[$id]);
             expect($expiry)->toBeGreaterThanOrEqual($earliest)->toBeLessThanOrEqual($latest);
         }
-        expect($expiries[3])->toBe('2020-01-01 00:00:00')
+        expect($hashes[1])->toBe(str_repeat('a', 39) . '1')
+            // Extending a live legacy credential rotates its hash instead.
+            ->and($hashes[2])->not->toBe(str_repeat('b', 40))
+            ->and($hashes[8])->toBe(str_repeat('c', 40))
+            ->and($expiries[3])->toBe('2020-01-01 00:00:00')
             ->and($expiries[4])->toBe('2020-01-01 00:00:00')
             ->and($expiries[5])->toBe('2020-01-01 00:00:00')
             ->and($expiries[6])->toBe('2020-01-01 00:00:00')
@@ -4533,9 +4540,9 @@ test('portable schema sync initializes expiry for legacy pending invoice notific
             ->and($connection->fetchOne("SELECT value FROM setting WHERE param = 'invoice_pending_notification_expiry_initialized'"))->toBe('1');
 
         // The marker keeps later syncs from extending the compatibility expiry again.
-        $connection->executeStatement('UPDATE invoice SET hash_expires_at = ? WHERE id = 2', ['2021-01-01 00:00:00']);
+        $connection->executeStatement('UPDATE invoice SET hash_expires_at = ? WHERE id = 2', ['2099-06-01 00:00:00']);
         $patcher->syncPortableSchema();
-        expect($connection->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = 2'))->toBe('2021-01-01 00:00:00');
+        expect($connection->fetchOne('SELECT hash_expires_at FROM invoice WHERE id = 2'))->toBe('2099-06-01 00:00:00');
     });
 });
 
@@ -4582,7 +4589,7 @@ test('patch 165 initializes legacy pending notification expiry after adding its 
     withNonMysqlDbDriver(function (): void {
         $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $connection->executeStatement('CREATE TABLE setting (param TEXT, value TEXT, public INTEGER, created_at TEXT, updated_at TEXT)');
-        $connection->executeStatement('CREATE TABLE invoice (id INTEGER PRIMARY KEY, issue_notification_state INTEGER DEFAULT 0, hash_expires_at TEXT)');
+        $connection->executeStatement('CREATE TABLE invoice (id INTEGER PRIMARY KEY, issue_notification_state INTEGER DEFAULT 0, hash TEXT, hash_expires_at TEXT)');
         $now = date('Y-m-d H:i:s');
         $connection->insert('setting', ['param' => 'invoice_hash_lifetime_days', 'value' => '30', 'public' => 0, 'created_at' => $now, 'updated_at' => $now]);
         $connection->insert('invoice', ['id' => 1, 'issue_notification_state' => 2, 'hash_expires_at' => '2099-01-01 00:00:00']);
@@ -4610,7 +4617,7 @@ test('patch 165 rolls back the PDO expiry stamp when the one-time marker fails',
         $pdo = new PDO('sqlite::memory:');
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $pdo->exec('CREATE TABLE setting (param TEXT, value TEXT, public INTEGER, created_at TEXT, updated_at TEXT)');
-        $pdo->exec('CREATE TABLE invoice (id INTEGER PRIMARY KEY, issue_notification_state INTEGER DEFAULT 0, hash_expires_at TEXT)');
+        $pdo->exec('CREATE TABLE invoice (id INTEGER PRIMARY KEY, issue_notification_state INTEGER DEFAULT 0, hash TEXT, hash_expires_at TEXT)');
         $pdo->exec("INSERT INTO setting (param, value, public) VALUES ('invoice_hash_lifetime_days', '30', 0)");
         $pdo->exec("INSERT INTO invoice (id, issue_notification_state, hash_expires_at) VALUES (1, 2, '2099-01-01 00:00:00')");
         $pdo->exec("CREATE TRIGGER fail_marker BEFORE INSERT ON setting WHEN NEW.param = 'invoice_pending_notification_expiry_initialized' BEGIN SELECT RAISE(ABORT, 'marker failure'); END");

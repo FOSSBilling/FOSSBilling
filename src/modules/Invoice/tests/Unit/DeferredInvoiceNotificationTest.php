@@ -755,6 +755,23 @@ test('issuance commits and preserves the existing link expiry when the lifetime 
         ->and($row['hash_expires_at'])->toBe($existingExpiry->format('Y-m-d H:i:s'));
 });
 
+test('first issuance rotates an expired draft link instead of extending it in place', function (): void {
+    [, $em, $client] = receiptTestContext();
+    $oldHash = str_repeat('c', 40);
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)
+        ->setNr('42')->setHash($oldHash)->setHashExpiresAt(new DateTimeImmutable('-1 day'));
+    $em->persist($invoice);
+    $em->flush();
+    $service = firstIssuanceTestService($em, true, function (string $key, mixed $default = null): mixed {
+        return $key === 'invoice_auto_issue' ? true : ($key === 'invoice_hash_lifetime_days' ? '30' : $default);
+    });
+
+    expect($service->issueInvoice($invoice, ['use_credits' => false, 'defer_issue_event' => true]))->toBeTrue();
+    $row = $em->getConnection()->fetchAssociative('SELECT hash, hash_expires_at FROM invoice WHERE id = ?', [$invoice->getId()]);
+    expect($row['hash'])->not->toBe($oldHash)
+        ->and(strtotime((string) $row['hash_expires_at']))->toBeGreaterThan(time());
+});
+
 test('unresolved renewal hold rechecks the policy after a failed release', function (): void {
     [, $em, $client] = receiptTestContext();
     $anchor = new DateTimeImmutable('tomorrow 00:00');

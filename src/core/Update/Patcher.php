@@ -714,7 +714,8 @@ class Patcher implements InjectionAwareInterface
      * policy's expiry stamped here; missing/legacy hashes are regenerated
      * with an expiry by ensureValidHash() on their next read. Links that have
      * already expired are left expired and are rotated only when their notice
-     * is actually queued.
+     * is actually queued; any update that would extend a live link rotates its
+     * hash instead of extending the existing credential.
      */
     public function initializePendingInvoiceNotificationExpiry(): void
     {
@@ -731,12 +732,19 @@ class Patcher implements InjectionAwareInterface
             }
 
             $expires = $this->computeHashExpiration($this->fetchSettingValue('invoice_hash_lifetime_days', $connection));
-            $now = date('Y-m-d H:i:s');
+            $now = time();
             $connection->transactional(function (\Doctrine\DBAL\Connection $connection) use ($marker, $expires, $now): void {
-                $connection->executeStatement(
-                    'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2) AND (hash_expires_at IS NULL OR hash_expires_at >= :now)',
-                    ['expires' => $expires, 'now' => $now]
-                );
+                $rows = $connection->fetchAllAssociative('SELECT id, hash, hash_expires_at FROM invoice WHERE issue_notification_state IN (1, 2)');
+                foreach ($rows as $row) {
+                    $update = $this->resolvePendingNotificationExpiryUpdate($row, $expires, $now);
+                    if ($update === null) {
+                        continue;
+                    }
+                    $connection->executeStatement(
+                        'UPDATE invoice SET hash = :hash, hash_expires_at = :expires WHERE id = :id',
+                        ['hash' => $update['hash'], 'expires' => $update['expires'], 'id' => (int) $row['id']]
+                    );
+                }
                 $this->insertPrivateSetting($marker, '1', $connection);
             });
 
@@ -758,10 +766,19 @@ class Patcher implements InjectionAwareInterface
         $pdo->beginTransaction();
 
         try {
-            $this->executeSql(
-                'UPDATE invoice SET hash_expires_at = :expires WHERE issue_notification_state IN (1, 2) AND (hash_expires_at IS NULL OR hash_expires_at >= :now)',
-                ['expires' => $this->computeInvoiceHashExpiration(), 'now' => date('Y-m-d H:i:s')]
-            );
+            $expires = $this->computeInvoiceHashExpiration();
+            $now = time();
+            $rows = $pdo->query('SELECT id, hash, hash_expires_at FROM invoice WHERE issue_notification_state IN (1, 2)')->fetchAll(\PDO::FETCH_ASSOC);
+            foreach ($rows as $row) {
+                $update = $this->resolvePendingNotificationExpiryUpdate($row, $expires, $now);
+                if ($update === null) {
+                    continue;
+                }
+                $this->executeSql(
+                    'UPDATE invoice SET hash = :hash, hash_expires_at = :expires WHERE id = :id',
+                    ['hash' => $update['hash'], 'expires' => $update['expires'], 'id' => (int) $row['id']]
+                );
+            }
             $this->insertPrivateSetting($marker, '1');
             $pdo->commit();
         } catch (\Throwable $e) {
@@ -771,6 +788,34 @@ class Patcher implements InjectionAwareInterface
 
             throw $e;
         }
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     *
+     * @return array{hash: string, expires: ?string}|null
+     */
+    private function resolvePendingNotificationExpiryUpdate(array $row, ?string $expires, int $now): ?array
+    {
+        $current = $row['hash_expires_at'] ?? null;
+        $currentTimestamp = ($current === null || $current === '') ? null : strtotime((string) $current);
+        if ($currentTimestamp !== null && $currentTimestamp < $now) {
+            return null;
+        }
+
+        $newTimestamp = $expires === null ? null : strtotime($expires);
+        $hash = (string) ($row['hash'] ?? '');
+        if ($currentTimestamp === null) {
+            return $newTimestamp === null ? null : ['hash' => $hash, 'expires' => $expires];
+        }
+
+        if ($newTimestamp !== null && $newTimestamp <= $currentTimestamp) {
+            return $newTimestamp === $currentTimestamp ? null : ['hash' => $hash, 'expires' => $expires];
+        }
+
+        // Never extend an existing legacy credential in place: rotate it so
+        // holders of the old hash cannot retain access beyond its old cutoff.
+        return ['hash' => bin2hex(random_bytes(random_int(15, 30))), 'expires' => $expires];
     }
 
     public function getTableColumns(string $table): array

@@ -2924,9 +2924,11 @@ test('expired invoice link is rotated for the created email while keeping too-ol
     expect($invoice->getHash())->not->toBe($oldHash);
 });
 
-test('expired invoice link uses the authenticated route when it cannot be rotated', function (): void {
+test('expired invoice notice stays unqueued when the link policy cannot be read', function (): void {
+    $oldHash = str_repeat('d', 40);
+    $oldExpiry = new DateTimeImmutable('-1 day');
     $invoice = createEntity(Invoice::class, ['id' => 19]);
-    $invoice->setHashExpiresAt(new DateTimeImmutable('-1 day'));
+    $invoice->setHash($oldHash)->setHashExpiresAt($oldExpiry);
     $invoiceData = ['id' => 19, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
 
     $invoiceRepository = Mockery::mock(InvoiceRepository::class);
@@ -2937,13 +2939,50 @@ test('expired invoice link uses the authenticated route when it cannot be rotate
     $em->shouldNotReceive('flush');
 
     $emailService = Mockery::mock(EmailService::class);
-    $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
-        && $email['code'] === 'mod_invoice_created'
-        && $email['invoice'] === $invoiceData
-        && $email['invoice_url'] === 'https://billing.example/invoice'
-        && $email['guest_link_expired'] === true))->andReturn(true);
+    $emailService->shouldNotReceive('sendTemplate');
     $systemService = Mockery::mock(SystemService::class);
     $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andThrow(new RuntimeException('settings unavailable'));
+
+    $url = Mockery::mock(FOSSBilling\Core\Url::class);
+    $url->shouldNotReceive('link');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+    $service->shouldNotReceive('withBillingRecipient');
+    $service->shouldNotReceive('getInvoicePdfAttachment');
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService, 'system' => $systemService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(19));
+
+    expect($invoice->getHash())->toBe($oldHash)
+        ->and($invoice->getHashExpiresAt()?->format('Y-m-d H:i:s'))->toBe($oldExpiry->format('Y-m-d H:i:s'));
+});
+
+test('expired invoice link rotation is rolled back when no message is queued', function (): void {
+    $oldHash = str_repeat('e', 40);
+    $oldExpiry = new DateTimeImmutable('-1 day');
+    $invoice = createEntity(Invoice::class, ['id' => 20]);
+    $invoice->setHash($oldHash)->setHashExpiresAt($oldExpiry);
+    $invoiceData = ['id' => 20, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(20)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+    $em->shouldReceive('isOpen')->once()->andReturnTrue();
+    $em->shouldReceive('flush')->once();
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once()->andReturn(false);
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn('30');
 
     $url = Mockery::mock(FOSSBilling\Core\Url::class);
     $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
@@ -2961,7 +3000,10 @@ test('expired invoice link uses the authenticated route when it cannot be rotate
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
 
-    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(19));
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(20));
+
+    expect($invoice->getHash())->toBe($oldHash)
+        ->and($invoice->getHashExpiresAt()?->format('Y-m-d H:i:s'))->toBe($oldExpiry->format('Y-m-d H:i:s'));
 });
 
 test('created invoice email respects or bypasses the held deadline by event flag', function (bool $ignoreNotBefore): void {
