@@ -891,8 +891,8 @@ test('legacy bundled orders created a second apart keep their free domain linkag
         ['order' => $hosting, 'price' => 100],
         ['order' => $domain, 'price' => 11.99],
     ], $domain, 11.99);
-    // Checkout persists each order separately, so a valid tokenless pair
-    // can cross a second boundary.
+    // Checkout persists each order separately, so a valid pre-stamping
+    // pair can cross a second boundary.
     $connection->executeStatement("UPDATE client_order SET created_at = '2026-01-01 10:00:00' WHERE id = ?", [$hosting->getId()]);
     $connection->executeStatement("UPDATE client_order SET created_at = '2026-01-01 10:00:01' WHERE id = ?", [$domain->getId()]);
 
