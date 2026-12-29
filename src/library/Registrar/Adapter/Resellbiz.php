@@ -21,6 +21,12 @@ class Registrar_Adapter_Resellbiz extends Registrar_Adapter_Resellerclub
     }
 
     #[Override]
+    protected function getRegistrarName(): string
+    {
+        return 'Resell.biz';
+    }
+
+    #[Override]
     public static function getConfig(): array
     {
         return [
