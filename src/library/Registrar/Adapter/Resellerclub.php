@@ -14,7 +14,7 @@ declare(strict_types=1);
  */
 
 use Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface;
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 class Registrar_Adapter_Resellerclub extends Registrar_AdapterAbstract
 {
@@ -630,11 +630,11 @@ class Registrar_Adapter_Resellerclub extends Registrar_AdapterAbstract
                 $this->getLog()->debug('API REQUEST: ' . $callUrl . '?' . $this->_formatParams($this->_redactAuthParams($params)));
             }
             $this->getLog()->info('API RESULT: ' . $result->getContent(false));
-        } catch (HttpExceptionInterface $error) {
-            $e = new Registrar_Exception("HttpClientException: {$error->getMessage()}.");
-            $this->getLog()->error($e->getMessage());
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $this->redactSecrets($error->getMessage()));
+            $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
 
-            throw $e;
+            throw new Registrar_Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         $content = $result->getContent(false);

@@ -206,6 +206,14 @@ abstract class Registrar_AdapterAbstract
     abstract public function unlock(Registrar_Domain $domain);
 
     /**
+     * HTTP client exception messages quote the request URL, credentials included.
+     */
+    protected function redactSecrets(string $text): string
+    {
+        return preg_replace('/\b(api-?key|auth-userid)=[^&"\s]*/i', '$1=***REDACTED***', $text) ?? 'Message redacted';
+    }
+
+    /**
      * Sets the logger object to use for logging messages.
      *
      * @param Psr\Log\LoggerInterface $log the logger object to use
