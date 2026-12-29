@@ -1055,6 +1055,104 @@ test('setup line remapping preserves config saved concurrently through another m
         ->and($reloaded->getConfig()['setup_invoice_item_id'])->toBe($copiedItem->getId());
 });
 
+test('deleting an unrelated order leaves a promotion whose requirement was never met intact', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $missingProduct = dependentDiscountProduct($em, 'X', 'product');
+    $gateProduct = dependentDiscountProduct($em, 'GATE', 'product');
+    $prizeProduct = dependentDiscountProduct($em, 'PRIZE', 'product');
+    // The promotion requires product X, but neither order on the invoice
+    // is for X (e.g. staff applied it to an unpaid invoice): deleting the
+    // unrelated gate order must not release it.
+    $promo = dependentDiscountPromo($em, 'PRIZE100', [(int) $missingProduct->getId()]);
+
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId(), 'Price' => 50, 'Title' => 'GATE']);
+    $prize = dependentDiscountOrder($em, [
+        'ProductId' => $prizeProduct->getId(), 'Price' => 80, 'Title' => 'PRIZE',
+        'Discount' => 80, 'PromoId' => $promo->getId(), 'PromoUsed' => 1,
+    ]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 50],
+        ['order' => $prize, 'price' => 80],
+    ], $prize, 80);
+    $redemption = dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+
+    expect($context['service']->deleteFromOrder($gate))->toBeTrue();
+
+    $em->clear();
+    expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(80.0)
+        ->and($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED)
+        ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-80.0);
+});
+
+test('a combined deletion refuses as a whole when a target link committed after loading', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
+    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
+    $dummyProduct = dependentDiscountProduct($em, 'Dummy', 'product');
+
+    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
+    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
+
+    // The parent entity is already managed with no invoice link when the
+    // link commits behind its back, as after the admin endpoint loaded it.
+    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
+    $dummy = dependentDiscountOrder($em, ['ProductId' => $dummyProduct->getId(), 'Price' => 100, 'Title' => 'Dummy']);
+    $parentInvoice = dependentDiscountInvoice($em, [['order' => $dummy, 'price' => 100]]);
+    $connection->executeStatement('UPDATE client_order SET unpaid_invoice_id = ? WHERE id = ?', [$parentInvoice->getId(), $parent->getId()]);
+
+    $gateway = (new PayGateway())->setGateway('Stripe');
+    $em->persist($gateway);
+    $em->flush();
+    $em->persist((new Transaction())->setInvoice($parentInvoice)->setGateway($gateway)
+        ->setAmount('100.00')->setCurrency('USD')
+        ->setStatus(Transaction::STATUS_RECEIVED)->setTxnStatus('processing'));
+    $em->flush();
+
+    $addonId = $addon->getId();
+    $parentId = $parent->getId();
+
+    expect(fn () => $context['service']->deleteFromOrderSet([$addon, $parent], false, true))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'being processed');
+
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $addonId))->not->toBeNull()
+        ->and($em->find(Order::class, $parentId))->not->toBeNull();
+});
+
+test('a combined deletion is refused as a whole when a target deletion was interrupted', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
+    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
+
+    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
+    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
+
+    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
+    dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]);
+
+    $addonId = $addon->getId();
+    $parentId = $parent->getId();
+    Box\Mod\Order\DeletionRecovery::setState($connection, (int) $parentId, Box\Mod\Order\DeletionRecovery::STARTED);
+
+    expect(fn () => $context['service']->deleteFromOrderSet([$addon, $parent]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'interrupted');
+
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $addonId))->not->toBeNull()
+        ->and($em->find(Order::class, $parentId))->not->toBeNull();
+});
+
 test('a combined deletion is refused as a whole when the parent has a processing payment', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];

@@ -2348,6 +2348,9 @@ class Service implements InjectionAwareInterface
         string $status = PromoRedemption::STATUS_COMMITTED,
     ): int {
         $redemption = $this->newPromoRedemption($promo, $client, $order, $invoice, $phase, $discountAmount, $currency, $createdAt, $status);
+        // Callers of this method add a price discount only; they never
+        // waive a setup fee, so the snapshot must not claim one.
+        $redemption->setFreeSetup(false);
         $this->di['em']->persist($redemption);
         $this->di['em']->flush();
 

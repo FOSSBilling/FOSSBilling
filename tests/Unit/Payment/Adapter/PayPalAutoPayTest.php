@@ -286,7 +286,7 @@ describe('payment notices', function (): void {
         $txRepo = Mockery::mock(TransactionRepository::class);
         $txRepo->shouldReceive('find')->once()->with(70)->andReturn($payment);
         $receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class);
-        $receiptRepo->shouldReceive('findOneBy')->with(['gatewayTransactionId' => 70])->andReturn(null);
+        $receiptRepo->shouldReceive('findOneBy')->andReturn(null);
 
         $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
         $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
@@ -328,7 +328,7 @@ describe('payment notices', function (): void {
         $txRepo = Mockery::mock(TransactionRepository::class);
         $txRepo->shouldReceive('find')->once()->with(70)->andReturn($payment);
         $receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class);
-        $receiptRepo->shouldReceive('findOneBy')->once()->with(['gatewayTransactionId' => 70])->andReturn($receipt);
+        $receiptRepo->shouldReceive('findOneBy')->once()->with(Mockery::on(fn (array $criteria): bool => isset($criteria['gatewayReceiptKey'])))->andReturn($receipt);
 
         $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
         $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
@@ -341,13 +341,79 @@ describe('payment notices', function (): void {
         $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo);
         $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
         $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class));
-        $invoiceRepo->shouldReceive('find')->once()->with(60)->andReturn($invoice);
+        // The owned receipt resumes before the provider lookup, so the
+        // invoice is never resolved through the CUSTOM reference.
+        $invoiceRepo->shouldNotReceive('find');
 
         $adapter = autopayAdapter();
         $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
         $adapter->getDi()['http_client'] = autopayNvpResponder([
             'ACK=Success&AMT=10.00&CURRENCYCODE=USD&PAYMENTSTATUS=Completed&CUSTOM=fb-invoice-60',
         ]);
+
+        $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5);
+
+        expect(true)->toBeTrue();
+    });
+
+    test('a held receipt resumes locally when PayPal is unavailable', function (): void {
+        $client = createEntity(Client::class, ['id' => 9, 'currency' => 'USD']);
+        $payment = createEntity(Transaction::class, ['id' => 70, 'txn_id' => 'P-9', 'amount' => '10.00', 'currency' => 'USD']);
+        $receipt = createEntity(ClientBalance::class, ['id' => 71, 'client' => $client, 'gateway_transaction_id' => 70, 'gateway_receipt_key' => hash('sha256', '5:P-9')]);
+
+        $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
+        $invoiceService->shouldReceive('recordGatewayPayment')->once()->with($payment, $client, 'P-9', 'PayPal transaction P-9', 'PayPal', 'P-9');
+        $invoiceService->shouldNotReceive('getBalanceDue', 'validatePaymentAmount', 'settleClearingPayment');
+
+        $api = Mockery::mock();
+        $api->shouldNotReceive('invoice_transaction_update');
+
+        $txRepo = Mockery::mock(TransactionRepository::class);
+        $txRepo->shouldReceive('find')->once()->with(70)->andReturn($payment);
+        $receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class);
+        $receiptRepo->shouldReceive('findOneBy')->once()->with(Mockery::on(fn (array $criteria): bool => isset($criteria['gatewayReceiptKey'])))->andReturn($receipt);
+
+        $em = Mockery::mock(EntityManagerInterface::class);
+        $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo);
+        $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+
+        $adapter = autopayAdapter();
+        $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
+        // The provider lookup would fail; the owned receipt must resume
+        // locally without ever calling it.
+        $adapter->getDi()['http_client'] = autopayNvpResponder([new RuntimeException('PayPal unavailable')]);
+
+        $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5);
+
+        expect(true)->toBeTrue();
+    });
+
+    test('a duplicate PayPal row for a held receipt removes only the duplicate', function (): void {
+        $client = createEntity(Client::class, ['id' => 9, 'currency' => 'USD']);
+        $receipt = createEntity(ClientBalance::class, ['id' => 71, 'client' => $client, 'gateway_transaction_id' => 69, 'gateway_receipt_key' => hash('sha256', '5:P-9')]);
+        $duplicate = createEntity(Transaction::class, ['id' => 70, 'txn_id' => 'P-9', 'amount' => '10.00', 'currency' => 'USD']);
+
+        $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
+        $invoiceService->shouldNotReceive('recordGatewayPayment', 'getBalanceDue', 'validatePaymentAmount', 'settleClearingPayment');
+
+        $api = Mockery::mock();
+        $api->shouldNotReceive('invoice_transaction_update');
+
+        $txRepo = Mockery::mock(TransactionRepository::class);
+        $txRepo->shouldReceive('find')->once()->with(70)->andReturn($duplicate);
+        $receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class);
+        $receiptRepo->shouldReceive('findOneBy')->once()->with(Mockery::on(fn (array $criteria): bool => isset($criteria['gatewayReceiptKey'])))->andReturn($receipt);
+
+        $em = Mockery::mock(EntityManagerInterface::class);
+        $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo);
+        $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+        $em->shouldReceive('remove')->once()->with($duplicate);
+        $em->shouldReceive('flush')->once();
+        $em->shouldNotReceive('getConnection');
+
+        $adapter = autopayAdapter();
+        $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
+        $adapter->getDi()['http_client'] = autopayNvpResponder([new RuntimeException('PayPal unavailable')]);
 
         $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5);
 
@@ -370,6 +436,8 @@ describe('payment notices', function (): void {
 
         $em = Mockery::mock(EntityManagerInterface::class);
         $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(static fn (callable $callback) => $callback());
+        $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class));
+        $receiptRepo->shouldReceive('findOneBy')->andReturn(null);
         $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
 
         $adapter = autopayAdapter();

@@ -5673,7 +5673,10 @@ class Service implements InjectionAwareInterface
             $shares = $promoData['shares'];
 
             foreach ($promoData['required'] as $required) {
-                if ($required !== [] && array_diff($required, $remainingProductIds) !== []) {
+                // Only a missing product the deleted order itself supplied
+                // makes the promotion dependent on this deletion; a
+                // requirement already unmet before it stays untouched.
+                if (in_array((int) $deletedOrder->getProductId(), array_diff($required, $remainingProductIds), true)) {
                     return true;
                 }
             }
@@ -5902,7 +5905,10 @@ class Service implements InjectionAwareInterface
             $shares = $promoData['shares'];
             foreach ($promoData['promos'] as $promoId => $promo) {
                 $required = $promoData['required'][$promoId];
-                if ($required === [] || array_diff($required, $remainingProductIds) === []) {
+                // Release only when the deleted order supplied a product
+                // the remaining orders no longer provide; a requirement
+                // already unmet before this deletion stays untouched.
+                if (!in_array((int) $deletedOrder->getProductId(), array_diff($required, $remainingProductIds), true)) {
                     continue;
                 }
                 $productService->releaseCheckoutPromoRedemptions($sibling, $promo, 'required_product_deleted', $invoice);

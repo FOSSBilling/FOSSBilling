@@ -1398,6 +1398,51 @@ describe('handlePaymentIntentSucceededWebhook', function (): void {
         expect($tx->getInvoice()?->getId())->toBe(15)
             ->and($tx->status)->toBe(Transaction::STATUS_PROCESSED);
     });
+
+    test('does not promote a webhook row whose receipt the redirect row already owns', function (): void {
+        $tx = buildTransaction();
+        $tx->id = 202;
+        $tx->gateway = createEntity(PayGateway::class, ['id' => 1]);
+
+        $paymentIntent = Stripe\PaymentIntent::constructFrom([
+            'id' => 'pi_held_redirect', 'status' => 'succeeded', 'amount' => 2999, 'currency' => 'usd',
+            'metadata' => ['invoice_id' => '15', 'client_id' => '7'],
+        ]);
+
+        $invoiceModel = createEntity(Invoice::class, ['id' => 15, 'client_id' => 7, 'issued' => true]);
+        $clientModel = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 7, 'currency' => 'USD']);
+
+        $invoiceService = Mockery::mock();
+        $invoiceService->shouldReceive('gatewayReceiptExists')->byDefault()->andReturn(false);
+        // The redirect row recorded the receipt under a deletion hold, so
+        // recording again reports the other row as owner.
+        $invoiceService->shouldReceive('recordGatewayPayment')->once()
+            ->with($tx, $clientModel, 'pi_held_redirect', 'Stripe transaction pi_held_redirect', 'transaction', '202')
+            ->andReturn(false);
+
+        ['em' => $em, 'txRepo' => $txRepo, 'invoiceRepo' => $invoiceRepo] = buildEntityManagerMocks();
+        $clientRepo = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+        $clientRepo->shouldReceive('find')->with(7)->andReturn($clientModel);
+        $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepo);
+        $invoiceRepo->shouldReceive('find')->with(15)->andReturn($invoiceModel);
+        // The held redirect receipt stays RECEIVED, invisible to the
+        // processing/processed dedup lookup.
+        $txRepo->shouldReceive('findProcessingOrProcessedByTxnId')
+            ->once()
+            ->with('pi_held_redirect', 1, 202)
+            ->andReturn(null);
+        $txRepo->shouldReceive('findClearingByTxnId')->once()->andReturn(null);
+
+        $di = container();
+        $di['em'] = $em;
+        $di['mod_service'] = $di->protect(fn ($module, $service = null) => $invoiceService);
+        $this->adapter->setDi($di);
+
+        $result = invokePrivateMethod($this->adapter, 'handlePaymentIntentSucceededWebhookUnderLock', [$tx, $paymentIntent, 1]);
+
+        expect($result)->toBeFalse()
+            ->and($tx->getStatus())->not->toBe(Transaction::STATUS_PROCESSED);
+    });
 });
 
 describe('processPaymentIntent', function (): void {

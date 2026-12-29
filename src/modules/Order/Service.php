@@ -3170,10 +3170,18 @@ class Service implements InjectionAwareInterface
 
         foreach ($orderIds as $orderId) {
             $this->withLinkageRetries(
-                function () use ($orderId, $staffActor): void {
+                function () use ($orderId, $staffActor, $forceDelete): void {
                     $order = $this->di['em']->find(Order::class, $orderId);
                     if ($order instanceof Order) {
+                        // The endpoint may have loaded this order before a
+                        // new invoice link committed; a plain refresh (no
+                        // row lock, preserving invoice-before-order order)
+                        // keeps eligibility from checking a stale null link.
+                        $this->di['em']->refresh($order);
                         $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor);
+                        if (!$forceDelete && DeletionRecovery::getState($this->di['em']->getConnection(), $orderId) === DeletionRecovery::STARTED) {
+                            throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
+                        }
                     }
                 },
                 function (): void {

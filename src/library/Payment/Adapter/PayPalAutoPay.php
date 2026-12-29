@@ -424,9 +424,54 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
         ];
     }
 
+    /**
+     * Resume a verified receipt locally, before any provider lookup, so a
+     * PayPal outage during replay cannot error the transaction and lose
+     * its reservation. Returns true when this call was fully handled:
+     * either the receipt was resumed on its owning row, or this row is a
+     * duplicate for a payment another row already owns and was removed.
+     */
+    private function resumeOwnedReceipt(int $id, string $txnId): bool
+    {
+        $receipts = $this->di['em']->getRepository(ClientBalance::class);
+        $receipt = $receipts->findOneBy(['gatewayReceiptKey' => hash('sha256', $this->gatewayId() . ':' . $txnId)]);
+        if (!$receipt instanceof ClientBalance || !$receipt->getGatewayReceiptKey()) {
+            $receipt = $receipts->findOneBy(['gatewayTransactionId' => $id]);
+            if (!$receipt instanceof ClientBalance || !$receipt->getGatewayReceiptKey()) {
+                return false;
+            }
+        }
+
+        $ownerId = $receipt->getGatewayTransactionId();
+        if ($ownerId !== null && $ownerId !== $id) {
+            $duplicate = $this->di['em']->getRepository(Transaction::class)->find($id);
+            if ($duplicate instanceof Transaction) {
+                $this->di['em']->remove($duplicate);
+                $this->di['em']->flush();
+            }
+
+            return true;
+        }
+
+        $payment = $this->di['em']->getRepository(Transaction::class)->find($id);
+        if (!$payment instanceof Transaction) {
+            throw new Payment_Exception('Transaction not found');
+        }
+        $receiptClient = $receipt->getClient();
+        if (!$receiptClient instanceof Client) {
+            throw new Payment_Exception('Transaction not found');
+        }
+        $this->di['mod_service']('Invoice')->recordGatewayPayment($payment, $receiptClient, $txnId, 'PayPal transaction ' . $txnId, 'PayPal', $txnId);
+
+        return true;
+    }
+
     /** A payment as PayPal reports it: recorded on transaction $id and applied to its invoice once. */
     private function recordPayment($api_admin, int $id, string $txnId): void
     {
+        if ($this->resumeOwnedReceipt($id, $txnId)) {
+            return;
+        }
         $payment = $this->call('GetTransactionDetails', ['TRANSACTIONID' => $txnId]);
         if (!$this->ok($payment)) {
             throw new Payment_Exception('PayPal payment :id was not found: :error', [':id' => $txnId, ':error' => $this->error($payment)]);

@@ -1390,8 +1390,13 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                 throw new FOSSBilling\Core\Exception\InformationException('Invoice not found for cleared payment.');
             }
             $this->di['mod_service']('Invoice')->settleClearingPayment($invoice, $clearing, $tx);
-        } else {
-            $this->applyOneTimePayment($tx, $invoice, $paymentIntent);
+        } elseif (!$this->applyOneTimePayment($tx, $invoice, $paymentIntent)) {
+            // Another transaction already owns this payment's receipt (e.g.
+            // the redirect row deferred RECEIVED by a deletion hold, which
+            // the dedup above cannot see). Return false so the caller
+            // removes only this duplicate webhook row instead of promoting
+            // it to PROCESSED with no receipt behind it.
+            return false;
         }
 
         return true;
