@@ -443,7 +443,7 @@ describe('payment notices', function (): void {
         $adapter = autopayAdapter();
         $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
         $adapter->getDi()['http_client'] = autopayNvpResponder([
-            'ACK=Success&AMT=10.00&CURRENCYCODE=USD&PAYMENTSTATUS=Pending&CUSTOM=fb-invoice-60&PENINGREASON=echeck',
+            'ACK=Success&AMT=10.00&CURRENCYCODE=USD&PAYMENTSTATUS=Pending&CUSTOM=fb-invoice-60&PENDINGREASON=other',
         ]);
 
         expect(fn () => $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5))
