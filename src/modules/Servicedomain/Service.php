@@ -1397,7 +1397,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
                     $currentValue = null;
                     foreach (['get' . $property, 'is' . $property] as $method) {
                         if (method_exists($model, $method)) {
-                            $currentValue = $model->$method();
+                            $currentValue = $model->{$method}();
 
                             break;
                         }

@@ -558,6 +558,6 @@ test('field writes reject non-array options before saving', function (mixed $opt
     $di = container();
     $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $service->setDi($di);
-    expect(fn () => $service->$method(['id' => 1, 'form_id' => 1, 'type' => 'select', 'options' => $options]))
+    expect(fn () => $service->{$method}(['id' => 1, 'form_id' => 1, 'type' => 'select', 'options' => $options]))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field options must be an array.');
 })->with(['{"Choice":"1"}', 'text', 1, false, null])->with(['addNewField', 'updateField']);

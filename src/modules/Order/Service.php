@@ -2068,7 +2068,7 @@ class Service implements InjectionAwareInterface
                 throw new \FOSSBilling\Core\Exception\BaseException('Service ' . $serviceType . ' do not support ' . $m);
             }
 
-            return $repo->$m($order, ...$arguments);
+            return $repo->{$m}($order, ...$arguments);
         }
 
         $service = null;
@@ -2080,7 +2080,7 @@ class Service implements InjectionAwareInterface
             );
         }
         if (method_exists($repo, $action) && is_callable([$repo, $action])) {
-            return $repo->$action($order, $service);
+            return $repo->{$action}($order, $service);
         }
 
         $this->di['logger']->info("Service {$serviceType} does not support action {$action}.");
