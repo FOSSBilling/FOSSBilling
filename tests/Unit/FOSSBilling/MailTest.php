@@ -207,17 +207,108 @@ test('send with a custom transport and no DSN throws InformationException', func
 });
 
 test('send failures surface as FOSSBilling Exception, not raw Error', function (): void {
-    // Unsupported scheme fails inside Transport::fromDsn() with no DNS or
-    // socket access, and throws outside TransportExceptionInterface so it
-    // specifically exercises the Throwable boundary.
+    // An allowed scheme with an incomplete DSN fails inside Transport::fromDsn()
+    // with no DNS or socket access, and throws outside TransportExceptionInterface
+    // so it specifically exercises the Throwable boundary.
     $mail = new Mail(
         ['email' => 'sender@example.com'],
         ['email' => 'receiver@example.com'],
         'Subject',
         '<p>Body</p>',
         'custom',
-        'unsupported://default'
+        'sendgrid://default'
     );
 
     expect(fn () => $mail->send())->toThrow(FOSSBilling\Exception::class);
+});
+
+test('validateCustomDsn accepts network transport schemes', function (string $dsn): void {
+    expect(Mail::validateCustomDsn($dsn))->toBe($dsn);
+})->with([
+    'null' => ['null://null'],
+    'smtp' => ['smtp://user:pass@smtp.example.com:587?verify_peer=0'],
+    'smtps' => ['smtps://smtp.example.com:465'],
+    'sendgrid' => ['sendgrid://apikey@default'],
+    'sendgrid+api' => ['sendgrid+api://apikey@default'],
+    'sendgrid+smtp' => ['sendgrid+smtp://apikey@default'],
+    'sendgrid+smtps' => ['sendgrid+smtps://apikey@default'],
+]);
+
+test('validateCustomDsn trims surrounding whitespace', function (): void {
+    expect(Mail::validateCustomDsn('  smtp://user:pass@smtp.example.com:587  '))->toBe('smtp://user:pass@smtp.example.com:587');
+});
+
+test('validateCustomDsn rejects local command transports, compounds, and command options', function (string $dsn): void {
+    expect(fn () => Mail::validateCustomDsn($dsn))->toThrow(FOSSBilling\InformationException::class);
+})->with([
+    'sendmail' => ['sendmail://default'],
+    'sendmail+smtp' => ['sendmail+smtp://user@127.0.0.1:10025'],
+    'native' => ['native://default'],
+    'failover' => ['failover(smtp://a)'],
+    'roundrobin' => ['roundrobin(smtp://a,smtp://b)'],
+    'uppercase scheme' => ['SMTP://smtp.example.com'],
+    'command option' => ['smtp://smtp.example.com?command=/bin/sh'],
+    'trailing garbage' => ['smtp://smtp.example.com smtp://other.example.com'],
+    'closing parenthesis' => ['smtp://smtp.example.com)'],
+    'malformed' => ['not-a-dsn'],
+    'missing host' => ['smtp://'],
+    'empty' => [''],
+    'blank' => ['   '],
+]);
+
+test('validateCustomDsn error messages do not disclose the submitted DSN', function (): void {
+    $message = null;
+
+    try {
+        Mail::validateCustomDsn('sendmail+smtp://user:not-a-real-password@127.0.0.1:10025?command=/bin/true');
+    } catch (FOSSBilling\InformationException $e) {
+        $message = $e->getMessage();
+    }
+
+    expect($message)->toBeString()
+        ->not->toContain('not-a-real-password')
+        ->not->toContain('sendmail');
+});
+
+test('validateCustomDsn hides the submitted DSN from exception traces', function (): void {
+    $previousIgnoreArgs = ini_set('zend.exception_ignore_args', '0');
+    $dsn = 'sendmail+smtp://user:not-a-real-password@127.0.0.1:10025?command=/bin/true';
+    $trace = null;
+
+    try {
+        try {
+            Mail::validateCustomDsn($dsn);
+        } catch (FOSSBilling\InformationException $e) {
+            $trace = $e->getTrace();
+        }
+    } finally {
+        if ($previousIgnoreArgs !== false) {
+            ini_set('zend.exception_ignore_args', $previousIgnoreArgs);
+        }
+    }
+
+    $stringArgs = [];
+    foreach ($trace ?? [] as $frame) {
+        foreach ($frame['args'] ?? [] as $arg) {
+            if (is_string($arg)) {
+                $stringArgs[] = $arg;
+            }
+        }
+    }
+
+    expect($trace)->toBeArray()
+        ->and(implode("\n", $stringArgs))->not->toContain('not-a-real-password');
+});
+
+test('send rejects a custom sendmail transport DSN before spawning a process', function (): void {
+    $mail = new Mail(
+        ['email' => 'sender@example.com'],
+        ['email' => 'receiver@example.com'],
+        'Subject',
+        '<p>Body</p>',
+        'custom',
+        'sendmail+smtp://user@127.0.0.1:10025?command=/bin/sh%20-c%20id'
+    );
+
+    expect(fn () => $mail->send())->toThrow(FOSSBilling\InformationException::class);
 });

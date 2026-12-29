@@ -715,6 +715,7 @@ class Service implements InjectionAwareInterface
         // so authorization is enforced here independently of any caller-side checks.
         $this->hasManagePermission($data['ext']);
         $ext = $data['ext'];
+        $this->validateModuleConfig($ext, $data);
 
         $this->di['events_manager']->fire(['event' => 'onBeforeAdminExtensionConfigSave', 'params' => $data]);
 
@@ -738,6 +739,28 @@ class Service implements InjectionAwareInterface
         $this->di['cache']->delete("config_{$ext}");
 
         return true;
+    }
+
+    /**
+     * Let the owning module validate its configuration before it is stored, when
+     * the module service implements validateConfig(array $data): void.
+     *
+     * @throws \FOSSBilling\InformationException when the module rejects the configuration
+     */
+    private function validateModuleConfig(string $ext, array $data): void
+    {
+        if (!str_starts_with(strtolower($ext), 'mod_')) {
+            return;
+        }
+
+        $module = strtolower(substr($ext, 4));
+        $class = 'Box\Mod\\' . ucfirst($module) . '\Service';
+        if (!class_exists($class) || !method_exists($class, 'validateConfig')) {
+            return;
+        }
+
+        $service = $this->di['mod_service']($module);
+        $service->validateConfig($data);
     }
 
     /**

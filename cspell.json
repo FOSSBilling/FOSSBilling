@@ -178,6 +178,8 @@
         "custompages",
         "middlenav",
         "sendgrid",
+        "smtps",
+        "roundrobin",
         "endset",
         "tcode",
         "tstatus",
