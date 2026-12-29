@@ -137,6 +137,32 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         ];
     }
 
+    /**
+     * Reject mailer values that Mail::send() would refuse. Other transports ignore
+     * custom_dsn, so a stale value left behind when switching mailers is not checked.
+     *
+     * @param array<string, mixed> $config
+     *
+     * @throws \FOSSBilling\Core\Exception\InformationException if the custom mailer DSN is invalid
+     */
+    public function validateConfig(array $config): void
+    {
+        if (($config['mailer'] ?? null) !== 'custom') {
+            return;
+        }
+
+        $dsn = $config['custom_dsn'] ?? null;
+        if ($dsn === null || (is_string($dsn) && trim($dsn) === '')) {
+            return;
+        }
+
+        if (!is_string($dsn)) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Unable to send email: the custom DSN is invalid');
+        }
+
+        \FOSSBilling\Core\Mail::validateCustomDsn($dsn);
+    }
+
     public function rmByClient(Client $client): bool
     {
         $this->getActivityClientEmailRepository()->deleteByClientId((int) $client->getId());
