@@ -226,6 +226,26 @@ function dependentDiscountRedemption(EntityManager $em, Promo $promo, int $order
     return $redemption;
 }
 
+/**
+ * An add-on and a parent on separate unpaid invoices, the fixture shape
+ * shared by the combined-deletion tests.
+ *
+ * @return array{addon: Order, parent: Order, addonInvoice: Invoice, parentInvoice: ?Invoice}
+ */
+function dependentDiscountAddonParent(EntityManager $em, bool $linkParent = true): array
+{
+    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
+    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
+
+    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
+    $addonInvoice = dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
+
+    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
+    $parentInvoice = $linkParent ? dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]) : null;
+
+    return ['addon' => $addon, 'parent' => $parent, 'addonInvoice' => $addonInvoice, 'parentInvoice' => $parentInvoice];
+}
+
 test('deleting the required product order removes the dependent promo discount', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
@@ -1092,16 +1112,12 @@ test('a combined deletion refuses as a whole when a target link committed after 
     $em = $context['em'];
     $connection = $context['connection'];
 
-    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
-    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
     $dummyProduct = dependentDiscountProduct($em, 'Dummy', 'product');
 
-    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
-    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
+    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em, false);
 
     // The parent entity is already managed with no invoice link when the
     // link commits behind its back, as after the admin endpoint loaded it.
-    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
     $dummy = dependentDiscountOrder($em, ['ProductId' => $dummyProduct->getId(), 'Price' => 100, 'Title' => 'Dummy']);
     $parentInvoice = dependentDiscountInvoice($em, [['order' => $dummy, 'price' => 100]]);
     $connection->executeStatement('UPDATE client_order SET unpaid_invoice_id = ? WHERE id = ?', [$parentInvoice->getId(), $parent->getId()]);
@@ -1131,14 +1147,7 @@ test('a combined deletion is refused as a whole when a target deletion was inter
     $em = $context['em'];
     $connection = $context['connection'];
 
-    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
-    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
-
-    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
-    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
-
-    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
-    dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]);
+    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em);
 
     $addonId = $addon->getId();
     $parentId = $parent->getId();
@@ -1158,14 +1167,7 @@ test('a combined deletion claims every target before deleting the first one', fu
     $em = $context['em'];
     $connection = $context['connection'];
 
-    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
-    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
-
-    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
-    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
-
-    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
-    dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]);
+    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em);
 
     $addonId = $addon->getId();
     $parentId = $parent->getId();
@@ -1227,14 +1229,7 @@ test('a combined deletion is refused as a whole when the parent has a processing
     $context = dependentDiscountContext();
     $em = $context['em'];
 
-    $addonProduct = dependentDiscountProduct($em, 'Addon', 'product');
-    $parentProduct = dependentDiscountProduct($em, 'Parent', 'product');
-
-    $addon = dependentDiscountOrder($em, ['ProductId' => $addonProduct->getId(), 'Price' => 50, 'Title' => 'Addon']);
-    dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
-
-    $parent = dependentDiscountOrder($em, ['ProductId' => $parentProduct->getId(), 'Price' => 100, 'Title' => 'Parent']);
-    $parentInvoice = dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]);
+    ['addon' => $addon, 'parent' => $parent, 'parentInvoice' => $parentInvoice] = dependentDiscountAddonParent($em);
 
     $gateway = (new PayGateway())->setGateway('Stripe');
     $em->persist($gateway);

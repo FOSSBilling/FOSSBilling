@@ -3154,6 +3154,39 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Validate eligibility under the invoice lock and, unless
+     * $recordHold is false, record the durable deletion hold, inside
+     * the caller's transaction. Returns the recovery state found:
+     * SERVICE_DELETED when backend deletion already happened (hold left
+     * untouched so local cleanup resumes), otherwise STARTED (recorded
+     * here, or pre-existing when $recordHold is false). A pre-existing
+     * STARTED state refuses unless forced or this claim was already
+     * recorded by the coordinated set claim.
+     *
+     * @param list<int> $alsoExcludedOrderIds
+     */
+    private function claimDeletionHold(Order $order, bool $staffActor, bool $forceDelete, array $alsoExcludedOrderIds = [], bool $preClaimed = false, bool $recordHold = true): ?string
+    {
+        $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor, $alsoExcludedOrderIds);
+        $connection = $this->di['em']->getConnection();
+        $orderId = $this->orderId($order);
+        $state = DeletionRecovery::getState($connection, $orderId, true);
+        if ($state === DeletionRecovery::SERVICE_DELETED) {
+            return $state;
+        }
+        if ($state !== null && !$forceDelete && !$preClaimed) {
+            throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
+        }
+        if ($recordHold) {
+            DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);
+
+            return DeletionRecovery::STARTED;
+        }
+
+        return $state;
+    }
+
+    /**
      * Set deletion proper, called with every lifecycle and
      * cancel-request lock held: first commit a coordinated deletion
      * claim (eligibility plus durable hold) for every target in one
@@ -3176,7 +3209,7 @@ class Service implements InjectionAwareInterface
 
         $this->withLinkageRetries(
             function () use ($connection, $orderIds, $staffActor, $forceDelete): void {
-                $connection->transactional(function () use ($connection, $orderIds, $staffActor, $forceDelete): void {
+                $connection->transactional(function () use ($orderIds, $staffActor, $forceDelete): void {
                     foreach ($orderIds as $orderId) {
                         $order = $this->di['em']->find(Order::class, $orderId);
                         if (!$order instanceof Order) {
@@ -3187,11 +3220,7 @@ class Service implements InjectionAwareInterface
                         // row lock, preserving invoice-before-order order)
                         // keeps eligibility from checking a stale null link.
                         $this->di['em']->refresh($order);
-                        $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor, $orderIds);
-                        if (!$forceDelete && DeletionRecovery::getState($connection, $orderId, true) === DeletionRecovery::STARTED) {
-                            throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
-                        }
-                        DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);
+                        $this->claimDeletionHold($order, $staffActor, $forceDelete, $orderIds);
                     }
                 });
             },
@@ -3238,8 +3267,11 @@ class Service implements InjectionAwareInterface
             // and before any backend deletion. The invoice is locked before
             // the order row below, matching settlement's lock order.
             $checkedInvoiceId = null;
+            $claimedState = null;
             if ($order->getUnpaidInvoiceId() !== null || $expectedInvoiceId !== null) {
-                $this->di['mod_service']('Invoice')->assertDeletionEligible($order, $staffActor);
+                // Validate here; the hold is recorded after the stale
+                // checks below so a refused stale claim commits nothing.
+                $claimedState = $this->claimDeletionHold($order, $staffActor, $forceDelete, [], $preClaimed, false);
                 $checkedInvoiceId = $order->getUnpaidInvoiceId();
             }
             if ($staleUnpaidOnly) {
@@ -3266,15 +3298,22 @@ class Service implements InjectionAwareInterface
 
             $this->di['event_dispatcher']->dispatch(new BeforeAdminOrderDeleteEvent($orderId));
 
-            $state = DeletionRecovery::getState($connection, $orderId, $staleUnpaidOnly);
-            if ($state === DeletionRecovery::SERVICE_DELETED) {
-                return $state;
+            if ($claimedState === DeletionRecovery::SERVICE_DELETED) {
+                return $claimedState;
             }
-            if ($state !== null && !$forceDelete && !$preClaimed) {
-                // A pre-claimed STARTED state was recorded by the combined
-                // set claim above, after the same interrupted-state check.
-                throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
+
+            if ($claimedState === null && $checkedInvoiceId === null) {
+                // No invoice link: eligibility was skipped, so check the
+                // interrupted state directly here.
+                $state = DeletionRecovery::getState($connection, $orderId, $staleUnpaidOnly);
+                if ($state === DeletionRecovery::SERVICE_DELETED) {
+                    return $state;
+                }
+                if ($state !== null && !$forceDelete && !$preClaimed) {
+                    throw new InformationException('A previous deletion was interrupted. Staff must review the service before retrying with force_delete.');
+                }
             }
+
             DeletionRecovery::setState($connection, $orderId, DeletionRecovery::STARTED);
 
             return DeletionRecovery::STARTED;

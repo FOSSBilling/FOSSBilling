@@ -312,50 +312,6 @@ describe('payment notices', function (): void {
         expect(true)->toBeTrue();
     });
 
-    test('a held verified receipt resumes without revalidating against the revised total', function (): void {
-        $invoice = createEntity(Invoice::class, ['id' => 60, 'client_id' => 9, 'currency' => 'USD', 'issued' => true, 'status' => Invoice::STATUS_UNPAID]);
-        $client = createEntity(Client::class, ['id' => 9, 'currency' => 'USD']);
-        $payment = createEntity(Transaction::class, ['id' => 70, 'txn_id' => 'P-9', 'amount' => '10.00', 'currency' => 'USD']);
-        $receipt = createEntity(ClientBalance::class, ['id' => 71, 'client' => $client, 'gateway_transaction_id' => 70, 'gateway_receipt_key' => str_repeat('a', 64)]);
-
-        $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
-        $invoiceService->shouldReceive('recordGatewayPayment')->once()->with($payment, $client, 'P-9', 'PayPal transaction P-9', 'PayPal', 'P-9');
-        $invoiceService->shouldNotReceive('getBalanceDue', 'validatePaymentAmount', 'settleClearingPayment');
-
-        $api = Mockery::mock();
-        $api->shouldNotReceive('invoice_transaction_update');
-
-        $txRepo = Mockery::mock(TransactionRepository::class);
-        $txRepo->shouldReceive('find')->once()->with(70)->andReturn($payment);
-        $receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class);
-        $receiptRepo->shouldReceive('findOneBy')->once()->with(Mockery::on(fn (array $criteria): bool => isset($criteria['gatewayReceiptKey'])))->andReturn($receipt);
-
-        $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
-        $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
-        $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
-        $connection->shouldReceive('fetchOne')->andReturn(1, false);
-        $connection->shouldReceive('executeStatement')->andReturn(1);
-
-        $em = Mockery::mock(EntityManagerInterface::class);
-        $em->shouldReceive('getConnection')->andReturn($connection);
-        $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo);
-        $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
-        $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class));
-        // The owned receipt resumes before the provider lookup, so the
-        // invoice is never resolved through the CUSTOM reference.
-        $invoiceRepo->shouldNotReceive('find');
-
-        $adapter = autopayAdapter();
-        $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
-        $adapter->getDi()['http_client'] = autopayNvpResponder([
-            'ACK=Success&AMT=10.00&CURRENCYCODE=USD&PAYMENTSTATUS=Completed&CUSTOM=fb-invoice-60',
-        ]);
-
-        $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5);
-
-        expect(true)->toBeTrue();
-    });
-
     test('a held receipt resumes locally when PayPal is unavailable', function (): void {
         $client = createEntity(Client::class, ['id' => 9, 'currency' => 'USD']);
         $payment = createEntity(Transaction::class, ['id' => 70, 'txn_id' => 'P-9', 'amount' => '10.00', 'currency' => 'USD']);
@@ -376,11 +332,14 @@ describe('payment notices', function (): void {
         $em = Mockery::mock(EntityManagerInterface::class);
         $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo);
         $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+        $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class));
+        $invoiceRepo->shouldNotReceive('find');
 
         $adapter = autopayAdapter();
         $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
         // The provider lookup would fail; the owned receipt must resume
-        // locally without ever calling it.
+        // locally without ever calling it, and without revalidating its
+        // amount against the invoice's current total.
         $adapter->getDi()['http_client'] = autopayNvpResponder([new RuntimeException('PayPal unavailable')]);
 
         $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5);

@@ -16,6 +16,12 @@ use FOSSBilling\Core\Doctrine\RowLock;
 
 class ClientBalanceRepository extends EntityRepository
 {
+    /** Transaction statuses whose linked receipts stay reserved for their invoice. */
+    private const array RESERVATION_TX_STATUSES = ['processed', 'received', 'processing', 'error'];
+
+    /** Retryable transaction statuses whose verified receipts count as received funds. */
+    private const array DEFERRED_TX_STATUSES = ['received', 'processing'];
+
     /** Caller holds the client credit lock and payment transaction. */
     public function reconcileHistoricalGatewayReceiptsForInvoice(int $invoiceId): void
     {
@@ -52,7 +58,7 @@ class ClientBalanceRepository extends EntityRepository
                 // be retried (received/processing), once processed, and even
                 // if a failed retry moved it to error: the funds are verified
                 // and must not become spendable before staff reconcile them.
-                if ((int) $receipt['linked_invoice_id'] === $invoiceId && in_array($receipt['linked_status'], ['processed', 'received', 'processing', 'error'], true)) {
+                if ((int) $receipt['linked_invoice_id'] === $invoiceId && in_array($receipt['linked_status'], self::RESERVATION_TX_STATUSES, true)) {
                     $sum += (float) $receipt['amount'];
                 }
 
@@ -156,7 +162,7 @@ class ClientBalanceRepository extends EntityRepository
         $connection = $this->getEntityManager()->getConnection();
         $txTable = $connection->quoteSingleIdentifier('transaction');
 
-        return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status IN (?, ?) AND b.gateway_receipt_key IS NOT NULL", [$invoiceId, 'received', 'processing']);
+        return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status IN (?) AND b.gateway_receipt_key IS NOT NULL", [$invoiceId, self::DEFERRED_TX_STATUSES], [\Doctrine\DBAL\ParameterType::INTEGER, \Doctrine\DBAL\ArrayParameterType::STRING]);
     }
 
     /** @return array<int, float> */
@@ -167,7 +173,7 @@ class ClientBalanceRepository extends EntityRepository
         }
         $connection = $this->getEntityManager()->getConnection();
         $txTable = $connection->quoteSingleIdentifier('transaction');
-        $rows = $connection->executeQuery("SELECT i.client_id, SUM(b.amount) AS amount FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id JOIN invoice i ON i.id = t.invoice_id WHERE i.client_id IN (?) AND i.status = ? AND i.id <> ? AND t.status IN (?) AND b.gateway_receipt_key IS NOT NULL AND EXISTS (SELECT 1 FROM invoice_item ii WHERE ii.invoice_id = i.id AND ii.type = ?) GROUP BY i.client_id", [$clientIds, 'unpaid', $exceptInvoiceId, ['processed', 'received', 'processing', 'error'], 'deposit'], [\Doctrine\DBAL\ArrayParameterType::INTEGER, \Doctrine\DBAL\ParameterType::STRING, \Doctrine\DBAL\ParameterType::INTEGER, \Doctrine\DBAL\ArrayParameterType::STRING, \Doctrine\DBAL\ParameterType::STRING])->fetchAllAssociative();
+        $rows = $connection->executeQuery("SELECT i.client_id, SUM(b.amount) AS amount FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id JOIN invoice i ON i.id = t.invoice_id WHERE i.client_id IN (?) AND i.status = ? AND i.id <> ? AND t.status IN (?) AND b.gateway_receipt_key IS NOT NULL AND EXISTS (SELECT 1 FROM invoice_item ii WHERE ii.invoice_id = i.id AND ii.type = ?) GROUP BY i.client_id", [$clientIds, 'unpaid', $exceptInvoiceId, self::RESERVATION_TX_STATUSES, 'deposit'], [\Doctrine\DBAL\ArrayParameterType::INTEGER, \Doctrine\DBAL\ParameterType::STRING, \Doctrine\DBAL\ParameterType::INTEGER, \Doctrine\DBAL\ArrayParameterType::STRING, \Doctrine\DBAL\ParameterType::STRING])->fetchAllAssociative();
         $result = [];
         foreach ($rows as $row) {
             $result[(int) $row['client_id']] = (float) $row['amount'];

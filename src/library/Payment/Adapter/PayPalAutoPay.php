@@ -535,22 +535,9 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
 
             return;
         }
-        $existingReceipt = $this->di['em']->getRepository(ClientBalance::class)->findOneBy(['gatewayTransactionId' => $id]);
-        if ($existingReceipt instanceof ClientBalance && $existingReceipt->getGatewayReceiptKey()) {
-            // An owned verified receipt resumes through local receipt
-            // processing without revalidating its amount against a total
-            // that may have changed since it was recorded (e.g. a dependent
-            // discount removed during order deletion while it was held).
-            $payment = $this->di['em']->getRepository(Transaction::class)->find($id);
-            if (!$payment instanceof Transaction) {
-                throw new Payment_Exception('Transaction not found');
-            }
-            $receiptClient = $existingReceipt->getClient();
-            if (!$receiptClient instanceof Client) {
-                throw new Payment_Exception('Transaction not found');
-            }
-            $this->di['mod_service']('Invoice')->recordGatewayPayment($payment, $receiptClient, $txnId, 'PayPal transaction ' . $txnId, 'PayPal', $txnId);
-
+        // A receipt recorded concurrently since the pre-provider check
+        // resumes locally, without revalidating against a changed total.
+        if ($this->resumeOwnedReceipt($id, $txnId)) {
             return;
         }
         $service = $this->di['mod_service']('Invoice');
