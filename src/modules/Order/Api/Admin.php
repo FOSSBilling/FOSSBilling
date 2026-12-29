@@ -329,10 +329,10 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         }
 
         if ($addons !== []) {
-            return $this->getService()->deleteFromOrderSet(array_merge($addons, [$order]), $forceDelete, 'admin');
+            return $this->getService()->deleteFromOrderSet(array_merge($addons, [$order]), $forceDelete, true);
         }
 
-        return $this->getService()->deleteFromOrder($order, $forceDelete, 'admin');
+        return $this->getService()->deleteFromOrder($order, $forceDelete, true);
     }
 
     /**

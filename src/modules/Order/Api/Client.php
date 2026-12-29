@@ -107,7 +107,7 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
             throw new \FOSSBilling\Core\Exception\InformationException('Only pending and failed setup orders can be deleted.');
         }
 
-        return $this->getService()->deleteFromOrder($model, false, 'client');
+        return $this->getService()->deleteFromOrder($model);
     }
 
     protected function _getOrder($data)

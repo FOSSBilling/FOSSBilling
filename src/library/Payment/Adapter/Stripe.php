@@ -683,9 +683,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
 
         if ($charge->status === 'succeeded') {
-            // Receipt recording owns its transaction and credit lock; keep it
-            // outside any wrapper here so it can record verified funds even
-            // while a deletion hold defers settlement.
+            // Outside any wrapper: receipt recording must still record
+            // verified funds while a deletion hold defers settlement.
             $tx->setStatus(Transaction::STATUS_PROCESSING);
             if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {
                 $this->di['em']->remove($tx);

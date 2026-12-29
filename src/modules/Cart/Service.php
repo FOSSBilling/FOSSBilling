@@ -1316,27 +1316,25 @@ class Service implements InjectionAwareInterface
 
                     // Record which invoice item carries each order's setup fee
                     // so a later waiver restoration targets that exact line.
-                    $hasSetupWaiver = false;
+                    $waiverOrders = [];
                     foreach ($orders as $order) {
                         if ((float) (($order->getConfig() ?? [])['discount_setup'] ?? 0) > 0) {
-                            $hasSetupWaiver = true;
-
-                            break;
+                            $waiverOrders[$order->getId()] = $order;
                         }
                     }
-                    if ($hasSetupWaiver) {
+                    if ($waiverOrders !== []) {
                         $setupLineIdsByOrder = [];
                         foreach ($invoiceService->getInvoiceItemRepository()->findByInvoiceId((int) $invoiceModel->getId()) as $setupLine) {
                             if ($setupLine->getUnit() === 'service' && is_numeric((string) $setupLine->getRelId())) {
                                 $setupLineIdsByOrder[(int) $setupLine->getRelId()] = (int) $setupLine->getId();
                             }
                         }
-                        foreach ($orders as $order) {
-                            $config = $order->getConfig() ?? [];
-                            if ((float) ($config['discount_setup'] ?? 0) <= 0 || !isset($setupLineIdsByOrder[(int) $order->getId()])) {
+                        foreach ($waiverOrders as $order) {
+                            if (!isset($setupLineIdsByOrder[$order->getId()])) {
                                 continue;
                             }
-                            $config['setup_invoice_item_id'] = $setupLineIdsByOrder[(int) $order->getId()];
+                            $config = $order->getConfig() ?? [];
+                            $config['setup_invoice_item_id'] = $setupLineIdsByOrder[$order->getId()];
                             $order->setConfig($config);
                             $this->di['em']->persist($order);
                         }

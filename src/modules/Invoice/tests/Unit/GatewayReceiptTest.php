@@ -42,11 +42,7 @@ test('gateway receipts are recorded without settling while an order deletion is 
     $gatewayDi = $service->getDi();
     $baseModService = $gatewayDi['mod_service'];
     unset($gatewayDi['mod_service']);
-    $orderStub = new class {
-        public function unsetUnpaidInvoice(object $order): void
-        {
-        }
-    };
+    $orderStub = Mockery::mock(Box\Mod\Order\Service::class)->shouldIgnoreMissing();
     $gatewayDi['mod_service'] = $gatewayDi->protect(fn ($module, $service = '') => ($module === 'Order' || $module === 'order') ? $orderStub : $baseModService($module, $service));
 
     expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $transaction->getId()))->toBeTrue()

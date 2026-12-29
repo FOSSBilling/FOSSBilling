@@ -3543,10 +3543,9 @@ class Service implements InjectionAwareInterface
         }
 
         if ($groupId !== $hostingGroupId) {
-            // Carts persisted before family stamping assigned bundled hosting
-            // and domain rows separate groups from the same cart. Their
-            // orders share the cart id prefix and checkout timestamp,
-            // unlike unrelated families from different checkouts.
+            // Pre-stamping carts gave bundled rows separate groups (see
+            // Cart's resolveFamilyGroupId); they still share the cart
+            // prefix and checkout second, unlike unrelated families.
             if ((int) $domainOrder->getClientId() !== (int) $hostingOrder->getClientId()) {
                 return false;
             }

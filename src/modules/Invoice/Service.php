@@ -5549,10 +5549,10 @@ class Service implements InjectionAwareInterface
      * this transaction rolls back and releases the order lock, and the
      * caller restarts against the current linkage.
      */
-    public function assertDeletionEligible(Order $order, ?string $actorType): void
+    public function assertDeletionEligible(Order $order, bool $staffActor): void
     {
         $em = $this->di['em'];
-        $em->wrapInTransaction(function () use ($em, $order, $actorType): void {
+        $em->wrapInTransaction(function () use ($em, $order, $staffActor): void {
             /** @var InvoiceRepository $invoiceRepository */
             $invoiceRepository = $em->getRepository(Invoice::class);
 
@@ -5579,7 +5579,7 @@ class Service implements InjectionAwareInterface
                 return;
             }
 
-            if ($actorType === 'admin' && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId())) {
+            if ($staffActor && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId())) {
                 $staff = $this->di['mod_service']('Staff');
                 $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
                 $staff->checkPermissionsAndThrowException('product', 'manage_promos');
@@ -5653,33 +5653,10 @@ class Service implements InjectionAwareInterface
         foreach ($siblings as $siblingId => $sibling) {
             $discount = (float) ($sibling->getDiscount() ?? 0);
 
-            $promos = [];
-            $shares = [];
-            $snapshots = [];
-            foreach ($em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
-                ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status')
-                ->setParameter('siblingId', $siblingId)
-                ->setParameter('invoiceId', $invoiceId)
-                ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
-                ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED)
-                ->getQuery()
-                ->getResult() as $redemption) {
-                $promo = $redemption->getPromo();
-                if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
-                    continue;
-                }
-                $promoId = (int) $promo->getId();
-                $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
-                $promos[$promoId] = $promo;
-                $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
-            }
+            $promoData = $this->checkoutPromoRedemptionShares($sibling, $invoiceId, false);
+            $shares = $promoData['shares'];
 
-            foreach ($promos as $promoId => $promo) {
-                // Judge the condition by the requirements recorded at
-                // checkout when present, as reconciliation does; rows
-                // recorded before the snapshot fall back to the
-                // promotion's current requirements.
-                $required = $snapshots[$promoId] ?? $productService->getPromoRequiredProducts($promo);
+            foreach ($promoData['required'] as $required) {
                 if ($required !== [] && array_diff($required, $remainingProductIds) !== []) {
                     return true;
                 }
@@ -5692,6 +5669,58 @@ class Service implements InjectionAwareInterface
         }
 
         return false;
+    }
+
+    /**
+     * Reserved checkout redemptions for one sibling, grouped by promotion.
+     * Required products are judged by the snapshot recorded at checkout
+     * when present; rows from before the snapshot fall back to the
+     * promotion's current requirements. Shared by the deletion predicate
+     * above and the reconciliation below so both judge dependence the
+     * same way; reconciliation additionally takes locking reads.
+     *
+     * @return array{promos: array<int, \Box\Mod\Product\Entity\Promo>, shares: array<int, float>, required: array<int, list<int>>, freeSetup: array<int, ?bool>}
+     */
+    private function checkoutPromoRedemptionShares(Order $sibling, int $invoiceId, bool $lockRedemptions): array
+    {
+        $em = $this->di['em'];
+        $query = $em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
+            ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status')
+            ->setParameter('siblingId', (int) $sibling->getId())
+            ->setParameter('invoiceId', $invoiceId)
+            ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
+            ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED);
+        $lockingQuery = $query->getQuery();
+        if ($lockRedemptions) {
+            $lockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        }
+
+        $promos = [];
+        $shares = [];
+        $snapshots = [];
+        $freeSetupSnapshots = [];
+        foreach ($lockingQuery->getResult() as $redemption) {
+            if ($lockRedemptions) {
+                $em->refresh($redemption, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            }
+            $promo = $redemption->getPromo();
+            if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
+                continue;
+            }
+            $promoId = (int) $promo->getId();
+            $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
+            $promos[$promoId] = $promo;
+            $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
+            $freeSetupSnapshots[$promoId] ??= $redemption->getFreeSetup();
+        }
+
+        $productService = $this->di['mod_service']('Product');
+        $required = [];
+        foreach ($promos as $promoId => $promo) {
+            $required[$promoId] = $snapshots[$promoId] ?? $productService->getPromoRequiredProducts($promo);
+        }
+
+        return ['promos' => $promos, 'shares' => $shares, 'required' => $required, 'freeSetup' => $freeSetupSnapshots];
     }
 
     private function throwIfProcessingPendingPayment(int $invoiceId): void
@@ -5723,9 +5752,6 @@ class Service implements InjectionAwareInterface
     public function removeDependentDiscountsForDeletedOrder(Order $deletedOrder): void
     {
         $em = $this->di['em'];
-
-        /** @var OrderRepository $orderRepository */
-        $orderRepository = $em->getRepository(Order::class);
 
         /** @var InvoiceRepository $invoiceRepository */
         $invoiceRepository = $em->getRepository(Invoice::class);
@@ -5856,44 +5882,17 @@ class Service implements InjectionAwareInterface
             $removed = 0.0;
             $promoRemoved = false;
             $releasedFreeSetup = false;
-            $shares = [];
-            $promos = [];
-            $redemptionQuery = $em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
-                ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status')
-                ->setParameter('siblingId', $siblingId)
-                ->setParameter('invoiceId', $invoiceId)
-                ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
-                ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED);
-            $redemptionQueryLockingQuery = $redemptionQuery->getQuery();
-            $redemptionQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-            $redemptions = $redemptionQueryLockingQuery->getResult();
-            $snapshots = [];
-            $freeSetupSnapshots = [];
-            foreach ($redemptions as $redemption) {
-                $em->refresh($redemption, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-                $promo = $redemption->getPromo();
-                if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
-                    continue;
-                }
-                $promoId = (int) $promo->getId();
-                $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
-                $promos[$promoId] = $promo;
-                $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
-                $freeSetupSnapshots[$promoId] ??= $redemption->getFreeSetup();
-            }
-            foreach ($promos as $promoId => $promo) {
-                // Judge the condition by the requirements recorded at checkout
-                // when present, not by later edits to the promotion. Rows
-                // recorded before the snapshot existed fall back to the
-                // promotion's current requirements.
-                $required = $snapshots[$promoId] ?? $productService->getPromoRequiredProducts($promo);
+            $promoData = $this->checkoutPromoRedemptionShares($sibling, $invoiceId, true);
+            $shares = $promoData['shares'];
+            foreach ($promoData['promos'] as $promoId => $promo) {
+                $required = $promoData['required'][$promoId];
                 if ($required === [] || array_diff($required, $remainingProductIds) === []) {
                     continue;
                 }
                 $productService->releaseCheckoutPromoRedemptions($sibling, $promo, 'required_product_deleted', $invoice);
                 $removed += $shares[$promoId];
                 $promoRemoved = true;
-                $releasedFreeSetup = $releasedFreeSetup || ($freeSetupSnapshots[$promoId] ?? $promo->isFreeSetup());
+                $releasedFreeSetup = $releasedFreeSetup || ($promoData['freeSetup'][$promoId] ?? $promo->isFreeSetup());
             }
 
             $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
@@ -5952,7 +5951,7 @@ class Service implements InjectionAwareInterface
                 // adding a reconverted amount to an arbitrary service line.
                 $storedWaiver = $config['discount_setup_invoice'] ?? null;
                 $setupItemId = $config['setup_invoice_item_id'] ?? null;
-                if ($storedWaiver !== null && array_key_exists('setup_price_invoice', $config) && $setupItemId !== null) {
+                if (isset($storedWaiver, $config['setup_price_invoice'], $setupItemId)) {
                     $waiver = round((float) $storedWaiver, 2);
                     $expectedWaivedPrice = round((float) $config['setup_price_invoice'] - $waiver, 2);
                     if ($waiver > 0) {

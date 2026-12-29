@@ -22,7 +22,7 @@ $orderService->setDi($di);
 $licenseService = new Box\Mod\Servicelicense\Service();
 $licenseService->setDi($di);
 $subscription = new class {
-    public function assertDeletionEligible(Box\Mod\Order\Entity\Order $order, ?string $actorType): void
+    public function assertDeletionEligible(Box\Mod\Order\Entity\Order $order, bool $staffActor): void
     {
     }
 
