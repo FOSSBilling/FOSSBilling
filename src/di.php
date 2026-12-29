@@ -13,6 +13,7 @@ use Doctrine\ORM\EntityManager;
 use FOSSBilling\Core\Cache\CacheFactory;
 use FOSSBilling\Core\Doctrine\DriverManagerFactory;
 use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Http\CookieNames;
 use FOSSBilling\Core\Http\RequestFactory;
 use FOSSBilling\Core\Jobs\JobHandlers;
 use FOSSBilling\Core\Jobs\JobQueue;
@@ -31,6 +32,7 @@ use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\Session as SymfonySession;
 use Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler;
+use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\HttpFoundation\Session\Storage\NativeSessionStorage;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -209,6 +211,16 @@ $di['event_dispatcher'] = fn (): FOSSBilling\Core\Events\EventDispatcher => new 
  * @var \FOSSBilling\Core\Security\Session $di['session']
  */
 $di['session'] = function () use ($di) {
+    if (Environment::isCLI()) {
+        // CLI has no HTTP session; in-memory storage stops lazy session bag
+        // access from calling session_start() after output.
+        $session = new FOSSBilling\Core\Security\Session(new SymfonySession(new MockArraySessionStorage(CookieNames::SESSION)));
+        $session->setDi($di);
+        $session->setupSession();
+
+        return $session;
+    }
+
     $pdo = $di->offsetGet('pdo');
     if (!$pdo instanceof PDO) {
         throw new RuntimeException('PDO service must resolve to a PDO instance');
