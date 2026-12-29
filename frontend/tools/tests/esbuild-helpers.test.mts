@@ -28,6 +28,23 @@ describe('purgeCssFile', () => {
     });
   }
 
+  test('keeps classes used only in html_custom overrides', async (t) => {
+    const themePath = await mkdtemp(join(tmpdir(), 'fb-custom-'));
+    t.after(() => rm(themePath, { recursive: true, force: true }));
+    const customPath = join(themePath, 'html_custom');
+    await mkdir(join(themePath, 'html'), { recursive: true });
+    await mkdir(customPath, { recursive: true });
+    await writeFile(join(customPath, 'layout.twig'), '<div class="custom-override"></div>');
+    const cssPath = join(themePath, 'theme.css');
+    await writeFile(cssPath, '.custom-override,.never-referenced{display:none}');
+
+    await purgeCssFile(cssPath, { themePath, enabled: true, area: 'admin' });
+
+    const purged = await readFile(cssPath, 'utf8');
+    assert.match(purged, /\.custom-override/);
+    assert.doesNotMatch(purged, /never-referenced/);
+  });
+
   test('keeps rules for classes that only module templates use', async () => {
     const themePath = await mkdtemp(join(tmpdir(), 'fb-theme-'));
     await mkdir(join(themePath, 'html'), { recursive: true });
