@@ -1449,16 +1449,16 @@
         },
         {
             "name": "league/commonmark",
-            "version": "2.12.2",
+            "version": "2.13.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/thephpleague/commonmark.git",
-                "reference": "debac104e997bfb9b4fa1d259ad0017fa71df393"
+                "reference": "eca8c9df55e6b826ae97fd7c6ed186279ac29548"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/thephpleague/commonmark/zipball/debac104e997bfb9b4fa1d259ad0017fa71df393",
-                "reference": "debac104e997bfb9b4fa1d259ad0017fa71df393",
+                "url": "https://api.github.com/repos/thephpleague/commonmark/zipball/eca8c9df55e6b826ae97fd7c6ed186279ac29548",
+                "reference": "eca8c9df55e6b826ae97fd7c6ed186279ac29548",
                 "shasum": ""
             },
             "require": {
@@ -1495,7 +1495,7 @@
             "type": "library",
             "extra": {
                 "branch-alias": {
-                    "dev-main": "2.13-dev"
+                    "dev-main": "2.14-dev"
                 }
             },
             "autoload": {
@@ -1548,8 +1548,8 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-30T00:21:53+00:00",
-            "published-time": "2026-12-30T00:29:10+00:00"
+            "time": "2026-12-30T12:20:38+00:00",
+            "published-time": "2026-12-30T12:27:52+00:00"
         },
         {
             "name": "league/config",
