@@ -1283,6 +1283,36 @@ test('a combined deletion releases claims for targets it never attempted when an
         ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $parentId))->toBeFalse();
 });
 
+test('a combined deletion releases the current target claim when failure precedes the backend call', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em);
+    $addonId = $addon->getId();
+    $parentId = $parent->getId();
+    $context['service']->getDi()['event_dispatcher'] = new class {
+        public function dispatch(object $event): object
+        {
+            if ($event instanceof Box\Mod\Order\Event\BeforeAdminOrderDeleteEvent) {
+                throw new RuntimeException('listener refused');
+            }
+
+            return $event;
+        }
+    };
+
+    expect(fn () => $context['service']->deleteFromOrderSet([$addon, $parent]))
+        ->toThrow(RuntimeException::class, 'listener refused');
+
+    $em = new EntityManager($connection, $em->getConfiguration());
+    $em->clear();
+    expect($em->find(Order::class, $addonId))->not->toBeNull()
+        ->and($em->find(Order::class, $parentId))->not->toBeNull()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $addonId))->toBeFalse()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $parentId))->toBeFalse();
+});
+
 test('a deletion claim revalidates an initially unlinked order under the order lock', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];

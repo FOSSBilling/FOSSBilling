@@ -4040,16 +4040,20 @@ class Service implements InjectionAwareInterface
      */
     private function consumeInvoiceWalletFunds(Invoice $invoice): void
     {
-        $applied = $this->getInvoiceCreditRepository()->getSumByInvoiceId((int) $invoice->getId());
+        $invoiceId = (int) $invoice->getId();
+        $applied = $this->getInvoiceCreditRepository()->getSumByInvoiceId($invoiceId);
         $receipts = $this->di['em']->getRepository(ClientBalance::class);
-        $receipts->reconcileHistoricalGatewayReceiptsForInvoice((int) $invoice->getId());
-        $receiptBacked = $receipts->getGatewayReceiptSumForInvoice((int) $invoice->getId());
-        $applied += $receiptBacked;
+        $receipts->reconcileHistoricalGatewayReceiptsForInvoice($invoiceId);
+        $receiptBacked = $receipts->getGatewayReceiptSumForInvoice($invoiceId);
+        // Verified deferred receipts already reduced what staff had to
+        // record manually, so settling consumes them exactly once too.
+        $deferredReceipts = $receipts->getDeferredGatewayReceiptSumForInvoice($invoiceId);
+        $applied += $receiptBacked + $deferredReceipts;
         if ($applied <= 0.0) {
             return;
         }
-        $processed = $this->getTransactionRepository()->getProcessedSumsByInvoiceIds([(int) $invoice->getId()]);
-        $manualPayment = max(0.0, ($processed[$invoice->getId()] ?? 0.0) - $receiptBacked);
+        $processed = $this->getTransactionRepository()->getProcessedSumsByInvoiceIds([$invoiceId]);
+        $manualPayment = max(0.0, ($processed[$invoiceId] ?? 0.0) - $receiptBacked);
         $required = max(0.0, round($this->getTotalWithTax($invoice) - $manualPayment, 2));
         $applied = min($applied, $required);
         if ($applied <= 0) {

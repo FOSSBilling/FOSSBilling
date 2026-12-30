@@ -58,7 +58,7 @@ class TransactionRepository extends EntityRepository
     /**
      * Verified payment total received on an invoice read from one
      * consistent snapshot: processed transactions plus verified gateway
-     * receipts whose transactions are still retryable (received/processing).
+     * receipts whose transactions are deferred (received/processing/error).
      * A processed payment whose currency does not match the invoice is
      * refused for staff reconciliation, as with getProcessedSumsByInvoiceIds().
      */
@@ -70,14 +70,16 @@ class TransactionRepository extends EntityRepository
             "SELECT
                 COALESCE((SELECT SUM(t.amount) FROM {$txTable} t WHERE t.invoice_id = ? AND t.status = ?), 0) AS processed_amount,
                 COALESCE((SELECT COUNT(*) FROM {$txTable} m JOIN invoice mi ON mi.id = m.invoice_id WHERE m.invoice_id = ? AND m.status = ? AND m.amount <> 0 AND (m.currency IS NULL OR m.currency = '' OR LOWER(m.currency) <> LOWER(COALESCE(mi.currency, '')))), 0) AS mismatches,
-                COALESCE((SELECT SUM(b.amount) FROM client_balance b JOIN {$txTable} d ON d.id = b.gateway_transaction_id WHERE d.invoice_id = ? AND d.status IN (?) AND b.gateway_receipt_key IS NOT NULL), 0) AS deferred_amount",
+                COALESCE((SELECT SUM(b.amount) FROM client_balance b JOIN {$txTable} d ON d.id = b.gateway_transaction_id WHERE d.invoice_id = ? AND d.status IN (?, ?, ?) AND b.gateway_receipt_key IS NOT NULL), 0) AS deferred_amount",
             [
                 $invoiceId,
                 Transaction::STATUS_PROCESSED,
                 $invoiceId,
                 Transaction::STATUS_PROCESSED,
                 $invoiceId,
-                [Transaction::STATUS_RECEIVED, Transaction::STATUS_PROCESSING],
+                Transaction::STATUS_RECEIVED,
+                Transaction::STATUS_PROCESSING,
+                Transaction::STATUS_ERROR,
             ],
             [
                 \Doctrine\DBAL\ParameterType::INTEGER,
@@ -85,7 +87,9 @@ class TransactionRepository extends EntityRepository
                 \Doctrine\DBAL\ParameterType::INTEGER,
                 \Doctrine\DBAL\ParameterType::STRING,
                 \Doctrine\DBAL\ParameterType::INTEGER,
-                \Doctrine\DBAL\ArrayParameterType::STRING,
+                \Doctrine\DBAL\ParameterType::STRING,
+                \Doctrine\DBAL\ParameterType::STRING,
+                \Doctrine\DBAL\ParameterType::STRING,
             ],
         );
         if (!is_array($row)) {

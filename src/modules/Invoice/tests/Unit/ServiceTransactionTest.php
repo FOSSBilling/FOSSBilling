@@ -62,7 +62,7 @@ test('gets dependency injection container', function (): void {
         ->and($service->getTransactionRepository())->toBe($repo);
 });
 
-function prepareTransactionUpdateMock(EntityManagerInterface $em, Transaction $transaction): void
+function prepareTransactionUpdateMock(EntityManagerInterface $em, Transaction $transaction, bool $hasReceipt = false): void
 {
     $db = Mockery::mock(Doctrine\DBAL\Connection::class);
     $db->shouldReceive('getConfiguration')->byDefault()->andReturn(Tests\Helpers\fencedConfiguration());
@@ -70,7 +70,7 @@ function prepareTransactionUpdateMock(EntityManagerInterface $em, Transaction $t
     $db->shouldReceive('fetchOne')->with('SELECT 1')->zeroOrMoreTimes()->andReturn(1);
     $db->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
     $db->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
-    $db->shouldReceive('fetchOne')->andReturnUsing(fn (): string => $transaction->getStatus());
+    $db->shouldReceive('fetchOne')->andReturnUsing(fn (string $query = ''): string|false => str_contains($query, 'FROM client_balance') ? ($hasReceipt ? '1' : false) : $transaction->getStatus());
     $em->shouldReceive('getConnection')->andReturn($db);
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('refresh')->zeroOrMoreTimes();
@@ -180,6 +180,30 @@ test('processed transaction history fields are frozen', function (): void {
     }
 
     // Operational annotations may still be edited.
+    expect($service->update($transactionModel, ['note' => 'verified with gateway']))->toBeTrue()
+        ->and($transactionModel->getNote())->toBe('verified with gateway');
+});
+
+test('receipt-backed unprocessed transaction history fields are frozen', function (): void {
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('close')->byDefault();
+    $em->shouldReceive('isOpen')->byDefault()->andReturnTrue();
+    $em->shouldReceive('contains')->byDefault()->andReturnTrue();
+    $em->shouldReceive('flush')->once();
+
+    $service = transactionService(em: $em);
+    $service->getDi()['logger'] = new Tests\Helpers\TestLogger();
+
+    $transactionModel = createEntity(Transaction::class, ['id' => 1, 'amount' => '15.00', 'currency' => 'USD']);
+    prepareTransactionUpdateMock($em, $transactionModel, true);
+    $transactionModel->setStatus(Transaction::STATUS_RECEIVED);
+
+    foreach ([['amount' => '99.99'], ['currency' => 'EUR'], ['invoice_id' => 2], ['status' => Transaction::STATUS_PROCESSED]] as $data) {
+        expect(fn () => $service->update($transactionModel, $data))
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'record money that already moved');
+    }
+
     expect($service->update($transactionModel, ['note' => 'verified with gateway']))->toBeTrue()
         ->and($transactionModel->getNote())->toBe('verified with gateway');
 });
@@ -1421,6 +1445,7 @@ test('a still-running worker cannot be reclaimed after its claim ages', function
 test('locked transaction edits recheck settled history before applying stale values', function (string $currentStatus): void {
     $db = Tests\Helpers\fencedConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
     $db->executeStatement('CREATE TABLE "transaction" (id INTEGER PRIMARY KEY, status TEXT NOT NULL, amount TEXT)');
+    $db->executeStatement('CREATE TABLE client_balance (id INTEGER PRIMARY KEY, gateway_transaction_id INTEGER, gateway_receipt_key TEXT)');
     $db->executeStatement('INSERT INTO "transaction" (id, status, amount) VALUES (?, ?, ?)', [1, $currentStatus, '25.00']);
     $model = createEntity(Transaction::class, ['id' => 1, 'amount' => '10.00']);
     $model->setStatus(Transaction::STATUS_RECEIVED);
@@ -1461,6 +1486,7 @@ test('a stale Doctrine entity cannot rewrite a concurrently settled transaction'
 
     try {
         (new Doctrine\ORM\Tools\SchemaTool($first))->createSchema([$first->getClassMetadata(Transaction::class)]);
+        $first->getConnection()->executeStatement('CREATE TABLE client_balance (id INTEGER PRIMARY KEY, gateway_transaction_id INTEGER, gateway_receipt_key TEXT)');
         $tx = (new Transaction())->setStatus(Transaction::STATUS_RECEIVED)->setAmount('10.00');
         $first->persist($tx);
         $first->flush();
@@ -1491,6 +1517,7 @@ test('API metadata updates preserve a processing claim and notify after commit',
         $em->getEventManager()->addEventListener(Doctrine\ORM\Tools\ToolEvents::postGenerateSchemaTable, new FOSSBilling\Core\Doctrine\IndexLengthsListener());
     }
     (new Doctrine\ORM\Tools\SchemaTool($em))->createSchema([$em->getClassMetadata(Transaction::class)]);
+    $em->getConnection()->executeStatement('CREATE TABLE client_balance (id INTEGER PRIMARY KEY, gateway_transaction_id INTEGER, gateway_receipt_key TEXT)');
     $tx = (new Transaction())->setStatus(Transaction::STATUS_RECEIVED);
     $em->persist($tx);
     $em->flush();

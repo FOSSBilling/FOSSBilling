@@ -19,6 +19,9 @@ class ClientBalanceRepository extends EntityRepository
     /** Transaction statuses whose linked receipts stay reserved for their invoice. */
     private const array RESERVATION_TX_STATUSES = ['processed', 'received', 'processing', 'error'];
 
+    /** Deferred transaction statuses whose verified receipts still count as received funds. */
+    private const array DEFERRED_RECEIPT_TX_STATUSES = ['received', 'processing', 'error'];
+
     /** Caller holds the client credit lock and payment transaction. */
     public function reconcileHistoricalGatewayReceiptsForInvoice(int $invoiceId): void
     {
@@ -146,6 +149,19 @@ class ClientBalanceRepository extends EntityRepository
         $txTable = $connection->quoteSingleIdentifier('transaction');
 
         return (float) $connection->fetchOne("SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN $txTable t ON t.id = b.gateway_transaction_id WHERE t.invoice_id = ? AND t.status = ? AND b.gateway_receipt_key IS NOT NULL", [$invoiceId, 'processed']);
+    }
+
+    /** Verified receipts whose transactions are deferred (received/processing/error). */
+    public function getDeferredGatewayReceiptSumForInvoice(int $invoiceId): float
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $txTable = $connection->quoteSingleIdentifier('transaction');
+
+        return (float) $connection->fetchOne(
+            "SELECT COALESCE(SUM(b.amount), 0) FROM client_balance b JOIN {$txTable} d ON d.id = b.gateway_transaction_id WHERE d.invoice_id = ? AND d.status IN (?) AND b.gateway_receipt_key IS NOT NULL",
+            [$invoiceId, self::DEFERRED_RECEIPT_TX_STATUSES],
+            [\Doctrine\DBAL\ParameterType::INTEGER, \Doctrine\DBAL\ArrayParameterType::STRING],
+        );
     }
 
     /** @return array<int, float> */

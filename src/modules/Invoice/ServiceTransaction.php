@@ -141,26 +141,42 @@ class ServiceTransaction implements InjectionAwareInterface
                 && array_diff(array_keys($data), ['id', 'note', 'error', 'error_code']) !== []) {
                 throw new InformationException('Release the interrupted transaction before editing payment fields.');
             }
-            if ($status === Transaction::STATUS_PROCESSED || $status !== $model->getStatus()) {
+            $receiptBacked = $this->hasGatewayReceipt($model);
+            if ($status === Transaction::STATUS_PROCESSED || $status !== $model->getStatus() || $receiptBacked) {
                 $em->refresh($model);
             }
 
-            return $this->applyUpdate($model, $data);
+            return $this->applyUpdate($model, $data, $receiptBacked);
         });
         $this->di['event_dispatcher']->dispatch(new AfterAdminTransactionUpdateEvent((int) $model->getId()));
 
         return $updated;
     }
 
-    private function applyUpdate(Transaction $model, array $data): bool
+    private function hasGatewayReceipt(Transaction $model): bool
+    {
+        $id = (int) $model->getId();
+        if ($id <= 0) {
+            return false;
+        }
+
+        return $this->di['em']->getConnection()->fetchOne(
+            'SELECT 1 FROM client_balance WHERE gateway_transaction_id = ? AND gateway_receipt_key IS NOT NULL LIMIT 1',
+            [$id],
+        ) !== false;
+    }
+
+    private function applyUpdate(Transaction $model, array $data, bool $receiptBacked = false): bool
     {
         $transactionId = (int) $model->getId();
         $this->di['event_dispatcher']->dispatch(new BeforeAdminTransactionUpdateEvent($transactionId));
 
-        // A processed transaction records money that already moved. Its
-        // history fields are frozen; only operational annotations (note,
-        // error, error code) may still be edited.
-        if ($model->getStatus() === Transaction::STATUS_PROCESSED) {
+        // A processed transaction, or one with a linked verified gateway
+        // receipt, records money that already moved. Its history fields are
+        // frozen; only operational annotations (note, error, error code) may
+        // still be edited, so a deferred receipt stays bound to its invoice
+        // and amount until settlement completes.
+        if ($model->getStatus() === Transaction::STATUS_PROCESSED || $receiptBacked) {
             $this->assertNoProcessedHistoryChange($model, $data);
         }
 

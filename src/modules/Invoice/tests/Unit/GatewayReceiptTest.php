@@ -60,7 +60,8 @@ test('gateway receipts are recorded without settling while an order deletion is 
     // Even if a failed retry moves the transaction to ERROR, the verified
     // receipt's reservation is retained until staff reconcile it.
     $em->getConnection()->executeStatement('UPDATE "transaction" SET status = ? WHERE id = ?', [Transaction::STATUS_ERROR, $transaction->getId()]);
-    expect($em->getRepository(ClientBalance::class)->getGatewayReceiptReservationForInvoice((int) $invoice->getId()))->toBe(15.0);
+    expect($em->getRepository(ClientBalance::class)->getGatewayReceiptReservationForInvoice((int) $invoice->getId()))->toBe(15.0)
+        ->and($service->getAmountPaid($invoice))->toBe(15.0);
 
     $em->getConnection()->executeStatement('DELETE FROM client_order_meta WHERE client_order_id = ?', [(int) $order->getId()]);
     $em->clear();
