@@ -458,11 +458,27 @@ class Service implements InjectionAwareInterface
      * Extract a normalized "sld+tld" domain string from a config array.
      * Handles register_*, transfer_*, and free subdomain key pairs.
      * Returns null when the config does not describe a domain.
+     *
+     * The active action selects which key pair identifies the domain:
+     * a transfer config may also carry inactive register keys, and those
+     * must not hide a duplicate transfer of the same domain.
      */
     private function extractDomainFromConfig(array $config, array $parentConfig = []): ?string
     {
-        $sld = $config['register_sld'] ?? $config['transfer_sld'] ?? null;
-        $tld = $config['register_tld'] ?? $config['transfer_tld'] ?? null;
+        $domainConfig = is_array($config['domain'] ?? null) ? $config['domain'] : [];
+        $parentDomainConfig = is_array($parentConfig['domain'] ?? null) ? $parentConfig['domain'] : [];
+        $action = $config['action']
+            ?? $domainConfig['action']
+            ?? $parentDomainConfig['action']
+            ?? $parentConfig['action']
+            ?? null;
+        if ($action === 'transfer') {
+            $sld = $config['transfer_sld'] ?? $config['register_sld'] ?? null;
+            $tld = $config['transfer_tld'] ?? $config['register_tld'] ?? null;
+        } else {
+            $sld = $config['register_sld'] ?? $config['transfer_sld'] ?? null;
+            $tld = $config['register_tld'] ?? $config['transfer_tld'] ?? null;
+        }
         if ($sld !== null && $tld !== null) {
             return strtolower($sld . $tld);
         }
