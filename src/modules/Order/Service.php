@@ -17,6 +17,7 @@ use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Box\Mod\Invoice\PendingPayments;
 use Box\Mod\Invoice\Repository\InvoiceItemRepository;
+use Box\Mod\Invoice\Repository\InvoiceRepository;
 use Box\Mod\Invoice\Service as InvoiceService;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Entity\OrderMeta;
@@ -3229,17 +3230,33 @@ class Service implements InjectionAwareInterface
         $this->withLinkageRetries(
             function () use ($connection, $orderIds, $staffActor, $forceDelete, &$createdClaims): void {
                 $createdClaims = [];
-                $connection->transactional(function () use ($orderIds, $staffActor, $forceDelete, &$createdClaims): void {
-                    foreach ($orderIds as $orderId) {
-                        $order = $this->di['em']->find(Order::class, $orderId);
-                        if (!$order instanceof Order) {
-                            continue;
-                        }
-                        // The endpoint may have loaded this order before a
-                        // new invoice link committed; a plain refresh (no
-                        // row lock, preserving invoice-before-order order)
-                        // keeps eligibility from checking a stale null link.
-                        $this->di['em']->refresh($order);
+                $em = $this->di['em'];
+                $targets = [];
+                $invoiceIds = [];
+                foreach ($orderIds as $orderId) {
+                    $order = $em->find(Order::class, $orderId);
+                    if (!$order instanceof Order) {
+                        continue;
+                    }
+                    $em->refresh($order);
+                    $targets[$orderId] = $order;
+                    $invoiceId = $order->getUnpaidInvoiceId();
+                    if ($invoiceId !== null) {
+                        $invoiceIds[$invoiceId] = $invoiceId;
+                    }
+                }
+                sort($invoiceIds);
+
+                $connection->transactional(function () use ($em, $targets, $invoiceIds, $orderIds, $staffActor, $forceDelete, &$createdClaims): void {
+                    /** @var InvoiceRepository $invoiceRepository */
+                    $invoiceRepository = $em->getRepository(Invoice::class);
+                    // Lock every linked invoice in ID order before the first
+                    // snapshot read. Pending payment admission uses the same
+                    // invoice lock and may have committed while we waited.
+                    foreach ($invoiceIds as $invoiceId) {
+                        $invoiceRepository->lockAndGetStatus($invoiceId);
+                    }
+                    foreach ($targets as $orderId => $order) {
                         $claim = $this->claimDeletionHold($order, $staffActor, $forceDelete, $orderIds);
                         if ($claim['created']) {
                             $createdClaims[$orderId] = true;

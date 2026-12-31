@@ -5590,10 +5590,6 @@ class Service implements InjectionAwareInterface
             }
 
             $status = $invoiceRepository->lockAndGetStatus($invoiceId);
-            if ($status === Invoice::STATUS_PAID) {
-                return;
-            }
-
             $em->refresh($order, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             $currentInvoiceId = $order->getUnpaidInvoiceId();
             if ($currentInvoiceId === null || $currentInvoiceId !== $invoiceId) {

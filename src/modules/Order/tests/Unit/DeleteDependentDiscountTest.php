@@ -12,6 +12,7 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\Promo;
 use Box\Mod\Product\Entity\PromoRedemption;
 use Box\Mod\Servicelicense\Entity\ServiceLicense;
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMSetup;
@@ -19,13 +20,13 @@ use Doctrine\ORM\Tools\SchemaTool;
 
 use function Tests\Helpers\container;
 
-function dependentDiscountContext(): array
+function dependentDiscountContext(?Connection $connection = null): array
 {
     $config = ORMSetup::createAttributeMetadataConfig([PATH_MODS], true);
     $config->setUseSchemaEditorApi(true);
     $config->setProxyDir(sys_get_temp_dir());
     $config->setProxyNamespace('DeleteDependentDiscountTestProxies');
-    $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $connection ??= DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
     $em = new EntityManager($connection, $config);
     (new SchemaTool($em))->createSchema(array_map($em->getClassMetadata(...), [
         Box\Mod\Order\Entity\ClientOrderCancelRequest::class,
@@ -1162,12 +1163,18 @@ test('a combined deletion is refused as a whole when a target deletion was inter
         ->and($em->find(Order::class, $parentId))->not->toBeNull();
 });
 
-test('a combined deletion claims every target before deleting the first one', function (): void {
-    $context = dependentDiscountContext();
+test('a combined deletion locks invoices in ID order and claims every target before deletion', function (): void {
+    $logger = new Tests\Helpers\TestLogger();
+    $config = new Doctrine\DBAL\Configuration();
+    $config->setMiddlewares([new Doctrine\DBAL\Logging\Middleware($logger)]);
+    $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true], $config);
+    $context = dependentDiscountContext($connection);
     $em = $context['em'];
-    $connection = $context['connection'];
 
-    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em);
+    $addon = dependentDiscountOrder($em, []);
+    $parent = dependentDiscountOrder($em, []);
+    $parentInvoice = dependentDiscountInvoice($em, [['order' => $parent, 'price' => 100]]);
+    $addonInvoice = dependentDiscountInvoice($em, [['order' => $addon, 'price' => 50]]);
 
     $addonId = $addon->getId();
     $parentId = $parent->getId();
@@ -1176,8 +1183,14 @@ test('a combined deletion claims every target before deleting the first one', fu
         $heldDuringFirstDeletion ??= Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $parentId);
     };
 
+    $logger->calls = [];
     expect($context['service']->deleteFromOrderSet([$addon, $parent]))->toBeTrue()
         ->and($heldDuringFirstDeletion)->toBeTrue();
+
+    $begin = array_search('Beginning transaction', array_column(array_column($logger->calls, 'params'), 0), true);
+    $firstQueries = array_column(array_column(array_slice($logger->calls, $begin + 1, 2), 'params'), 1);
+    expect(array_column($firstQueries, 'sql'))->toBe(array_fill(0, 2, 'SELECT status, issued FROM invoice WHERE id = ?'))
+        ->and(array_column(array_column($firstQueries, 'params'), 1))->toBe([$parentInvoice->getId(), $addonInvoice->getId()]);
 
     $em->clear();
     expect($em->find(Order::class, $addonId))->toBeNull()
