@@ -18,6 +18,7 @@ namespace Box\Mod\Order\Api;
 use Box\Mod\Client\Entity\Client as ClientEntity;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Repository\OrderRepository;
+use Box\Mod\Staff\Entity\Admin as StaffAdmin;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Pagination\Options;
@@ -314,30 +315,13 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
         $addons = $delete_addons ? $this->getService()->getOrderAddonsList($order) : [];
 
-        // Preflight the billing grants for the whole set before deleting
-        // anything, so a combined deletion cannot remove add-ons and only
-        // then be refused on the parent. Every target is evaluated with
-        // the complete target set, matching the coordinated claim:
-        // co-targets must not hide each other's supplier products from
-        // the dependency check.
-        $targets = array_merge($addons, [$order]);
-        $targetIds = array_map(static fn (Order $target): int => (int) $target->getId(), $targets);
-        foreach ($targets as $deletionTarget) {
-            $linkedInvoiceId = $deletionTarget->getUnpaidInvoiceId();
-            $linkedInvoice = $linkedInvoiceId !== null ? $this->di['em']->getRepository(\Box\Mod\Invoice\Entity\Invoice::class)->find($linkedInvoiceId) : null;
-            if ($linkedInvoiceId !== null && $linkedInvoice instanceof \Box\Mod\Invoice\Entity\Invoice && $linkedInvoice->getStatus() === \Box\Mod\Invoice\Entity\Invoice::STATUS_UNPAID && $this->di['mod_service']('Invoice')->invoiceHasSiblingDiscount((int) $linkedInvoiceId, (int) $deletionTarget->getId(), $targetIds)) {
-                $this->checkPermissions('invoice', 'manage_invoices');
-                $this->checkPermissions('product', 'manage_promos');
-
-                break;
-            }
-        }
+        $staffActor = $this->identity instanceof StaffAdmin ? $this->identity : true;
 
         if ($addons !== []) {
-            return $this->getService()->deleteFromOrderSet(array_merge($addons, [$order]), $forceDelete, true);
+            return $this->getService()->deleteFromOrderSet([...$addons, $order], $forceDelete, $staffActor);
         }
 
-        return $this->getService()->deleteFromOrder($order, $forceDelete, true);
+        return $this->getService()->deleteFromOrder($order, $forceDelete, $staffActor);
     }
 
     /**

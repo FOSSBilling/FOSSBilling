@@ -477,13 +477,15 @@ test('deletes an order', function (): void {
 test('deletes an order with addons', function (): void {
     $order = createEntity(Box\Mod\Order\Entity\Order::class);
 
+    $addon = createEntity(Box\Mod\Order\Entity\Order::class);
+
     $apiMock = apiEndpoint(Mockery::mock(Admin::class)->makePartial());
     $apiMock->shouldAllowMockingProtectedMethods();
     $apiMock->shouldReceive('_getOrder')->atLeast()->once()->andReturn($order);
 
     $serviceMock = Mockery::mock(Service::class);
-    $serviceMock->shouldReceive('deleteFromOrderSet')->atLeast()->once()->andReturn(true);
-    $serviceMock->shouldReceive('getOrderAddonsList')->atLeast()->once()->andReturn([createEntity(Box\Mod\Order\Entity\Order::class)]);
+    $serviceMock->shouldReceive('deleteFromOrderSet')->once()->with([$addon, $order], false, $apiMock->getIdentity())->andReturn(true);
+    $serviceMock->shouldReceive('getOrderAddonsList')->atLeast()->once()->andReturn([$addon]);
 
     $apiMock->setService($serviceMock);
 

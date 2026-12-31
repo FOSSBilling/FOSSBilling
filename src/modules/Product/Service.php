@@ -2942,9 +2942,11 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Release the selected reservations and decrement their checkout usage counts.
+     *
      * @param list<PromoRedemption> $redemptions
      */
-    private function releasePromoRedemptions(array $redemptions, string $reason): void
+    public function releasePromoRedemptions(array $redemptions, string $reason): void
     {
         if ($redemptions === []) {
             return;

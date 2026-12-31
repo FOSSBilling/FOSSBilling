@@ -471,6 +471,38 @@ test('deleting the required product order removes only the dependent stacked pro
         ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(50.0);
 });
 
+test('deletion releases only the dependent application of a repeated promotion', function (bool $dependentFirst): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+
+    $gateProduct = dependentDiscountProduct($em, 'Gate', 'product');
+    $promo = dependentDiscountPromo($em, 'REPEATED20', []);
+    $promo->setValue(20)->setUsed(2);
+    $gate = dependentDiscountOrder($em, ['ProductId' => $gateProduct->getId()]);
+    $prize = dependentDiscountOrder($em, ['Price' => 100, 'Discount' => 40, 'PromoId' => $promo->getId(), 'PromoUsed' => 1]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $gate, 'price' => 10],
+        ['order' => $prize, 'price' => 100],
+    ], $prize, 40);
+    $first = dependentDiscountRedemption($em, $promo, $prize->getId(), $invoice->getId(), 20);
+    $second = dependentDiscountRedemption($em, $promo, $prize->getId(), $invoice->getId(), 20);
+    [$dependent, $unconditional] = $dependentFirst ? [$first, $second] : [$second, $first];
+    $dependent->setRequiredProductIds([$gateProduct->getId()]);
+    $em->flush();
+
+    expect($context['service']->deleteFromOrder($gate))->toBeTrue();
+
+    $em->clear();
+    $savedPrize = $em->find(Order::class, $prize->getId());
+    expect((float) $savedPrize->getDiscount())->toBe(20.0)
+        ->and($savedPrize->getPromoId())->toBe($promo->getId())
+        ->and($em->find(PromoRedemption::class, $dependent->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and($em->find(PromoRedemption::class, $unconditional->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED)
+        ->and($em->find(Promo::class, $promo->getId())->getUsed())->toBe(1)
+        ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-20.0);
+})->with(['dependent first' => true, 'unconditional first' => false]);
+
 test('requirements added to a promotion after checkout do not revoke its discount', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
@@ -958,7 +990,7 @@ test('unrelated families from different carts do not link a free domain discount
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-11.99);
 });
 
-test('staff without invoice and promo grants cannot trigger sibling discount cleanup', function (): void {
+test('staff without invoice and promo grants cannot trigger sibling discount cleanup', function (bool $duringDeletion): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
     $connection = $context['connection'];
@@ -976,7 +1008,12 @@ test('staff without invoice and promo grants cannot trigger sibling discount cle
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
-    dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+    $reservePromo = fn (): PromoRedemption => dependentDiscountRedemption($em, $promo, (int) $prize->getId(), (int) $invoice->getId(), 80);
+    if ($duringDeletion) {
+        $context['subscription']->onCancel = $reservePromo;
+    } else {
+        $reservePromo();
+    }
     $gateId = $gate->getId();
     $licenseId = $gate->getServiceId();
 
@@ -989,9 +1026,10 @@ test('staff without invoice and promo grants cannot trigger sibling discount cle
     $em = new EntityManager($connection, $em->getConfiguration());
     $em->clear();
     expect($em->find(Order::class, $gateId))->not->toBeNull()
-        ->and($em->find(ServiceLicense::class, $licenseId))->not->toBeNull()
+        ->and($em->find(ServiceLicense::class, $licenseId) === null)->toBe($duringDeletion)
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, $gateId))->toBe($duringDeletion)
         ->and((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(80.0);
-});
+})->with(['before deletion' => false, 'during deletion' => true]);
 
 test('reissuing an invoice remaps the recorded setup line for later waiver restoration', function (): void {
     $context = dependentDiscountContext();
@@ -1238,7 +1276,7 @@ test('a combined deletion evaluates promotion dependencies against the whole tar
         ->and((float) $em->find(Order::class, $prizeId)->getDiscount())->toBe(80.0);
 });
 
-test('a combined deletion uses the whole target set for grant dependency checks', function (): void {
+test('a combined deletion checks billing grants for any co-target still present at each step', function (bool $addonFirst): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
     $connection = $context['connection'];
@@ -1260,40 +1298,47 @@ test('a combined deletion uses the whole target set for grant dependency checks'
     $parentId = $parent->getId();
     $addonId = $addon->getId();
 
-    // The add-on's discount depends on the parent, but both are deleted
-    // together, so no surviving sibling needs reconciling and staff
-    // without the billing grants can delete both.
-    $context['auth']->adminLoggedIn = true;
     $context['staff']->allowInvoice = false;
-
-    expect($context['service']->deleteFromOrderSet([$parent, $addon], false, true))->toBeTrue();
+    if ($addonFirst) {
+        expect($context['service']->deleteFromOrderSet([$addon, $parent], false, true))->toBeTrue();
+    } else {
+        expect(fn () => $context['service']->deleteFromOrderSet([$parent, $addon], false, true))
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'manage_invoices');
+        expect((float) $connection->fetchOne('SELECT discount FROM client_order WHERE id = ?', [$addonId]))->toBe(80.0);
+    }
 
     $em = new EntityManager($connection, $em->getConfiguration());
-    $em->clear();
-    expect($em->find(Order::class, $parentId))->toBeNull()
-        ->and($em->find(Order::class, $addonId))->toBeNull();
-});
+    expect($em->find(Order::class, $parentId) === null)->toBe($addonFirst)
+        ->and($em->find(Order::class, $addonId) === null)->toBe($addonFirst)
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, $parentId))->toBeFalse()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, $addonId))->toBeFalse();
+})->with(['add-on first' => true, 'parent first' => false]);
 
-test('a combined deletion releases claims for targets it never attempted when an earlier deletion fails', function (): void {
+test('a failed add-on backend deletion leaves the older parent and its add-on in the group', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
     $connection = $context['connection'];
 
-    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em);
+    $parent = dependentDiscountOrder($em, ['GroupId' => 'parent-group']);
+    $addon = dependentDiscountOrder($em, ['GroupId' => 'parent-group', 'GroupMaster' => false]);
     $addonId = $addon->getId();
     $parentId = $parent->getId();
-    $context['subscription']->onCancel = function (): void {
-        throw new RuntimeException('Backend unavailable');
-    };
+    $di = $context['service']->getDi();
+    $services = $di['mod_service'];
+    unset($di['mod_service']);
+    $backend = Mockery::mock(Box\Mod\Servicelicense\Service::class);
+    $backend->shouldReceive('action_delete')->once()->with($addon, false)->andThrow(new RuntimeException('Backend unavailable'));
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => strtolower($module) === 'servicelicense' ? $backend : $services($module, $sub));
 
     expect(fn () => $context['service']->deleteFromOrderSet([$addon, $parent]))
         ->toThrow(RuntimeException::class, 'Backend unavailable');
 
-    $em = new EntityManager($connection, $em->getConfiguration());
     $em->clear();
-    expect($em->find(Order::class, $parentId))->not->toBeNull()
-        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $addonId))->toBeTrue()
-        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, (int) $parentId))->toBeFalse();
+    $savedParent = $em->find(Order::class, $parentId);
+    expect($savedParent)->not->toBeNull()
+        ->and(array_map(static fn (Order $order): ?int => $order->getId(), $context['service']->getOrderAddonsList($savedParent)))->toBe([$addonId])
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, $addonId))->toBeTrue()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, $parentId))->toBeFalse();
 });
 
 test('a combined deletion releases the current target claim when failure precedes the backend call', function (): void {

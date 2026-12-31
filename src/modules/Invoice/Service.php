@@ -54,6 +54,8 @@ use Box\Mod\Invoice\Repository\InvoiceRepository;
 use Box\Mod\Invoice\Repository\TransactionRepository;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Repository\OrderRepository;
+use Box\Mod\Product\Entity\PromoRedemption;
+use Box\Mod\Staff\Entity\Admin;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Dompdf\Dompdf;
@@ -611,7 +613,7 @@ class Service implements InjectionAwareInterface
         $redemptions = $productService->getPromoRedemptionRepository()->findBy(
             [
                 'invoiceId' => (int) $invoice->getId(),
-                'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                'phase' => PromoRedemption::PHASE_CHECKOUT,
             ],
             ['id' => 'ASC']
         );
@@ -638,7 +640,7 @@ class Service implements InjectionAwareInterface
                 'removable' => false,
             ];
             $grouped[$key]['discount_amount'] += (float) ($redemption->getDiscountAmount() ?? 0);
-            if ($redemption->getStatus() === \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED) {
+            if ($redemption->getStatus() === PromoRedemption::STATUS_RESERVED) {
                 $grouped[$key]['removable'] = true;
             }
         }
@@ -5421,11 +5423,11 @@ class Service implements InjectionAwareInterface
                 $client,
                 $order,
                 $invoice,
-                \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                PromoRedemption::PHASE_CHECKOUT,
                 $amount,
                 $order->getCurrency(),
                 $order->getCreatedAt()?->format('Y-m-d H:i:s'),
-                \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
+                PromoRedemption::STATUS_RESERVED,
             );
 
             $this->di['em']->flush();
@@ -5476,8 +5478,8 @@ class Service implements InjectionAwareInterface
             $redemptions = $productService->getPromoRedemptionRepository()->findBy([
                 'clientOrderId' => (int) $order->getId(),
                 'promo' => $promo,
-                'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
-                'status' => \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
+                'phase' => PromoRedemption::PHASE_CHECKOUT,
+                'status' => PromoRedemption::STATUS_RESERVED,
             ]);
 
             if ($redemptions === []) {
@@ -5507,10 +5509,10 @@ class Service implements InjectionAwareInterface
             $remaining = $productService->getPromoRedemptionRepository()->findBy(
                 [
                     'clientOrderId' => (int) $order->getId(),
-                    'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                    'phase' => PromoRedemption::PHASE_CHECKOUT,
                     'status' => [
-                        \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
-                        \Box\Mod\Product\Entity\PromoRedemption::STATUS_COMMITTED,
+                        PromoRedemption::STATUS_RESERVED,
+                        PromoRedemption::STATUS_COMMITTED,
                     ],
                 ],
                 ['id' => 'ASC']
@@ -5577,10 +5579,10 @@ class Service implements InjectionAwareInterface
      * this transaction rolls back and releases the order lock, and the
      * caller restarts against the current linkage.
      */
-    public function assertDeletionEligible(Order $order, bool $staffActor, array $alsoExcludedOrderIds = []): void
+    public function assertDeletionEligible(Order $order, Admin|bool $staffActor, array $earlierOrderIds = []): void
     {
         $em = $this->di['em'];
-        $em->wrapInTransaction(function () use ($em, $order, $staffActor, $alsoExcludedOrderIds): void {
+        $em->wrapInTransaction(function () use ($em, $order, $staffActor, $earlierOrderIds): void {
             /** @var InvoiceRepository $invoiceRepository */
             $invoiceRepository = $em->getRepository(Invoice::class);
 
@@ -5603,10 +5605,8 @@ class Service implements InjectionAwareInterface
                 return;
             }
 
-            if ($staffActor && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId(), $alsoExcludedOrderIds)) {
-                $staff = $this->di['mod_service']('Staff');
-                $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
-                $staff->checkPermissionsAndThrowException('product', 'manage_promos');
+            if ($staffActor && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId(), $earlierOrderIds)) {
+                $this->assertDiscountReconciliationPermissions($staffActor);
             }
 
             $this->throwIfProcessingPendingPayment($invoiceId);
@@ -5623,7 +5623,7 @@ class Service implements InjectionAwareInterface
      * promotion (or one whose requirements the remaining orders still
      * satisfy) is left unchanged, so it needs no reconciliation.
      */
-    public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId, array $alsoExcludedOrderIds = []): bool
+    public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId, array $earlierOrderIds = []): bool
     {
         $em = $this->di['em'];
         $deletedOrder = $em->getRepository(Order::class)->find($deletedId);
@@ -5631,20 +5631,10 @@ class Service implements InjectionAwareInterface
             return false;
         }
 
-        // For a combined deletion every target leaves together, so all
-        // of them are excluded from what remains; checking one target at a
-        // time would let co-targets hide each other's dependencies. Only
-        // orders on this invoice can have supplied products to it.
-        $excludedIds = array_values(array_unique(array_map(intval(...), [$deletedId, ...$alsoExcludedOrderIds])));
-        $deletedProductIds = [];
-        foreach ($excludedIds as $excludedId) {
-            $excludedOrder = $excludedId === $deletedId ? $deletedOrder : $em->getRepository(Order::class)->find($excludedId);
-            if ($excludedOrder instanceof Order
-                && (int) $excludedOrder->getUnpaidInvoiceId() === $invoiceId
-                && $excludedOrder->getProductId() !== null) {
-                $deletedProductIds[] = $excludedOrder->getProductId();
-            }
-        }
+        // Earlier targets are already gone at this step. Later targets
+        // remain siblings because a failed deletion can leave them in place.
+        $excludedIds = [$deletedId, ...$earlierOrderIds];
+        $deletedProductId = $deletedOrder->getProductId();
 
         $siblings = [];
         foreach ($em->createQueryBuilder()->select('o')->from(Order::class, 'o')
@@ -5692,19 +5682,20 @@ class Service implements InjectionAwareInterface
         foreach ($siblings as $siblingId => $sibling) {
             $discount = (float) ($sibling->getDiscount() ?? 0);
 
-            $promoData = $this->checkoutPromoRedemptionShares($sibling, $invoiceId, false);
-            $shares = $promoData['shares'];
-
-            foreach ($promoData['required'] as $required) {
-                // Only a missing product a deleted order itself supplied
-                // makes the promotion dependent on this deletion; a
-                // requirement already unmet before it stays untouched.
-                if (array_intersect($deletedProductIds, array_diff($required, $remainingProductIds)) !== []) {
+            $promoDiscount = 0.0;
+            foreach ($this->reservedCheckoutRedemptions($sibling, $invoiceId, false) as $redemption) {
+                $promo = $redemption->getPromo();
+                if ($promo === null) {
+                    continue;
+                }
+                $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
+                if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
                     return true;
                 }
+                $promoDiscount += (float) $redemption->getDiscountAmount();
             }
 
-            $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
+            $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
             if ($relatedPortion > 0 && ($checkoutLineOrderIds[$siblingId] ?? false) && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
                 return true;
             }
@@ -5713,56 +5704,37 @@ class Service implements InjectionAwareInterface
         return false;
     }
 
-    /**
-     * Reserved checkout redemptions for one sibling, grouped by promotion.
-     * Required products are judged by the snapshot recorded at checkout
-     * when present; rows from before the snapshot fall back to the
-     * promotion's current requirements. Shared by the deletion predicate
-     * above and the reconciliation below so both judge dependence the
-     * same way; reconciliation additionally takes locking reads.
-     *
-     * @return array{promos: array<int, \Box\Mod\Product\Entity\Promo>, shares: array<int, float>, required: array<int, list<int>>, freeSetup: array<int, ?bool>}
-     */
-    private function checkoutPromoRedemptionShares(Order $sibling, int $invoiceId, bool $lockRedemptions): array
+    /** @return list<PromoRedemption> */
+    private function reservedCheckoutRedemptions(Order $sibling, int $invoiceId, bool $lockRedemptions): array
     {
         $em = $this->di['em'];
-        $query = $em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
+        $query = $em->createQueryBuilder()->select('r')->from(PromoRedemption::class, 'r')
             ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status')
             ->setParameter('siblingId', (int) $sibling->getId())
             ->setParameter('invoiceId', $invoiceId)
-            ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
-            ->setParameter('status', \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED);
-        $lockingQuery = $query->getQuery();
+            ->setParameter('phase', PromoRedemption::PHASE_CHECKOUT)
+            ->setParameter('status', PromoRedemption::STATUS_RESERVED)
+            ->getQuery();
         if ($lockRedemptions) {
-            $lockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            $query->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
         }
 
-        $promos = [];
-        $shares = [];
-        $snapshots = [];
-        $freeSetupSnapshots = [];
-        foreach ($lockingQuery->getResult() as $redemption) {
-            if ($lockRedemptions) {
+        $redemptions = $query->getResult();
+        if ($lockRedemptions) {
+            foreach ($redemptions as $redemption) {
                 $em->refresh($redemption, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             }
-            $promo = $redemption->getPromo();
-            if (!$promo instanceof \Box\Mod\Product\Entity\Promo) {
-                continue;
-            }
-            $promoId = (int) $promo->getId();
-            $shares[$promoId] = ($shares[$promoId] ?? 0.0) + (float) ($redemption->getDiscountAmount() ?? 0);
-            $promos[$promoId] = $promo;
-            $snapshots[$promoId] ??= $redemption->getRequiredProductIds();
-            $freeSetupSnapshots[$promoId] ??= $redemption->getFreeSetup();
         }
 
-        $productService = $this->di['mod_service']('Product');
-        $required = [];
-        foreach ($promos as $promoId => $promo) {
-            $required[$promoId] = $snapshots[$promoId] ?? $productService->getPromoRequiredProducts($promo);
-        }
+        return $redemptions;
+    }
 
-        return ['promos' => $promos, 'shares' => $shares, 'required' => $required, 'freeSetup' => $freeSetupSnapshots];
+    private function assertDiscountReconciliationPermissions(Admin|bool $staffActor): void
+    {
+        $staff = $this->di['mod_service']('Staff');
+        $member = $staffActor instanceof Admin ? $staffActor : null;
+        $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices', member: $member);
+        $staff->checkPermissionsAndThrowException('product', 'manage_promos', member: $member);
     }
 
     private function throwIfProcessingPendingPayment(int $invoiceId): void
@@ -5791,7 +5763,7 @@ class Service implements InjectionAwareInterface
      * matching the PendingPayments contract that such invoices' orders are
      * not removed.
      */
-    public function removeDependentDiscountsForDeletedOrder(Order $deletedOrder): void
+    public function removeDependentDiscountsForDeletedOrder(Order $deletedOrder, Admin|bool $staffActor = false): void
     {
         $em = $this->di['em'];
 
@@ -5879,20 +5851,18 @@ class Service implements InjectionAwareInterface
 
         $remainingProductIds = [];
         foreach ($siblings as $sibling) {
+            // The locking query does not refresh already-managed entities.
+            $em->refresh($sibling, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             if ($sibling->getProductId() !== null) {
                 $remainingProductIds[] = (int) $sibling->getProductId();
             }
         }
 
         $productService = $this->di['mod_service']('Product');
+        $deletedProductId = $deletedOrder->getProductId();
+        $checkBillingGrants = (bool) $staffActor;
 
         foreach ($siblings as $siblingId => $sibling) {
-            // A promotion can grant only a setup waiver, leaving the order
-            // discount and discount line at zero; redemptions are therefore
-            // reconciled independently of a positive product discount, and
-            // the discount line is only adjusted when one exists.
-            // The locking query does not refresh already-managed entities.
-            $em->refresh($sibling, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             $discount = (float) ($sibling->getDiscount() ?? 0);
 
             $line = null;
@@ -5922,38 +5892,47 @@ class Service implements InjectionAwareInterface
             }
 
             $removed = 0.0;
-            $promoRemoved = false;
+            $promoDiscount = 0.0;
+            $releasedRedemptions = [];
             $releasedFreeSetup = false;
-            $promoData = $this->checkoutPromoRedemptionShares($sibling, $invoiceId, true);
-            $shares = $promoData['shares'];
-            foreach ($promoData['promos'] as $promoId => $promo) {
-                $required = $promoData['required'][$promoId];
-                // Release only when the deleted order supplied a product
-                // the remaining orders no longer provide; a requirement
-                // already unmet before this deletion stays untouched.
-                if (!in_array((int) $deletedOrder->getProductId(), array_diff($required, $remainingProductIds), true)) {
+            foreach ($this->reservedCheckoutRedemptions($sibling, $invoiceId, true) as $redemption) {
+                $promo = $redemption->getPromo();
+                if ($promo === null) {
                     continue;
                 }
-                $productService->releaseCheckoutPromoRedemptions($sibling, $promo, 'required_product_deleted', $invoice);
-                $removed += $shares[$promoId];
-                $promoRemoved = true;
-                $releasedFreeSetup = $releasedFreeSetup || ($promoData['freeSetup'][$promoId] ?? $promo->isFreeSetup());
+                $share = (float) $redemption->getDiscountAmount();
+                $promoDiscount += $share;
+                $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
+                // Only release an application that depended on this order.
+                if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
+                    $releasedRedemptions[] = $redemption;
+                    $removed += $share;
+                    $releasedFreeSetup = $releasedFreeSetup || ($redemption->getFreeSetup() ?? $promo->isFreeSetup());
+                }
             }
 
-            $relatedPortion = max(0.0, round($discount - array_sum($shares), 2));
+            $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
             if ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
                 $removed += $relatedPortion;
             }
 
             $removed = round(min($removed, $discount), 2);
+            $promoRemoved = $releasedRedemptions !== [];
+            // Billing may have changed while backend deletion was running.
+            if ($checkBillingGrants && ($promoRemoved || $removed > 0)) {
+                $this->assertDiscountReconciliationPermissions($staffActor);
+                $checkBillingGrants = false;
+            }
 
             $remainingFreeSetup = false;
             if ($promoRemoved) {
-                $remainingQuery = $em->createQueryBuilder()->select('r')->from(\Box\Mod\Product\Entity\PromoRedemption::class, 'r')
+                $productService->releasePromoRedemptions($releasedRedemptions, 'required_product_deleted');
+
+                $remainingQuery = $em->createQueryBuilder()->select('r')->from(PromoRedemption::class, 'r')
                     ->where('r.clientOrderId = :siblingId AND r.phase = :phase AND r.status IN (:statuses)')
                     ->setParameter('siblingId', $siblingId)
-                    ->setParameter('phase', \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT)
-                    ->setParameter('statuses', [\Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED, \Box\Mod\Product\Entity\PromoRedemption::STATUS_COMMITTED], \Doctrine\DBAL\ArrayParameterType::STRING)
+                    ->setParameter('phase', PromoRedemption::PHASE_CHECKOUT)
+                    ->setParameter('statuses', [PromoRedemption::STATUS_RESERVED, PromoRedemption::STATUS_COMMITTED], \Doctrine\DBAL\ArrayParameterType::STRING)
                     ->orderBy('r.id', 'ASC');
                 $remainingQueryLockingQuery = $remainingQuery->getQuery();
                 $remainingQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
