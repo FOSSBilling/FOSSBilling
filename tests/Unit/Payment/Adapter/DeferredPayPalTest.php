@@ -19,9 +19,14 @@ test('verified PayPal renewal receipts remain credit during deletion recovery, i
     $orderId = $c['order']->getId();
     $expiresAt = $c['connection']->fetchOne('SELECT expires_at FROM client_order WHERE id = ?', [$orderId]);
     if ($crash) {
-        $api->crash = true;
+        $c['connection']->executeStatement(<<<'SQL'
+            CREATE TEMP TRIGGER fail_receipt_completion BEFORE UPDATE OF status ON "transaction"
+            WHEN NEW.status = 'processed'
+            BEGIN SELECT RAISE(ABORT, 'Interrupted before receipt completion'); END
+            SQL);
         expect(fn () => $adapter->processTransaction($api, $transaction->getId(), $payload, $c['gateway']->getId()))
-            ->toThrow(Error::class, 'Interrupted before receipt completion');
+            ->toThrow(Doctrine\DBAL\Exception\DriverException::class, 'Interrupted before receipt completion');
+        $c['connection']->executeStatement('DROP TRIGGER fail_receipt_completion');
         expect($c['connection']->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(0)
             ->and($c['connection']->fetchOne('SELECT status FROM "transaction"'))->toBe('processing');
         // A restarted worker gets a fresh entity manager after the rollback.
@@ -613,6 +618,7 @@ test('canonical PayPal gateway receipts survive stale errors and discard only in
         $c['em']->persist($receipt);
     }
     $c['em']->flush();
+    $c['connection']->delete('client_order_meta', ['client_order_id' => $c['order']->getId()]);
     $c['adapter']->processTransaction($c['api'], $receipt->getId(), $c['payload'], $c['gateway']->getId());
     expect($c['connection']->fetchOne('SELECT COUNT(*) FROM "transaction"'))->toBe(1)
         ->and($c['connection']->fetchOne('SELECT id FROM "transaction"'))->toBe($parentId)
@@ -748,4 +754,57 @@ test('PayPal records collected funds after checkout credit is removed and retrie
     $c['adapter']->processTransaction($c['api'], $c['receipt']->getId(), $payload, $c['gateway']->getId());
     expect((int) $c['connection']->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(1)
         ->and((float) $c['connection']->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(60.0);
+});
+
+test('PayPal retains a held invoice receipt for cron after duplicate delivery', function (): void {
+    require_once PATH_MODS . '/Invoice/tests/Fixtures/GatewayReceiptContext.php';
+    [, $em, $client, $gateway, $receipt] = receiptTestContext();
+    $gateway->setGateway('PayPalEmail');
+    $order = (new Box\Mod\Order\Entity\Order())->setClientId($client->getId())->setStatus('pending_setup');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setGateway($gateway)->setStatus(Invoice::STATUS_UNPAID)->setIssued(true);
+    $em->persist($order);
+    $em->persist($invoice);
+    $em->flush();
+    $heldLine = (new Box\Mod\Invoice\Entity\InvoiceItem())->setInvoice($invoice)->setType('order')->setTask('void')
+        ->setOrderId($order->getId())->setPrice(0)->setQuantity(1);
+    $em->persist($heldLine);
+    $em->persist((new Box\Mod\Invoice\Entity\InvoiceItem())->setInvoice($invoice)->setType('custom')->setTask('void')->setPrice(15)->setQuantity(1));
+    $payload = [
+        'get' => ['invoice_id' => $invoice->getId(), 'sig' => FOSSBilling\Core\Security\Credential::signCallbackParams($gateway->getId(), $invoice->getId())],
+        'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed', 'txn_id' => 'PAYPAL-HELD', 'mc_gross' => '15', 'mc_currency' => 'USD'],
+    ];
+    $receipt->setInvoice($invoice)->setStatus('received')->setIpn($payload);
+    $duplicate = clone $receipt;
+    $em->persist($duplicate);
+    $em->flush();
+    $connection = $em->getConnection();
+    Box\Mod\Order\DeletionRecovery::setState($connection, $order->getId(), Box\Mod\Order\DeletionRecovery::STARTED);
+    $billing = gatewayDepositTestService($em);
+    $di = $billing->getDi();
+    $di['api_system'] = deferredPayPalApi(compact('connection', 'client', 'em', 'di'));
+    $adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+    $adapter->setDi($di);
+    $gateways = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
+    $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);
+    $services = $di['mod_service'];
+    unset($di['mod_service']);
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $sub === 'PayGateway' ? $gateways : $services($module, $sub));
+    $worker = new Box\Mod\Invoice\ServiceTransaction();
+    $worker->setDi($di);
+
+    $worker->processAndCatchErrors($receipt->getId());
+    expect($receipt->getStatus())->toBe('received');
+    $worker->processAndCatchErrors($duplicate->getId());
+    expect(array_column($worker->getReceived(), 'id'))->toBe([$receipt->getId()])
+        ->and($connection->fetchOne('SELECT COUNT(*) FROM "transaction"'))->toBe(1)
+        ->and($em->getRepository(Box\Mod\Client\Entity\ClientBalance::class)->getGatewayReceiptReservationForInvoice($invoice->getId()))->toBe(15.0)
+        ->and($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID);
+
+    $em->remove($heldLine);
+    $em->flush();
+    Box\Mod\Order\DeletionRecovery::release($connection, $order->getId());
+    $worker->processReceivedATransactions();
+    expect($receipt->getStatus())->toBe('processed')
+        ->and($invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_receipt_key IS NOT NULL'))->toBe(1);
 });

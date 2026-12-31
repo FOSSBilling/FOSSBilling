@@ -246,7 +246,7 @@ function paypalEmMocks(?object $invoiceModel = null, ?object $existingSubscripti
     $subRepo = Mockery::mock(Box\Mod\Invoice\Repository\SubscriptionRepository::class);
     $subRepo->shouldReceive('findOneBy')->byDefault()->andReturn($existingSubscription);
     $transactionRepo = Mockery::mock(Box\Mod\Invoice\Repository\TransactionRepository::class);
-    $transaction = new Box\Mod\Invoice\Entity\Transaction();
+    $transaction = (new Box\Mod\Invoice\Entity\Transaction())->setStatus(Box\Mod\Invoice\Entity\Transaction::STATUS_PROCESSING);
     $transactionRepo->shouldReceive('find')->byDefault()->andReturn($transaction);
     $client = Tests\Helpers\createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 9, 'currency' => 'USD']);
     $clientRepo = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
