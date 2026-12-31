@@ -1062,6 +1062,6 @@ test('updateCurrencyRates still updates the other currencies when the provider h
 
     expect(fn () => $service->updateCurrencyRates())
         ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Unable to fetch conversion rate for currency: XTS.');
-    expect((float) $known->getConversionRate())->toBe(0.9)
-        ->and((float) $unknown->getConversionRate())->toBe(5.0);
+    expect($known->getConversionRate())->toBe(0.9)
+        ->and($unknown->getConversionRate())->toBe(5.0);
 });
