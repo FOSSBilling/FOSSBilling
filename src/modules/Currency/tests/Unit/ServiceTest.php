@@ -1039,3 +1039,29 @@ describe('currency API requests', function (): void {
             ->and($rates)->toBe(['EUR' => 0.9, 'GBP' => 0.8]);
     });
 });
+
+test('updateCurrencyRates still updates the other currencies when the provider has no rate for one', function (): void {
+    $default = (new Box\Mod\Currency\Entity\Currency('USD'))->setIsDefault(true);
+    $unknown = (new Box\Mod\Currency\Entity\Currency('XTS'))->setConversionRate(5.0);
+    $known = (new Box\Mod\Currency\Entity\Currency('EUR'))->setConversionRate(5.0);
+
+    $repository = Mockery::mock(Box\Mod\Currency\Repository\CurrencyRepository::class);
+    $repository->shouldReceive('findDefault')->andReturn($default);
+    $repository->shouldReceive('findAll')->andReturn([$default, $unknown, $known]);
+    $em = Mockery::mock(Doctrine\ORM\EntityManager::class);
+    $em->shouldReceive('getRepository')->andReturn($repository);
+    $em->shouldReceive('flush')->once();
+
+    $service = Mockery::mock(Box\Mod\Currency\Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('getExchangeRateAPIRates')->andReturn(['EUR' => 0.9]);
+    $service->setDi(new Pimple\Container([
+        'em' => $em,
+        'logger' => new Tests\Helpers\TestLogger(),
+        'mod_config' => fn () => fn (): array => [],
+    ]));
+
+    expect(fn () => $service->updateCurrencyRates())
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Unable to fetch conversion rate for currency: XTS.');
+    expect((float) $known->getConversionRate())->toBe(0.9)
+        ->and((float) $unknown->getConversionRate())->toBe(5.0);
+});
