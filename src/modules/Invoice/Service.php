@@ -5634,8 +5634,6 @@ class Service implements InjectionAwareInterface
         // Earlier targets are already gone at this step. Later targets
         // remain siblings because a failed deletion can leave them in place.
         $excludedIds = [$deletedId, ...$earlierOrderIds];
-        $deletedProductId = $deletedOrder->getProductId();
-
         $siblings = [];
         foreach ($em->createQueryBuilder()->select('o')->from(Order::class, 'o')
             ->where('o.unpaidInvoiceId = :invoiceId AND o.id NOT IN (:excludedIds)')
@@ -5677,31 +5675,55 @@ class Service implements InjectionAwareInterface
             }
         }
 
-        $productService = $this->di['mod_service']('Product');
-
         foreach ($siblings as $siblingId => $sibling) {
-            $discount = (float) ($sibling->getDiscount() ?? 0);
-
-            $promoDiscount = 0.0;
-            foreach ($this->reservedCheckoutRedemptions($sibling, $invoiceId, false) as $redemption) {
-                $promo = $redemption->getPromo();
-                if ($promo === null) {
-                    continue;
-                }
-                $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
-                if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
-                    return true;
-                }
-                $promoDiscount += (float) $redemption->getDiscountAmount();
-            }
-
-            $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
-            if ($relatedPortion > 0 && ($checkoutLineOrderIds[$siblingId] ?? false) && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
+            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceId, $remainingProductIds, $checkoutLineOrderIds[$siblingId] ?? false, false);
+            if ($change['amount'] > 0 || $change['redemptions'] !== []) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * @param list<int> $remainingProductIds
+     *
+     * @return array{amount: float, redemptions: list<PromoRedemption>, freeSetup: bool}
+     */
+    private function dependentDiscountChange(Order $sibling, Order $deletedOrder, int $invoiceId, array $remainingProductIds, bool $isCheckoutLine, bool $lockRedemptions): array
+    {
+        $productService = $this->di['mod_service']('Product');
+        $deletedProductId = $deletedOrder->getProductId();
+        $discount = (float) ($sibling->getDiscount() ?? 0);
+        $removed = 0.0;
+        $promoDiscount = 0.0;
+        $releasedRedemptions = [];
+        $releasedFreeSetup = false;
+        foreach ($this->reservedCheckoutRedemptions($sibling, $invoiceId, $lockRedemptions) as $redemption) {
+            $promo = $redemption->getPromo();
+            if ($promo === null) {
+                continue;
+            }
+            $share = (float) $redemption->getDiscountAmount();
+            $promoDiscount += $share;
+            $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
+            if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
+                $releasedRedemptions[] = $redemption;
+                $removed += $share;
+                $releasedFreeSetup = $releasedFreeSetup || ($redemption->getFreeSetup() ?? $promo->isFreeSetup());
+            }
+        }
+
+        $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
+        if ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
+            $removed += $relatedPortion;
+        }
+
+        return [
+            'amount' => round(min($removed, $discount), 2),
+            'redemptions' => $releasedRedemptions,
+            'freeSetup' => $releasedFreeSetup,
+        ];
     }
 
     /** @return list<PromoRedemption> */
@@ -5825,19 +5847,26 @@ class Service implements InjectionAwareInterface
         }
 
         $linkedIds = [];
+        $discountLines = [];
+        $checkoutLines = [];
         foreach ($items as $item) {
-            if ($item->getType() !== InvoiceItem::TYPE_ORDER) {
-                continue;
-            }
             $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
-            if ($linkedId === null || $linkedId === $deletedId || isset($siblings[$linkedId])) {
+            if ($linkedId === null || $linkedId === $deletedId) {
                 continue;
             }
-            $linkedIds[] = $linkedId;
+            if ($item->getUnit() === 'discount') {
+                $discountLines[$linkedId] ??= $item;
+            }
+            if ($item->getType() === InvoiceItem::TYPE_ORDER) {
+                $checkoutLines[$linkedId] ??= $item->getTask() === InvoiceItem::TASK_ACTIVATE;
+                if (!isset($siblings[$linkedId])) {
+                    $linkedIds[$linkedId] = $linkedId;
+                }
+            }
         }
         if ($linkedIds !== []) {
             $linkedQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
-                ->where('o.id IN (:ids)')->setParameter('ids', $linkedIds, \Doctrine\DBAL\ArrayParameterType::INTEGER);
+                ->where('o.id IN (:ids)')->setParameter('ids', array_values($linkedIds), \Doctrine\DBAL\ArrayParameterType::INTEGER);
             $linkedQueryLockingQuery = $linkedQuery->getQuery();
             $linkedQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
             foreach ($linkedQueryLockingQuery->getResult() as $linked) {
@@ -5859,65 +5888,12 @@ class Service implements InjectionAwareInterface
         }
 
         $productService = $this->di['mod_service']('Product');
-        $deletedProductId = $deletedOrder->getProductId();
         $checkBillingGrants = (bool) $staffActor;
 
         foreach ($siblings as $siblingId => $sibling) {
-            $discount = (float) ($sibling->getDiscount() ?? 0);
-
-            $line = null;
-            foreach ($items as $item) {
-                if ($item->getUnit() !== 'discount') {
-                    continue;
-                }
-                $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
-                if ($linkedId === $siblingId) {
-                    $line = $item;
-
-                    break;
-                }
-            }
-
-            $isCheckoutLine = false;
-            foreach ($items as $item) {
-                if ($item->getType() !== InvoiceItem::TYPE_ORDER) {
-                    continue;
-                }
-                $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
-                if ($linkedId === $siblingId) {
-                    $isCheckoutLine = $item->getTask() === InvoiceItem::TASK_ACTIVATE;
-
-                    break;
-                }
-            }
-
-            $removed = 0.0;
-            $promoDiscount = 0.0;
-            $releasedRedemptions = [];
-            $releasedFreeSetup = false;
-            foreach ($this->reservedCheckoutRedemptions($sibling, $invoiceId, true) as $redemption) {
-                $promo = $redemption->getPromo();
-                if ($promo === null) {
-                    continue;
-                }
-                $share = (float) $redemption->getDiscountAmount();
-                $promoDiscount += $share;
-                $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
-                // Only release an application that depended on this order.
-                if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
-                    $releasedRedemptions[] = $redemption;
-                    $removed += $share;
-                    $releasedFreeSetup = $releasedFreeSetup || ($redemption->getFreeSetup() ?? $promo->isFreeSetup());
-                }
-            }
-
-            $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
-            if ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
-                $removed += $relatedPortion;
-            }
-
-            $removed = round(min($removed, $discount), 2);
-            $promoRemoved = $releasedRedemptions !== [];
+            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceId, $remainingProductIds, $checkoutLines[$siblingId] ?? false, true);
+            $removed = $change['amount'];
+            $promoRemoved = $change['redemptions'] !== [];
             // Billing may have changed while backend deletion was running.
             if ($checkBillingGrants && ($promoRemoved || $removed > 0)) {
                 $this->assertDiscountReconciliationPermissions($staffActor);
@@ -5926,7 +5902,7 @@ class Service implements InjectionAwareInterface
 
             $remainingFreeSetup = false;
             if ($promoRemoved) {
-                $productService->releasePromoRedemptions($releasedRedemptions, 'required_product_deleted');
+                $productService->releasePromoRedemptions($change['redemptions'], 'required_product_deleted');
 
                 $remainingQuery = $em->createQueryBuilder()->select('r')->from(PromoRedemption::class, 'r')
                     ->where('r.clientOrderId = :siblingId AND r.phase = :phase AND r.status IN (:statuses)')
@@ -5966,7 +5942,7 @@ class Service implements InjectionAwareInterface
             // the separate service line. Restore it when no remaining
             // promotion still grants free setup, so releasing the reservation
             // does not leave its benefit behind.
-            if ($promoRemoved && $releasedFreeSetup && !$remainingFreeSetup) {
+            if ($change['freeSetup'] && !$remainingFreeSetup) {
                 $config = $sibling->getConfig() ?? [];
                 // Restore only from the waiver amount and setup price persisted
                 // in invoice currency at checkout, and only onto the exact
@@ -6006,9 +5982,10 @@ class Service implements InjectionAwareInterface
                 continue;
             }
 
-            $sibling->setDiscount(max(0.0, $discount - $removed));
+            $sibling->setDiscount(max(0.0, (float) $sibling->getDiscount() - $removed));
             $em->persist($sibling);
 
+            $line = $discountLines[$siblingId] ?? null;
             if ($line instanceof InvoiceItem && $line->getStatus() === InvoiceItem::STATUS_PENDING_PAYMENT) {
                 $newPrice = (float) ($line->getPrice() ?? 0) + $removed;
                 if ($newPrice >= 0) {

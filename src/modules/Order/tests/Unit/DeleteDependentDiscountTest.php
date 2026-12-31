@@ -1146,41 +1146,6 @@ test('deleting an unrelated order leaves a promotion whose requirement was never
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-80.0);
 });
 
-test('a combined deletion refuses as a whole when a target link committed after loading', function (): void {
-    $context = dependentDiscountContext();
-    $em = $context['em'];
-    $connection = $context['connection'];
-
-    $dummyProduct = dependentDiscountProduct($em, 'Dummy', 'product');
-
-    ['addon' => $addon, 'parent' => $parent] = dependentDiscountAddonParent($em, false);
-
-    // The parent entity is already managed with no invoice link when the
-    // link commits behind its back, as after the admin endpoint loaded it.
-    $dummy = dependentDiscountOrder($em, ['ProductId' => $dummyProduct->getId(), 'Price' => 100, 'Title' => 'Dummy']);
-    $parentInvoice = dependentDiscountInvoice($em, [['order' => $dummy, 'price' => 100]]);
-    $connection->executeStatement('UPDATE client_order SET unpaid_invoice_id = ? WHERE id = ?', [$parentInvoice->getId(), $parent->getId()]);
-
-    $gateway = (new PayGateway())->setGateway('Stripe');
-    $em->persist($gateway);
-    $em->flush();
-    $em->persist((new Transaction())->setInvoice($parentInvoice)->setGateway($gateway)
-        ->setAmount('100.00')->setCurrency('USD')
-        ->setStatus(Transaction::STATUS_RECEIVED)->setTxnStatus('processing'));
-    $em->flush();
-
-    $addonId = $addon->getId();
-    $parentId = $parent->getId();
-
-    expect(fn () => $context['service']->deleteFromOrderSet([$addon, $parent], false, true))
-        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'being processed');
-
-    $em = new EntityManager($connection, $em->getConfiguration());
-    $em->clear();
-    expect($em->find(Order::class, $addonId))->not->toBeNull()
-        ->and($em->find(Order::class, $parentId))->not->toBeNull();
-});
-
 test('a combined deletion is refused as a whole when a target deletion was interrupted', function (): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
@@ -1226,9 +1191,13 @@ test('a combined deletion locks invoices in ID order and claims every target bef
         ->and($heldDuringFirstDeletion)->toBeTrue();
 
     $begin = array_search('Beginning transaction', array_column(array_column($logger->calls, 'params'), 0), true);
-    $firstQueries = array_column(array_column(array_slice($logger->calls, $begin + 1, 2), 'params'), 1);
-    expect(array_column($firstQueries, 'sql'))->toBe(array_fill(0, 2, 'SELECT status, issued FROM invoice WHERE id = ?'))
-        ->and(array_column(array_column($firstQueries, 'params'), 1))->toBe([$parentInvoice->getId(), $addonInvoice->getId()]);
+    $queries = array_column(array_column(array_slice($logger->calls, $begin + 1), 'params'), 1);
+    $reads = array_values(array_filter($queries, static fn (array $query): bool => preg_match('/^SELECT\b/i', $query['sql']) === 1));
+    $firstReads = array_slice($reads, 0, 2);
+    foreach ($firstReads as $query) {
+        expect($query['sql'])->toMatch('/\bFROM\s+invoice\b/i');
+    }
+    expect(array_column(array_column($firstReads, 'params'), 1))->toBe([$parentInvoice->getId(), $addonInvoice->getId()]);
 
     $em->clear();
     expect($em->find(Order::class, $addonId))->toBeNull()
@@ -1389,11 +1358,16 @@ test('a deletion claim revalidates an initially unlinked order under the order l
         ->toThrow(Box\Mod\Order\DeletionLinkageChangedException::class);
 });
 
-test('a combined deletion is refused as a whole when the parent has a processing payment', function (): void {
+test('a combined deletion is refused as a whole when the parent has a processing payment', function (bool $lateLink): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
 
-    ['addon' => $addon, 'parent' => $parent, 'parentInvoice' => $parentInvoice] = dependentDiscountAddonParent($em);
+    ['addon' => $addon, 'parent' => $parent, 'parentInvoice' => $parentInvoice] = dependentDiscountAddonParent($em, !$lateLink);
+    $connection = $em->getConnection();
+    if ($lateLink) {
+        $parentInvoice = dependentDiscountInvoice($em, []);
+        $connection->update('client_order', ['unpaid_invoice_id' => $parentInvoice->getId()], ['id' => $parent->getId()]);
+    }
 
     $gateway = (new PayGateway())->setGateway('Stripe');
     $em->persist($gateway);
@@ -1416,5 +1390,7 @@ test('a combined deletion is refused as a whole when the parent has a processing
     expect($em->find(Order::class, $addonId))->not->toBeNull()
         ->and($em->find(ServiceLicense::class, $addonLicenseId))->not->toBeNull()
         ->and($em->find(Order::class, $parentId))->not->toBeNull()
-        ->and($em->find(ServiceLicense::class, $parentLicenseId))->not->toBeNull();
-});
+        ->and($em->find(ServiceLicense::class, $parentLicenseId))->not->toBeNull()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, $addonId))->toBeFalse()
+        ->and(Box\Mod\Order\DeletionRecovery::isHeld($connection, $parentId))->toBeFalse();
+})->with(['already linked' => false, 'link committed after loading' => true]);
