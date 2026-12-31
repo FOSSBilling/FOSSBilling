@@ -1240,10 +1240,15 @@ class Service implements InjectionAwareInterface
                         // Split the capped item discount across promos so each
                         // redemption row carries its own share for renewals.
                         $shares = $this->getItemPromoDiscountShares($p, $effectivePromos, $cart, $cartProducts);
+                        // Round cumulative subtotals so the converted shares add up to the invoice discount.
+                        $baseSubtotal = 0.0;
+                        $convertedSubtotal = 0.0;
                         foreach ($effectivePromos as $effectivePromo) {
                             $effectivePromoId = (int) $effectivePromo->getId();
-                            $share = $shares[$effectivePromoId] ?? 0.0;
-                            $discountsByOrderAndPromo[$orderId][$effectivePromoId] = $share * $currency->getConversionRate();
+                            $baseSubtotal += $shares[$effectivePromoId] ?? 0.0;
+                            $convertedTotal = round($baseSubtotal * $currency->getConversionRate(), 2);
+                            $discountsByOrderAndPromo[$orderId][$effectivePromoId] = round($convertedTotal - $convertedSubtotal, 2);
+                            $convertedSubtotal = $convertedTotal;
 
                             $reservedPromoUsage[$effectivePromoId] ??= ['promo' => $effectivePromo, 'orderIds' => [], 'count' => 0];
                             $reservedPromoUsage[$effectivePromoId]['orderIds'][] = $orderId;

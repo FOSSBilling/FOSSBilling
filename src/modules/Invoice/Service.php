@@ -5704,6 +5704,7 @@ class Service implements InjectionAwareInterface
         $discount = (float) ($sibling->getDiscount() ?? 0);
         $removed = 0.0;
         $promoDiscount = 0.0;
+        $monetaryShares = 0;
         $releasedRedemptions = [];
         $releasedFreeSetup = false;
         foreach ($this->reservedCheckoutRedemptions($sibling, $invoiceId, $lockRedemptions) as $redemption) {
@@ -5713,6 +5714,9 @@ class Service implements InjectionAwareInterface
             }
             $share = (float) $redemption->getDiscountAmount();
             $promoDiscount += $share;
+            if ($share > 0.0) {
+                ++$monetaryShares;
+            }
             $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
             if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
                 $releasedRedemptions[] = $redemption;
@@ -5722,7 +5726,14 @@ class Service implements InjectionAwareInterface
         }
 
         $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
-        if ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
+        // Older checkouts rounded each converted share separately. A
+        // remainder within the rounding bound cannot establish a free domain.
+        $roundingDrift = $monetaryShares > 1 && $relatedPortion <= 0.005 * ($monetaryShares + 1);
+        if ($roundingDrift) {
+            if ($removed === $promoDiscount) {
+                $removed += $relatedPortion;
+            }
+        } elseif ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
             $removed += $relatedPortion;
         }
 
@@ -6083,7 +6094,7 @@ class Service implements InjectionAwareInterface
      * A guarded removal returns null if the selected order is no longer stale.
      * A false result means the invoice itself must be kept.
      *
-     * @param array{id: int, cutoff: \DateTimeImmutable}|null $staleOrder the order that qualified the invoice for automatic removal
+     * @param array{id: int, cutoff: \DateTimeImmutable, staffActor?: Admin|true}|null $staleOrder the order that qualified the invoice for automatic removal
      *
      * @param-out list<int>|null $detachedOrderIds IDs detached by a successful guarded removal
      *
@@ -6146,6 +6157,20 @@ class Service implements InjectionAwareInterface
                 }
             }
 
+            $staffActor = $staleOrder['staffActor'] ?? false;
+            if ($staleOrder !== null && $staffActor && (
+                $entityManager->getRepository(PromoRedemption::class)->count(['invoiceId' => $model->getId(), 'status' => PromoRedemption::STATUS_RESERVED]) > 0
+                || $this->invoiceHasSiblingDiscount((int) $model->getId(), $staleOrder['id'])
+            )) {
+                try {
+                    $this->assertDiscountReconciliationPermissions($staffActor);
+                } catch (InformationException $e) {
+                    $this->di['logger']->info($e->getMessage());
+
+                    return false;
+                }
+            }
+
             $productService = $this->di['mod_service']('Product');
             $productService->releaseReservedPromoRedemptionsForInvoice($model, 'invoice_deleted');
             $productService->releaseReservedStockForInvoice($model, 'invoice_deleted');
@@ -6203,7 +6228,7 @@ class Service implements InjectionAwareInterface
      * Returns false for an invoice-wide cleanup refusal, or null if only the
      * selected order failed the stale-order guard.
      *
-     * @param array{id: int, cutoff: \DateTimeImmutable}|null $staleOrder the order that qualified the invoice for automatic removal
+     * @param array{id: int, cutoff: \DateTimeImmutable, staffActor?: Admin|true}|null $staleOrder the order that qualified the invoice for automatic removal
      *
      * @param-out list<int>|null $detachedOrderIds IDs detached by a successful guarded removal
      *

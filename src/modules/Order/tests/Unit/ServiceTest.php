@@ -4313,7 +4313,7 @@ test('batchCancelUnpaid defers orders when guarded draft removal is refused', fu
         ->and($eventDispatcher->events[1])->toBeInstanceOf(Box\Mod\Order\Event\AfterAdminBatchCancelUnpaidOrdersEvent::class);
 })->with(['paid sibling selected' => true, 'paid sibling filtered out' => false]);
 
-test('batchCancelUnpaid sibling-discount grant gate applies to staff actors but not cron', function (bool $cron): void {
+test('batchCancelUnpaid passes staff identity to draft removal and exempts cron', function (bool $cron): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
 
     $unpaidOrder = createEntity(Order::class, ['id' => 2, 'unpaid_invoice_id' => 55, 'status' => Order::STATUS_PENDING_SETUP]);
@@ -4337,27 +4337,15 @@ test('batchCancelUnpaid sibling-discount grant gate applies to staff actors but 
     $invoiceServiceMock = Mockery::mock(Box\Mod\Invoice\Service::class);
     $invoiceServiceMock->shouldReceive('getInvoiceRepository')->andReturn($invoiceRepositoryMock);
 
-    $staffServiceMock = Mockery::mock(Box\Mod\Staff\Service::class);
+    $member = new Box\Mod\Staff\Entity\Admin();
     $authMock = Mockery::mock();
-
-    if ($cron) {
-        // Cron cleanup is not gated by a retained staff session: the draft
-        // removal runs (and here refuses) without consulting the grants.
-        $invoiceServiceMock->shouldNotReceive('invoiceHasSiblingDiscount');
-        $invoiceServiceMock->shouldReceive('deleteInvoiceByAdmin')
-            ->once()
-            ->with($unpaidInvoice, true, null, Mockery::any())
-            ->andReturn(false);
-        $staffServiceMock->shouldNotReceive('checkPermissionsAndThrowException');
-        $authMock->shouldNotReceive('isAdminLoggedIn');
-    } else {
-        $invoiceServiceMock->shouldReceive('invoiceHasSiblingDiscount')->with(55, 2)->andReturn(true);
-        $invoiceServiceMock->shouldNotReceive('deleteInvoiceByAdmin');
-        $staffServiceMock->shouldReceive('checkPermissionsAndThrowException')
-            ->with('invoice', 'manage_invoices')
-            ->andThrow(new FOSSBilling\Core\Exception\InformationException('You need the "invoice.manage_invoices" permission to perform this action', [], 403));
-        $authMock->shouldReceive('isAdminLoggedIn')->andReturn(true);
-    }
+    $authMock->shouldNotReceive('isAdminLoggedIn');
+    $invoiceServiceMock->shouldReceive('deleteInvoiceByAdmin')
+        ->once()
+        ->with($unpaidInvoice, true, null, Mockery::on(static fn (array $request): bool => $cron
+            ? !isset($request['staffActor'])
+            : ($request['staffActor'] ?? null) === $member))
+        ->andReturn(false);
 
     $eventDispatcher = new OrderServiceTestEventRecorder();
 
@@ -4375,13 +4363,13 @@ test('batchCancelUnpaid sibling-discount grant gate applies to staff actors but 
             return ['batch_cancel_unpaid' => '1', 'batch_cancel_unpaid_after_days' => 10];
         }
     });
-    $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'Staff' ? $staffServiceMock : $invoiceServiceMock);
+    $di['mod_service'] = $di->protect(fn (): object => $invoiceServiceMock);
 
     $serviceMock->shouldNotReceive('deleteStaleUnpaidOrder');
 
     $serviceMock->setDi($di);
 
-    expect($serviceMock->batchCancelUnpaid())->toBeTrue()
+    expect($serviceMock->batchCancelUnpaid($member))->toBeTrue()
         ->and($eventDispatcher->events)->toHaveCount(2);
 })->with(['staff actor' => false, 'cron' => true]);
 

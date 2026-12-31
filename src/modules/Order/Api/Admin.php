@@ -371,7 +371,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     {
         $this->checkPermissions('order', 'manage');
 
-        return $this->getService()->batchCancelUnpaid();
+        return $this->getService()->batchCancelUnpaid($this->identity instanceof StaffAdmin ? $this->identity : null);
     }
 
     /**

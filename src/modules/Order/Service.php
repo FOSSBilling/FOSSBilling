@@ -3834,7 +3834,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    public function batchCancelUnpaid(): bool
+    public function batchCancelUnpaid(?Admin $staffMember = null): bool
     {
         $this->di['event_dispatcher']->dispatch(new BeforeAdminBatchCancelUnpaidOrdersEvent());
 
@@ -3905,47 +3905,22 @@ class Service implements InjectionAwareInterface
                             // to it alone instead of deleting one out from under that.
                             $invoiceHandled[$invoiceId] = false;
                         } elseif ($status === Invoice::STATUS_UNPAID) {
-                            // Removing the invoice releases every reserved redemption
-                            // on it, including siblings'. An admin actor needs the
-                            // invoice and promotion grants for that, as in single
-                            // deletion; without them the invoice is skipped this run.
-                            // Genuine cron execution is not a browser staff
-                            // session (a retained session must not lend its
-                            // grants to, or withhold them from, cron cleanup),
-                            // so the grant gate applies only outside cron.
-                            if (empty($this->di['is_cron']) && $this->di['auth']->isAdminLoggedIn() === true && $invoiceService->invoiceHasSiblingDiscount($invoiceId, $orderId)) {
-                                try {
-                                    $staff = $this->di['mod_service']('Staff');
-                                    $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices');
-                                    $staff->checkPermissionsAndThrowException('product', 'manage_promos');
-                                } catch (InformationException) {
-                                    $invoiceHandled[$invoiceId] = false;
-                                }
+                            $staleOrder = ['id' => $orderId, 'cutoff' => $cutoff];
+                            if (empty($this->di['is_cron']) && ($staffMember !== null || $this->di['auth']->isAdminLoggedIn() === true)) {
+                                $staleOrder['staffActor'] = $staffMember ?? true;
                             }
+                            $detachedOrderIds = null;
 
-                            if ($invoiceHandled[$invoiceId] ?? true) {
-                                // The removal itself refuses a draft that any linked order
-                                // still depends on, re-checked under the invoice's row lock
-                                // so a payment or a concurrently attached paid order is seen
-                                // rather than raced.
-                                $detachedOrderIds = null;
-
-                                try {
-                                    $removed = $invoiceService->deleteInvoiceByAdmin(
-                                        $invoice,
-                                        true,
-                                        $detachedOrderIds,
-                                        ['id' => $orderId, 'cutoff' => $cutoff],
-                                    );
-                                    if ($removed === null) {
-                                        continue;
-                                    }
-                                    $invoiceHandled[$invoiceId] = $removed;
-                                } finally {
-                                    // The draft can be committed even if its completion event throws.
-                                    foreach ($detachedOrderIds ?? [] as $detachedOrderId) {
-                                        $detachedOrders[$detachedOrderId] = $invoiceId;
-                                    }
+                            try {
+                                $removed = $invoiceService->deleteInvoiceByAdmin($invoice, true, $detachedOrderIds, $staleOrder);
+                                if ($removed === null) {
+                                    continue;
+                                }
+                                $invoiceHandled[$invoiceId] = $removed;
+                            } finally {
+                                // The draft can be committed even if its completion event throws.
+                                foreach ($detachedOrderIds ?? [] as $detachedOrderId) {
+                                    $detachedOrders[$detachedOrderId] = $invoiceId;
                                 }
                             }
                         } else {

@@ -287,40 +287,47 @@ test('deleting the required product order removes the dependent promo discount',
         ->and($em->find(PromoRedemption::class, $redemptionId)->getStatus())->toBe(PromoRedemption::STATUS_RELEASED);
 });
 
-test('deleting the hosting order removes the free domain discount', function (): void {
+test('deleting hosting removes its domain offer and preserves promo rounding', function (bool $promoRounding): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
 
     $hostingProduct = dependentDiscountProduct($em, 'Hosting', 'hosting');
     $domainProduct = dependentDiscountProduct($em, 'Domain', 'domain');
 
+    $discount = $promoRounding ? 28.03 : 11.99;
     $hosting = dependentDiscountOrder($em, [
         'ProductId' => $hostingProduct->getId(), 'Price' => 100, 'Title' => 'Hosting',
         'Period' => '1Y', 'GroupId' => 'family-1',
         'Config' => ['domain' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com']],
     ]);
     $domain = dependentDiscountOrder($em, [
-        'ProductId' => $domainProduct->getId(), 'Price' => 11.99, 'Title' => 'example.com',
-        'Period' => '1Y', 'GroupId' => 'family-1', 'Discount' => 11.99,
+        'ProductId' => $domainProduct->getId(), 'Price' => 40, 'Title' => 'example.com',
+        'Period' => '1Y', 'GroupId' => 'family-1', 'Discount' => $discount,
         'Config' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
     ]);
     $invoice = dependentDiscountInvoice($em, [
         ['order' => $hosting, 'price' => 100],
-        ['order' => $domain, 'price' => 11.99],
-    ], $domain, 11.99);
+        ['order' => $domain, 'price' => 40],
+    ], $domain, $discount);
+    if ($promoRounding) {
+        foreach (['FIRST20', 'SECOND20'] as $code) {
+            $promo = dependentDiscountPromo($em, $code, []);
+            dependentDiscountRedemption($em, $promo, $domain->getId(), $invoice->getId(), 14.01);
+        }
+    }
 
     expect($context['service']->deleteFromOrder($hosting))->toBeTrue();
 
     $em->clear();
     $remainingDomain = $em->find(Order::class, $domain->getId());
     expect($remainingDomain)->not->toBeNull()
-        ->and((float) $remainingDomain->getDiscount())->toBe(0.0)
+        ->and((float) $remainingDomain->getDiscount())->toBe($promoRounding ? $discount : 0.0)
         ->and($remainingDomain->getStatus())->toBe(Order::STATUS_PENDING_SETUP);
 
     $connection = $context['connection'];
-    expect((int) $connection->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(0)
-        ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(11.99);
-});
+    expect((int) $connection->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe($promoRounding ? 1 : 0)
+        ->and(round((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]), 2))->toBe($promoRounding ? 11.97 : 40.0);
+})->with(['free domain' => false, 'converted promo shares' => true]);
 
 test('staff without billing grants may delete an unrelated order beside an unconditional promo', function (): void {
     $context = dependentDiscountContext();
@@ -1144,6 +1151,32 @@ test('deleting an unrelated order leaves a promotion whose requirement was never
     expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(80.0)
         ->and($em->find(PromoRedemption::class, $redemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED)
         ->and((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-80.0);
+});
+
+test('staff draft cleanup checks grants before releasing any reserved promotion', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $connection = $context['connection'];
+    $stale = dependentDiscountOrder($em, []);
+    $sibling = dependentDiscountOrder($em, ['Discount' => 15]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $stale, 'price' => 10],
+        ['order' => $sibling, 'price' => 30],
+    ], $sibling, 15);
+    $invoice->setIssued(false);
+    $promo = dependentDiscountPromo($em, 'PLAIN', []);
+    $redemption = dependentDiscountRedemption($em, $promo, $sibling->getId(), $invoice->getId(), 15);
+    $context['staff']->allowPromos = false;
+
+    $detached = null;
+    expect($context['invoice']->deleteInvoiceByAdmin($invoice, true, $detached, [
+        'id' => $stale->getId(),
+        'cutoff' => new DateTimeImmutable('+1 day'),
+        'staffActor' => true,
+    ]))->toBeFalse()
+        ->and($detached)->toBeNull()
+        ->and($connection->fetchOne('SELECT status FROM promo_redemption WHERE id = ?', [$redemption->getId()]))->toBe(PromoRedemption::STATUS_RESERVED)
+        ->and($connection->fetchOne('SELECT unpaid_invoice_id FROM client_order WHERE id = ?', [$sibling->getId()]))->toBe($invoice->getId());
 });
 
 test('a combined deletion is refused as a whole when a target deletion was interrupted', function (): void {
