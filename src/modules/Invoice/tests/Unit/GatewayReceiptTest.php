@@ -45,31 +45,24 @@ test('gateway receipts are recorded without settling while an order deletion is 
     $orderStub = Mockery::mock(Box\Mod\Order\Service::class)->shouldIgnoreMissing();
     $gatewayDi['mod_service'] = $gatewayDi->protect(fn ($module, $service = '') => ($module === 'Order' || $module === 'order') ? $orderStub : $baseModService($module, $service));
 
-    expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $transaction->getId()))->toBeTrue()
-        ->and($em->getConnection()->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(1)
-        ->and($em->getConnection()->fetchOne('SELECT status FROM "transaction" WHERE id = ?', [$transaction->getId()]))->toBe(Transaction::STATUS_RECEIVED)
-        ->and($em->find(Invoice::class, $invoice->getId())->getStatus())->toBe(Invoice::STATUS_UNPAID)
-        // The held receipt stays reserved, but processed-only accounting
-        // sums must not count it until its transaction is processed.
+    $connection = $em->getConnection();
+    expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction'))->toBeTrue()
+        ->and($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_SETTLEMENT_PENDING)
+        ->and($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID)
         ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptReservationForInvoice((int) $invoice->getId()))->toBe(15.0)
-        ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptSumForInvoice((int) $invoice->getId()))->toBe(0.0)
-        // Payment-facing balances do recognize the verified deferred funds.
         ->and($service->getAmountPaid($invoice))->toBe(15.0)
         ->and($service->getBalanceDue($invoice))->toBe(0.0);
 
-    // Even if a failed retry moves the transaction to ERROR, the verified
-    // receipt's reservation is retained until staff reconcile it.
-    $em->getConnection()->executeStatement('UPDATE "transaction" SET status = ? WHERE id = ?', [Transaction::STATUS_ERROR, $transaction->getId()]);
-    expect($em->getRepository(ClientBalance::class)->getGatewayReceiptReservationForInvoice((int) $invoice->getId()))->toBe(15.0)
-        ->and($service->getAmountPaid($invoice))->toBe(15.0);
+    $service->completeGatewayPayment($transaction);
+    expect($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_SETTLEMENT_PENDING);
 
-    $em->getConnection()->executeStatement('DELETE FROM client_order_meta WHERE client_order_id = ?', [(int) $order->getId()]);
-    $em->clear();
-    $retryTransaction = $em->find(Transaction::class, $transaction->getId());
-    $retryClient = $em->find(Client::class, $client->getId());
-    expect($service->recordGatewayPayment($retryTransaction, $retryClient, 'pi_held', 'Stripe transaction pi_held', 'transaction', (string) $retryTransaction->getId()))->toBeTrue()
-        ->and((int) $em->getConnection()->fetchOne('SELECT COALESCE(SUM(amount), 0) FROM client_balance'))->toBe(0)
-        ->and($em->find(Invoice::class, $invoice->getId())->getStatus())->toBe(Invoice::STATUS_PAID);
+    Box\Mod\Order\DeletionRecovery::release($connection, (int) $order->getId());
+    $service->completeGatewayPayment($transaction);
+    expect($invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_COMPLETION_DONE)
+        ->and((int) $connection->fetchOne('SELECT COALESCE(SUM(amount), 0) FROM client_balance'))->toBe(0);
 });
 
 test('an interrupted receipt transaction rolls back its wallet entry and can be retried', function (string $providerId, string $type): void {
@@ -502,13 +495,10 @@ test('processed foreign currency payments cannot settle an invoice as local mone
     $em->persist((new Transaction())->setInvoice($invoice)->setGateway($gateway)->setStatus('processed')->setAmount('60')->setCurrency($currency));
     $em->flush();
     $sum = fn () => $em->getRepository(Transaction::class)->getProcessedSumsByInvoiceIds([$invoice->getId()]);
-    $paymentSum = fn () => $em->getRepository(Transaction::class)->getPaymentSumForInvoice((int) $invoice->getId());
     if ($currency === 'usd') {
-        expect($sum())->toBe([$invoice->getId() => 100.0])
-            ->and($paymentSum())->toBe(100.0);
+        expect($sum())->toBe([$invoice->getId() => 100.0]);
     } else {
-        expect($sum)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'currency')
-            ->and($paymentSum)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'currency');
+        expect($sum)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'currency');
     }
 })->with(['JPY', 'usd', '']);
 

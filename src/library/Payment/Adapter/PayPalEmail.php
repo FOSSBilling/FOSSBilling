@@ -430,9 +430,6 @@ class Payment_Adapter_PayPalEmail extends Payment_AdapterAbstract implements FOS
 
                     return;
                 }
-                if ($transaction->getStatus() === Transaction::STATUS_RECEIVED) {
-                    return;
-                }
                 $this->di['logger']->info('Applied PayPal transaction ' . $ipn['txn_id'] . ' to invoice ' . $tx['invoice_id']);
 
                 break;
@@ -618,13 +615,16 @@ class Payment_Adapter_PayPalEmail extends Payment_AdapterAbstract implements FOS
                 if ($receipt->getGateway()?->getId() !== $gatewayId || $receipt->getTxnId() !== $providerId || $receipt->getTxnStatus() !== 'Completed') {
                     throw new Payment_Exception('The recorded PayPal payment differs from its receipt');
                 }
-                if ($receipt->getStatus() !== Transaction::STATUS_PROCESSED
-                    || $receipt->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
-                    if ($canonical->getType() === ClientBalance::TYPE_PAYPAL_DEFERRED) {
-                        $this->completeDeferredCredit($canonicalId);
+                if ($canonical->getType() === ClientBalance::TYPE_PAYPAL_DEFERRED) {
+                    $this->completeDeferredCredit($canonicalId);
 
-                        return;
+                    return;
+                }
+                if ($receipt->getStatus() === Transaction::STATUS_PROCESSED) {
+                    if ($receipt->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
+                        $this->di['mod_service']('Invoice')->completeGatewayPayment($receipt);
                     }
+                } else {
                     $client = $canonical->getClient();
                     if (!$client instanceof Client) {
                         throw new Payment_Exception('The recorded PayPal payment needs staff reconciliation');

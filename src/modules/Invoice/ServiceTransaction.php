@@ -34,6 +34,11 @@ class ServiceTransaction implements InjectionAwareInterface
 {
     private const int PROCESSING_RECOVERY_TIMEOUT = 300;
 
+    private const string COMPLETION_READY = '(gateway_completion_state IN ('
+        . Transaction::GATEWAY_COMPLETION_PENDING . ', ' . Transaction::GATEWAY_SETTLEMENT_PENDING . ')'
+        . ' OR (gateway_completion_state IN (' . Transaction::GATEWAY_COMPLETION_RUNNING . ', ' . Transaction::GATEWAY_SETTLEMENT_RUNNING . ')'
+        . ' AND (updated_at IS NULL OR updated_at <= ?)))';
+
     /** @var list<string> */
     private const array CREATE_EVENT_INPUT_FIELDS = [
         'amount', 'currency', 'gateway_id', 'invoice_id', 'skip_validation', 'source', 'txn_id', 'txn_status', 'type',
@@ -774,16 +779,16 @@ class ServiceTransaction implements InjectionAwareInterface
     {
         // `transaction` is a reserved word (bare use is a syntax error on SQLite): quote it.
         $table = $this->di['em']->getConnection()->quoteSingleIdentifier('transaction');
-        $sql = "SELECT m.*
-                FROM {$table} as m
-                WHERE m.status = :received_status
-                    OR (m.status = :processed_status AND (m.gateway_completion_state = 1 OR (m.gateway_completion_state = 2 AND (m.updated_at IS NULL OR m.updated_at <= :completion_retry_after))))
-                ORDER BY m.id DESC";
+        $ready = self::COMPLETION_READY;
+        $sql = "SELECT *
+                FROM {$table}
+                WHERE status = ? OR (status = ? AND {$ready})
+                ORDER BY id DESC";
 
         return $this->di['em']->getConnection()->fetchAllAssociative($sql, [
-            'received_status' => Transaction::STATUS_RECEIVED,
-            'processed_status' => Transaction::STATUS_PROCESSED,
-            'completion_retry_after' => $this->getProcessingRecoveryThreshold(),
+            Transaction::STATUS_RECEIVED,
+            Transaction::STATUS_PROCESSED,
+            $this->getProcessingRecoveryThreshold(),
         ]);
     }
 
@@ -798,8 +803,20 @@ class ServiceTransaction implements InjectionAwareInterface
         $connection = $this->di['em']->getConnection();
         $table = $connection->quoteSingleIdentifier('transaction');
         $token = bin2hex(random_bytes(16));
+        $ready = self::COMPLETION_READY;
+        $settlementPending = Transaction::GATEWAY_SETTLEMENT_PENDING;
+        $settlementRunning = Transaction::GATEWAY_SETTLEMENT_RUNNING;
+        $completionRunning = Transaction::GATEWAY_COMPLETION_RUNNING;
         $affectedRows = $connection->executeStatement(
-            "UPDATE {$table} SET gateway_completion_state = CASE WHEN status = 'processed' THEN 2 ELSE gateway_completion_state END, status = CASE WHEN status = 'processed' THEN status ELSE ? END, updated_at = ?, processing_token = ? WHERE id = ? AND (status IN (?, ?, ?) OR (status = 'processed' AND (gateway_completion_state = 1 OR (gateway_completion_state = 2 AND (updated_at IS NULL OR updated_at <= ?)))))",
+            "UPDATE {$table}
+             SET gateway_completion_state = CASE
+                 WHEN status <> 'processed' THEN gateway_completion_state
+                 WHEN gateway_completion_state IN ({$settlementPending}, {$settlementRunning}) THEN {$settlementRunning}
+                 ELSE {$completionRunning}
+             END,
+                 status = CASE WHEN status = 'processed' THEN status ELSE ? END,
+                 updated_at = ?, processing_token = ?
+             WHERE id = ? AND (status IN (?, ?, ?) OR (status = 'processed' AND {$ready}))",
             [Transaction::STATUS_PROCESSING, date('Y-m-d H:i:s'), $token, $id, Transaction::STATUS_RECEIVED, Transaction::STATUS_ERROR, Transaction::STATUS_APPROVED, $this->getProcessingRecoveryThreshold()]
         );
 
@@ -929,8 +946,16 @@ class ServiceTransaction implements InjectionAwareInterface
         $db = $this->di['em']->getConnection();
         $table = $db->quoteSingleIdentifier('transaction');
         $retryable = $e instanceof Exception\RetryableCallbackException;
+        $settlementPending = Transaction::GATEWAY_SETTLEMENT_PENDING;
+        $settlementRunning = Transaction::GATEWAY_SETTLEMENT_RUNNING;
+        $completionPending = Transaction::GATEWAY_COMPLETION_PENDING;
         $updated = $db->executeStatement(
-            "UPDATE {$table} SET gateway_completion_state = CASE WHEN status = 'processed' THEN 1 ELSE gateway_completion_state END,"
+            "UPDATE {$table}
+             SET gateway_completion_state = CASE
+                 WHEN status <> 'processed' THEN gateway_completion_state
+                 WHEN gateway_completion_state IN ({$settlementPending}, {$settlementRunning}) THEN {$settlementPending}
+                 ELSE {$completionPending}
+             END,"
             . ($retryable
                 ? " status = CASE WHEN status = 'processing' THEN 'received' ELSE status END,"
                 : " status = CASE WHEN status = 'processed' THEN status ELSE 'error' END,")

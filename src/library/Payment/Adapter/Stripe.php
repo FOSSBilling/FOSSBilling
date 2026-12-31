@@ -738,11 +738,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         // completed setup intent would subscribe/charge the requester but
         // credit and mark paid whatever invoice_id was supplied.
         if ($setupIntent->status === 'succeeded' && $invoice instanceof Invoice && $this->setupIntentBelongsToInvoice($setupIntent, $invoice, $gateway_id)) {
-            $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-            $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice, $tx);
-
             try {
-                $subscription = $this->createStripeSubscription($customerId, $priceId, $setupIntent, $invoice, $tx);
+                $subscription = $this->createStripeSubscription($setupIntent, $invoice, $tx);
             } catch (Stripe\Exception\ApiErrorException $e) {
                 // Only handle the expected race where the setup_intent.succeeded
                 // webhook created the subscription concurrently with the same
@@ -826,13 +823,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                     if (!$invoice->isIssued()) {
                         $invoiceService->issueInvoice($invoice, ['use_credits' => false]);
                     }
-                    $paid = $invoiceService->payInvoiceWithCredits($invoice);
-                    if (!$paid && $invoiceService->invoiceHasDeletionHold($invoice)) {
-                        // Settlement is deferred while the deletion hold
-                        // exists; stay RECEIVED so cron/provider retries
-                        // replay the receipt instead of completing it.
-                        $tx->setStatus(Transaction::STATUS_RECEIVED);
-                    }
+                    $invoiceService->payInvoiceWithCredits($invoice);
                 }
             }
 
@@ -1012,9 +1003,6 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
 
         if ($keepTransaction) {
-            // Preserve a deferred RECEIVED status a handler set for a held
-            // receipt so cron and provider retries can replay settlement;
-            // only promote the intermediate PROCESSING state.
             if ($tx->getStatus() === Transaction::STATUS_PROCESSING) {
                 $tx->setStatus(Transaction::STATUS_PROCESSED);
             }
@@ -1391,11 +1379,6 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             }
             $this->di['mod_service']('Invoice')->settleClearingPayment($invoice, $clearing, $tx);
         } elseif (!$this->applyOneTimePayment($tx, $invoice, $paymentIntent)) {
-            // Another transaction already owns this payment's receipt (e.g.
-            // the redirect row deferred RECEIVED by a deletion hold, which
-            // the dedup above cannot see). Return false so the caller
-            // removes only this duplicate webhook row instead of promoting
-            // it to PROCESSED with no receipt behind it.
             return false;
         }
 
@@ -1584,15 +1567,12 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $tx->setInvoice($invoice);
         $this->di['em']->flush();
 
-        $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-        $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice, $tx);
-
         // createStripeSubscription uses an idempotency key based on the
         // invoice ID, so this is safe even if the redirect flow races.
         // If both fire simultaneously, Stripe returns the same subscription
         // to the first and a "concurrent request" error to the second.
         try {
-            $subscription = $this->createStripeSubscription($customerId, $priceId, $setupIntent, $invoice, $tx);
+            $subscription = $this->createStripeSubscription($setupIntent, $invoice, $tx);
         } catch (Stripe\Exception\ApiErrorException $e) {
             // Only treat idempotency conflicts as the expected race with the
             // redirect flow; rethrow all other API errors (card declined, auth
@@ -2419,7 +2399,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
     }
 
-    private function createStripeSubscription(string $customerId, string $priceId, Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): Stripe\Subscription
+    private function createStripeSubscription(Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): Stripe\Subscription
     {
         if ($transaction?->getSId()) {
             $subscription = $this->stripe->v1->subscriptions->retrieve($transaction->getSId(), []);
@@ -2434,6 +2414,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             throw new FOSSBilling\Core\Exception\InformationException('This transaction already credited a Stripe payment. Record its verified subscription ID before retrying.');
         }
 
+        $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
+        $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
         $subscriptionParams = [
             'customer' => $customerId,
             'items' => [[
@@ -2493,19 +2475,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
      * see resolveSubscriptionCustomerId() for why that's just avoiding a
      * redundant lookup rather than a correctness requirement.
      */
-    private function resolveSubscriptionPriceId(Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): string
+    private function resolveSubscriptionPriceId(Stripe\SetupIntent $setupIntent, Invoice $invoice): string
     {
-        if ($transaction !== null && $transaction->getSId() && $this->ownsSubscriptionCredit($transaction)) {
-            // The subscription already exists and its verified receipt is
-            // recorded (possibly deferred RECEIVED during an order
-            // deletion): resume it by stored identity instead of
-            // re-checking new-subscription eligibility, which would fail
-            // during the hold and error the retryable receipt. The price
-            // is unused on this path; createStripeSubscription() retrieves
-            // the recorded subscription.
-            return (string) ($setupIntent->metadata->price_id ?? '');
-        }
-
         $period = $this->requireSubscriptionPeriod($invoice);
         $priceId = $setupIntent->metadata->price_id ?? null;
         if (!empty($priceId)) {

@@ -785,7 +785,7 @@ test('PayPal retains a held invoice receipt for cron after duplicate delivery', 
     $adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
     $adapter->setDi($di);
     $gateways = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
-    $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);
+    $gateways->shouldReceive('getPaymentAdapter')->twice()->andReturn($adapter);
     $services = $di['mod_service'];
     unset($di['mod_service']);
     $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => $sub === 'PayGateway' ? $gateways : $services($module, $sub));
@@ -793,7 +793,8 @@ test('PayPal retains a held invoice receipt for cron after duplicate delivery', 
     $worker->setDi($di);
 
     $worker->processAndCatchErrors($receipt->getId());
-    expect($receipt->getStatus())->toBe('received');
+    expect($receipt->getStatus())->toBe('processed')
+        ->and($receipt->getGatewayCompletionState())->toBe(Box\Mod\Invoice\Entity\Transaction::GATEWAY_SETTLEMENT_PENDING);
     $worker->processAndCatchErrors($duplicate->getId());
     expect(array_column($worker->getReceived(), 'id'))->toBe([$receipt->getId()])
         ->and($connection->fetchOne('SELECT COUNT(*) FROM "transaction"'))->toBe(1)
@@ -804,7 +805,7 @@ test('PayPal retains a held invoice receipt for cron after duplicate delivery', 
     $em->flush();
     Box\Mod\Order\DeletionRecovery::release($connection, $order->getId());
     $worker->processReceivedATransactions();
-    expect($receipt->getStatus())->toBe('processed')
+    expect($receipt->getGatewayCompletionState())->toBe(Box\Mod\Invoice\Entity\Transaction::GATEWAY_COMPLETION_DONE)
         ->and($invoice->getStatus())->toBe(Invoice::STATUS_PAID)
         ->and($connection->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_receipt_key IS NOT NULL'))->toBe(1);
 });

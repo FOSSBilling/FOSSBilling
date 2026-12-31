@@ -1290,10 +1290,12 @@ test('exposes gateway capability flags in api arrays', function (): void {
         ->and($listRow['requires_manual_approval'])->toBeFalse();
 });
 
-test('a rolled back settlement can record its error after Doctrine closes the entity manager', function (): void {
+test('a rolled back settlement can record its error after Doctrine closes the entity manager', function (bool $hasReceipt): void {
     $db = Tests\Helpers\fencedConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
     $db->executeStatement('CREATE TABLE "transaction" (id INTEGER PRIMARY KEY, status TEXT NOT NULL, error TEXT, error_code INTEGER, updated_at TEXT, processing_token TEXT, gateway_completion_state INTEGER NOT NULL DEFAULT 0)');
-    $db->executeStatement('INSERT INTO "transaction" (id, status) VALUES (?, ?)', [3, Transaction::STATUS_PROCESSING]);
+    $status = $hasReceipt ? Transaction::STATUS_PROCESSED : Transaction::STATUS_PROCESSING;
+    $completion = $hasReceipt ? Transaction::GATEWAY_SETTLEMENT_RUNNING : Transaction::GATEWAY_COMPLETION_DONE;
+    $db->executeStatement('INSERT INTO "transaction" (id, status, gateway_completion_state) VALUES (?, ?, ?)', [3, $status, $completion]);
     $config = Doctrine\ORM\ORMSetup::createAttributeMetadataConfig([Symfony\Component\Filesystem\Path::join(__DIR__, '..', '..', '..', 'Entity')], true);
     $config->setUseSchemaEditorApi(true);
     $config->setProxyDir(sys_get_temp_dir());
@@ -1315,9 +1317,11 @@ test('a rolled back settlement can record its error after Doctrine closes the en
         (new ReflectionClass($service))->getProperty('processingTokens')->setValue($service, [3 => str_repeat('a', 32)]);
         (new ReflectionClass($service))->getMethod('markTransactionError')->invoke($service, 3, $e);
     }
-    expect($db->fetchOne('SELECT status FROM "transaction" WHERE id = 3'))->toBe(Transaction::STATUS_ERROR)
-        ->and($db->fetchOne('SELECT error FROM "transaction" WHERE id = 3'))->toBe('settlement failed');
-});
+    expect($db->fetchOne('SELECT status FROM "transaction" WHERE id = 3'))->toBe($hasReceipt ? Transaction::STATUS_PROCESSED : Transaction::STATUS_ERROR)
+        ->and($db->fetchOne('SELECT error FROM "transaction" WHERE id = 3'))->toBe('settlement failed')
+        ->and((int) $db->fetchOne('SELECT gateway_completion_state FROM "transaction" WHERE id = 3'))
+        ->toBe($hasReceipt ? Transaction::GATEWAY_SETTLEMENT_PENDING : Transaction::GATEWAY_COMPLETION_DONE);
+})->with(['before receipt' => false, 'committed receipt' => true]);
 
 test('stale processing claims are never reclaimed automatically', function (): void {
     $db = Tests\Helpers\fencedConnection(['driver' => 'pdo_sqlite', 'memory' => true]);

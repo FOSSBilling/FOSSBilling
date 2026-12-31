@@ -2674,9 +2674,9 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * Record a verified provider payment and settle its invoice atomically.
-     * Returns false only for a separate duplicate transaction. The canonical
-     * receipt owner is retained and resumes post-commit completion on retry.
+     * Commit a verified payment and settle its invoice if it has no deletion hold.
+     * A held invoice resumes settlement through the receipt's completion state.
+     * Returns false for a separate duplicate of an existing receipt.
      */
     public function recordGatewayPayment(Transaction $transaction, Client $client, string $providerObjectId, string $description, string $legacyType, ?string $legacyRelId = null, ?callable $prepareSettlement = null): bool
     {
@@ -2734,19 +2734,7 @@ class Service implements InjectionAwareInterface
                     if (!$resume && $prepareSettlement !== null) {
                         $prepareSettlement();
                     }
-                    $heldForDeletion = false;
-                    if ($invoice instanceof Invoice) {
-                        // Serialize against order deletion: a deletion claim
-                        // holds this invoice lock while its hold is recorded.
-                        // Verified funds are still recorded below, but are not
-                        // applied to the held invoice; a provider retry after
-                        // deletion completes resumes settlement from the receipt.
-                        $this->lockAndRefreshInvoice($invoice);
-                        $heldForDeletion = $this->invoiceHasDeletionHold($invoice);
-                        if ($heldForDeletion) {
-                            $complete = false;
-                        }
-                    }
+                    $heldForDeletion = $invoice instanceof Invoice && $this->deferSettlementDuringDeletion($transaction, $invoice);
                     if (!$resume) {
                         PaymentCredit::assertNoLegacyCredit($this->di['em'], (int) $client->getId(), [
                             'payment_reference' => $providerObjectId, 'type' => $legacyType, 'rel_id' => $legacyRelId,
@@ -2761,12 +2749,12 @@ class Service implements InjectionAwareInterface
                         ->setGatewayTransactionId($transaction->getId());
                         $this->di['em']->persist($receipt);
                     }
-                    // Held receipts stay RECEIVED so the transaction cron and
-                    // provider retries replay them through the resume path
-                    // once the deletion hold clears, instead of being marked
-                    // processed with no settlement work outstanding.
-                    $transaction->setStatus($heldForDeletion ? Transaction::STATUS_RECEIVED : Transaction::STATUS_PROCESSED);
-                    if ($complete) {
+                    // Verified money is processed as soon as its receipt commits.
+                    // A deletion hold leaves only local settlement pending.
+                    $transaction->setStatus(Transaction::STATUS_PROCESSED);
+                    if ($heldForDeletion) {
+                        $complete = false;
+                    } elseif ($complete) {
                         $transaction->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
                     }
                     $transaction->setError(null);
@@ -2869,6 +2857,11 @@ class Service implements InjectionAwareInterface
                         || strcasecmp($currency, (string) $invoice->getCurrency()) !== 0))) {
                     throw new InformationException('Gateway payment completion does not match its committed receipt.');
                 }
+                if ($invoice instanceof Invoice
+                    && in_array($transaction->getGatewayCompletionState(), [Transaction::GATEWAY_SETTLEMENT_PENDING, Transaction::GATEWAY_SETTLEMENT_RUNNING], true)
+                    && !$this->resumeGatewaySettlement($transaction, $invoice, $client)) {
+                    return;
+                }
             }
             if ($invoice instanceof Invoice && $invoice->getStatus() === Invoice::STATUS_PAID) {
                 $this->firePaymentReceivedEvent($invoice);
@@ -2881,6 +2874,35 @@ class Service implements InjectionAwareInterface
                 [date('Y-m-d H:i:s'), $transaction->getId(), Transaction::STATUS_PROCESSED]);
             $em->refresh($transaction);
         });
+    }
+
+    private function resumeGatewaySettlement(Transaction $transaction, Invoice $invoice, Client $client): bool
+    {
+        $em = $this->di['em'];
+
+        return $this->withCreditLock((int) $client->getId(), fn (): bool => $em->wrapInTransaction(function () use ($transaction, $invoice, $client): bool {
+            if ($this->deferSettlementDuringDeletion($transaction, $invoice)) {
+                return false;
+            }
+
+            $paid = false;
+            $this->settleGatewayInvoiceInTransaction($invoice, $client, $paid);
+            $transaction->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
+
+            return true;
+        }));
+    }
+
+    private function deferSettlementDuringDeletion(Transaction $transaction, Invoice $invoice): bool
+    {
+        $this->lockAndRefreshInvoice($invoice);
+        if (!$this->invoiceHasDeletionHold($invoice)) {
+            return false;
+        }
+
+        $transaction->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+
+        return true;
     }
 
     /** Caller holds the client lock and payment transaction. */
@@ -3029,7 +3051,10 @@ class Service implements InjectionAwareInterface
                         $tx->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_PENDING);
                     }
                     $this->di['em']->flush();
-                    if ($invoice instanceof Invoice && $invoice->getStatus() === Invoice::STATUS_UNPAID) {
+                    if ($invoice instanceof Invoice) {
+                        if ($this->deferSettlementDuringDeletion($tx, $invoice)) {
+                            return;
+                        }
                         $this->settleGatewayInvoiceInTransaction($invoice, $client, $paid);
                     }
                     if ($paid || $tx->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
@@ -3096,25 +3121,14 @@ class Service implements InjectionAwareInterface
         return (float) $total;
     }
 
-    /**
-     * What an invoice has received: processed payments, applied account
-     * credit, and verified gateway receipts whose settlement is deferred
-     * (still received/processing, e.g. held during an order deletion).
-     * Processed payments and deferred receipts are read together in one
-     * statement so a receipt replaying between reads cannot be missed;
-     * the deferred receipts are already in the client's balance waiting
-     * on this invoice, so payment-facing balances must recognize them
-     * even though replay eligibility keeps their transactions unprocessed.
-     * Accounting callers that subtract receipt sums from processed
-     * transaction totals use the processed-only sums directly.
-     */
+    /** What an invoice has received in processed payments and applied credit. */
     public function getAmountPaid(Invoice $invoice): float
     {
         $id = (int) $invoice->getId();
-        $payments = $this->getTransactionRepository()->getPaymentSumForInvoice($id);
+        $transactions = $this->getTransactionRepository()->getProcessedSumsByInvoiceIds([$id]);
         $credits = $this->getInvoiceCreditRepository()->getSumsByInvoiceIds([$id]);
 
-        return round($payments + ($credits[$id] ?? 0.0), 2);
+        return round(($transactions[$id] ?? 0.0) + ($credits[$id] ?? 0.0), 2);
     }
 
     public function getBalanceDue(Invoice $invoice): float
@@ -3186,11 +3200,7 @@ class Service implements InjectionAwareInterface
             }
 
             try {
-                // Receipt-backed funds stay reserved even while their
-                // transaction can be retried (received/processing) rather
-                // than processed, so deferred settlement cannot lose its
-                // reservation to another invoice.
-                $walletProcessed = $receiptRepository->getGatewayReceiptReservationForInvoice((int) $id);
+                $walletProcessed = min($transactions[$id] ?? 0.0, $receiptRepository->getGatewayReceiptReservationForInvoice((int) $id));
             } catch (InformationException) {
                 // Preserve the reservation until staff identifies the legacy receipt.
                 $walletProcessed = $transactions[$id] ?? 0.0;
@@ -4047,10 +4057,7 @@ class Service implements InjectionAwareInterface
         $receipts = $this->di['em']->getRepository(ClientBalance::class);
         $receipts->reconcileHistoricalGatewayReceiptsForInvoice($invoiceId);
         $receiptBacked = $receipts->getGatewayReceiptSumForInvoice($invoiceId);
-        // Verified deferred receipts already reduced what staff had to
-        // record manually, so settling consumes them exactly once too.
-        $deferredReceipts = $receipts->getDeferredGatewayReceiptSumForInvoice($invoiceId);
-        $applied += $receiptBacked + $deferredReceipts;
+        $applied += $receiptBacked;
         if ($applied <= 0.0) {
             return;
         }

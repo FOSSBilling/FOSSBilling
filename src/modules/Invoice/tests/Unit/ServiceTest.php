@@ -1473,7 +1473,7 @@ test('admin mark as paid credits client balance for a deposit invoice with custo
     $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
     $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
     $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
-    $transactionRepo->shouldReceive('getPaymentSumForInvoice')->andReturn(0.0);
+    $transactionRepo->shouldReceive('getProcessedSumsByInvoiceIds')->andReturn([]);
     $creditRepo->shouldReceive('getSumsByInvoiceIds')->andReturn([]);
     $transactionRepo->shouldReceive('find')->once()->with(21)->andReturn($transactionModel);
     $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($invoiceItemRepo = Mockery::mock(InvoiceItemRepository::class));
@@ -11104,11 +11104,13 @@ test('getAmountPaid sums processed transactions and applied credit', function ()
 
     [$em] = invoiceItemEmAndRepo();
     $txRepo = Mockery::mock(TransactionRepository::class);
-    $txRepo->shouldReceive('getPaymentSumForInvoice')->once()->with(10)->andReturn(25.50);
+    $txRepo->shouldReceive('getProcessedSumsByInvoiceIds')->once()->with([10])->andReturn([10 => 25.50]);
     $creditRepo = Mockery::mock(InvoiceCreditRepository::class);
     $creditRepo->shouldReceive('getSumsByInvoiceIds')->once()->with([10])->andReturn([10 => 10.00]);
     $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
     $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo);
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
 
     $di = container();
     $di['em'] = $em;
@@ -11793,50 +11795,6 @@ test('offline approval consumes applied credit and records only the outstanding 
     $transactions->shouldReceive('getProcessedSumsByInvoiceIds')->with([10])->andReturn([]);
     $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactions);
     $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
-    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
-    $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($items);
-    $em->shouldReceive('getReference')->with(Client::class, 7)->andReturn(createEntity(Client::class, ['id' => 7]));
-    $em->shouldReceive('persist')->once()->with(Mockery::on(fn ($balance): bool => $balance instanceof ClientBalance && (float) $balance->getAmount() === -40.0));
-    $em->shouldReceive('flush')->twice();
-    $di = container();
-    $di['em'] = $em;
-    $di['mod_service'] = $di->protect(fn (): object => Mockery::mock(ServiceInvoiceItem::class)->shouldIgnoreMissing());
-    $service->setDi($di);
-
-    expect($service->approveOfflineTransaction($transaction))->toBeTrue()
-        ->and((float) $transaction->getAmount())->toBe(60.0)
-        ->and($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED);
-});
-
-test('offline approval consumes verified deferred receipt funds', function (): void {
-    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'currency' => 'USD', 'status' => Invoice::STATUS_UNPAID]);
-    $gateway = createEntity(PayGateway::class, ['id' => 2, 'gateway' => 'Custom', 'name' => 'Offline']);
-    $transaction = createEntity(Transaction::class, ['id' => 4, 'invoice' => $invoice, 'gateway' => $gateway, 'txnId' => 'offline-2']);
-    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
-    $service->shouldReceive('isInvoiceTypeDeposit')->andReturn(false);
-    $service->shouldReceive('getBalanceDue')->once()->with($invoice)->andReturn(60.0);
-    $service->shouldReceive('getTotalWithTax')->andReturn(100.0);
-    $service->shouldReceive('markAsPaid')->once()->andReturnUsing(function ($invoice, $charge, $execute, $defer, $date, &$actuallyPaid): bool {
-        $actuallyPaid = true;
-
-        return true;
-    });
-    $creditRepo = Mockery::mock(InvoiceCreditRepository::class);
-    $creditRepo->shouldReceive('getSumByInvoiceId')->with(10)->andReturn(0.0);
-    $items = Mockery::mock(InvoiceItemRepository::class);
-    $items->shouldReceive('findByInvoiceId')->with(10)->andReturn([]);
-    $em = Mockery::mock(EntityManagerInterface::class);
-    $em->shouldReceive('getConnection')->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
-    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
-    $em->shouldReceive('refresh')->byDefault();
-    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
-    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo);
-    $transactions = Mockery::mock(TransactionRepository::class);
-    $transactions->shouldReceive('getProcessedSumsByInvoiceIds')->with([10])->andReturn([]);
-    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactions);
-    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
-    $gatewayBalanceRepo->shouldReceive('getGatewayReceiptSumForInvoice')->with(10)->andReturn(0.0);
-    $gatewayBalanceRepo->shouldReceive('getDeferredGatewayReceiptSumForInvoice')->with(10)->andReturn(40.0);
     $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
     $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($items);
     $em->shouldReceive('getReference')->with(Client::class, 7)->andReturn(createEntity(Client::class, ['id' => 7]));

@@ -1425,8 +1425,7 @@ describe('handlePaymentIntentSucceededWebhook', function (): void {
         $clientRepo->shouldReceive('find')->with(7)->andReturn($clientModel);
         $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepo);
         $invoiceRepo->shouldReceive('find')->with(15)->andReturn($invoiceModel);
-        // The held redirect receipt stays RECEIVED, invisible to the
-        // processing/processed dedup lookup.
+        // The redirect receipt commits after this duplicate check.
         $txRepo->shouldReceive('findProcessingOrProcessedByTxnId')
             ->once()
             ->with('pi_held_redirect', 1, 202)
@@ -1777,7 +1776,6 @@ describe('createStripeSubscription', function (): void {
         // with a different one) - reusing a plain invoice-id idempotency key across that would
         // hit an idempotency_error instead of the expected/handled idempotency_key_in_use race.
         $invoice = createEntity(Invoice::class, ['id' => 93, 'client_id' => 5]);
-        $setupIntent = Stripe\SetupIntent::constructFrom(['id' => 'seti_x', 'payment_method' => 'pm_x']);
 
         $capturedKeys = [];
         $subscriptionsMock = Mockery::mock();
@@ -1795,10 +1793,18 @@ describe('createStripeSubscription', function (): void {
         $stripeMock->v1 = $stripeMockV1;
         $stripeMockV1->subscriptions = $subscriptionsMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
-        $this->adapter->setDi(container());
+        $di = container();
+        $subscriptionService = Mockery::mock();
+        $subscriptionService->shouldReceive('getSubscriptionPeriod')->with($invoice)->andReturn('1M');
+        $di['mod_service'] = $di->protect(moduleService(['invoice:subscription' => $subscriptionService]));
+        $this->adapter->setDi($di);
 
-        invokePrivateMethod($this->adapter, 'createStripeSubscription', ['cus_a', 'price_a', $setupIntent, $invoice]);
-        invokePrivateMethod($this->adapter, 'createStripeSubscription', ['cus_a', 'price_b', $setupIntent, $invoice]);
+        foreach (['price_a', 'price_b'] as $priceId) {
+            $setupIntent = Stripe\SetupIntent::constructFrom([
+                'id' => 'seti_x', 'customer' => 'cus_a', 'payment_method' => 'pm_x', 'metadata' => ['price_id' => $priceId],
+            ]);
+            invokePrivateMethod($this->adapter, 'createStripeSubscription', [$setupIntent, $invoice]);
+        }
 
         expect($capturedKeys)->toHaveCount(2)
             ->and($capturedKeys[0])->not->toBe($capturedKeys[1]);
@@ -4354,26 +4360,6 @@ test('Stripe recovery inspects without confirming and validates invoice and gate
     ['requires_action', 'unknown', '21', '1'], ['succeeded', 'reject', '22', '1'], ['succeeded', 'reject', '21', '2'],
 ]);
 
-test('an owned subscription receipt resumes by stored identity without re-checking eligibility', function (): void {
-    ['em' => $em, 'connection' => $connection] = buildEntityManagerMocks();
-    $connection->shouldReceive('fetchAssociative')->with(Mockery::pattern('/WHERE gateway_transaction_id/'), [5])->andReturn(['client_id' => 5, 'rel_id' => '5', 'amount' => '15.00']);
-
-    $subscriptionService = Mockery::mock();
-    $subscriptionService->shouldNotReceive('getSubscriptionPeriod');
-
-    $di = container();
-    $di['em'] = $em;
-    $di['mod_service'] = $di->protect(moduleService(['invoice:subscription' => $subscriptionService]));
-    $this->adapter->setDi($di);
-
-    $tx = createEntity(Transaction::class, ['id' => 5, 's_id' => 'sub_recorded']);
-    $setupIntent = Stripe\SetupIntent::constructFrom(['id' => 'seti_1', 'metadata' => ['price_id' => 'price_123']]);
-
-    $priceId = invokePrivateMethod($this->adapter, 'resolveSubscriptionPriceId', [$setupIntent, createEntity(Invoice::class, ['id' => 95]), $tx]);
-
-    expect($priceId)->toBe('price_123');
-});
-
 test('Stripe setup recovery retrieves the recorded subscription instead of creating another', function (bool $matches): void {
     $invoice = createEntity(Invoice::class, ['id' => 95, 'client_id' => 5]);
     $tx = (new Transaction())->setSId('sub_recorded');
@@ -4386,7 +4372,7 @@ test('Stripe setup recovery retrieves the recorded subscription instead of creat
     $stripe->v1 = $stripeV1;
     $stripeV1->subscriptions = $subscriptions;
     setPrivateProperty($this->adapter, 'stripe', $stripe);
-    $process = fn () => invokePrivateMethod($this->adapter, 'createStripeSubscription', ['cus_1', 'price_1', Stripe\SetupIntent::constructFrom(['id' => 'seti_1']), $invoice, $tx]);
+    $process = fn () => invokePrivateMethod($this->adapter, 'createStripeSubscription', [Stripe\SetupIntent::constructFrom(['id' => 'seti_1']), $invoice, $tx]);
     if ($matches) {
         expect($process())->toBe($subscription);
     } else {
@@ -4408,7 +4394,7 @@ test('Stripe setup recovery without its recorded subscription stops before creat
     $stripeV1->subscriptions = $subscriptions;
     setPrivateProperty($this->adapter, 'stripe', $stripe);
     $tx = createEntity(Transaction::class, ['id' => 1]);
-    expect(fn () => invokePrivateMethod($this->adapter, 'createStripeSubscription', ['cus_1', 'price_1', Stripe\SetupIntent::constructFrom(['id' => 'seti_1']), createEntity(Invoice::class, ['id' => 95]), $tx]))
+    expect(fn () => invokePrivateMethod($this->adapter, 'createStripeSubscription', [Stripe\SetupIntent::constructFrom(['id' => 'seti_1']), createEntity(Invoice::class, ['id' => 95]), $tx]))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'verified subscription ID');
 });
 
