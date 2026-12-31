@@ -10,6 +10,8 @@
 
 declare(strict_types=1);
 
+// cspell:ignore Crème Straße strasse Όροι Χρήσης oroi chreses Привет мир privet
+
 use FOSSBilling\Core\Utils\Str;
 
 test('slugs transliterate letters outside ASCII', function (string $title, string $slug): void {
