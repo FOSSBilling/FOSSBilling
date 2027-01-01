@@ -273,8 +273,6 @@ describe('payment notices', function (): void {
         $invoice = createEntity(Invoice::class, ['id' => 60, 'client_id' => 9, 'currency' => 'USD', 'issued' => true, 'status' => Invoice::STATUS_UNPAID]);
 
         $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
-        $invoiceService->shouldReceive('getBalanceDue')->once()->with($invoice)->andReturn(25.00);
-        $invoiceService->shouldReceive('validatePaymentAmount')->once()->with(25.00, 25.00);
         $payment = createEntity(Transaction::class, ['id' => 70]);
         $invoiceService->shouldReceive('settleClearingPayment')->once()->with($invoice, $payment, $payment, 'PayPal');
         $invoiceService->shouldReceive('issueInvoice')->never();

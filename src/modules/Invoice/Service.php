@@ -2433,6 +2433,11 @@ class Service implements InjectionAwareInterface
             throw new \FOSSBilling\Core\Exception\BaseException('Payment amount does not match the expected invoice total. Expected :expected, received :received.', [':expected' => number_format($expected, 2, '.', ''), ':received' => number_format($received, 2, '.', '')]);
         }
 
+        $this->warnOnPaymentOverage($received, $expected);
+    }
+
+    private function warnOnPaymentOverage(float $received, float $expected): void
+    {
         // Warn on significant overpayments — this can indicate a misdirected
         // payment applied to the wrong invoice.
         $overpaymentTolerance = 1.00;
@@ -2503,7 +2508,9 @@ class Service implements InjectionAwareInterface
                     throw new InformationException('The invoice cannot accept this payment.');
                 }
                 if ($state['status'] === Invoice::STATUS_UNPAID) {
-                    $this->validatePaymentAmount((float) $payment->getAmount(), $this->getBalanceDue($invoice));
+                    // The provider already collected these funds. A higher current
+                    // total leaves a partial payment for local settlement.
+                    $this->warnOnPaymentOverage((float) $payment->getAmount(), $this->getBalanceDue($invoice));
                 }
                 if ($gatewayName === 'PayPal' && $state['status'] === Invoice::STATUS_UNPAID && !$invoice->isIssued() && !$this->isInvoiceTypeDeposit($invoice)) {
                     $this->issueInvoice($invoice, ['use_credits' => false, 'defer_events' => true]);
@@ -2734,10 +2741,10 @@ class Service implements InjectionAwareInterface
                 }
 
                 return $this->di['em']->wrapInTransaction(function () use ($transaction, $client, $invoice, $key, $amount, $description, $legacyType, $legacyRelId, $providerObjectId, &$paid, $resume, &$complete, $prepareSettlement, $db, $attempt): bool {
+                    $heldForDeletion = $invoice instanceof Invoice && !$this->prepareGatewayInvoiceSettlement($transaction, $invoice);
                     if (!$resume && $prepareSettlement !== null) {
                         $prepareSettlement();
                     }
-                    $heldForDeletion = $invoice instanceof Invoice && $this->deferSettlementDuringDeletion($transaction, $invoice);
                     if (!$resume) {
                         PaymentCredit::assertNoLegacyCredit($this->di['em'], (int) $client->getId(), [
                             'payment_reference' => $providerObjectId, 'type' => $legacyType, 'rel_id' => $legacyRelId,
@@ -2908,7 +2915,7 @@ class Service implements InjectionAwareInterface
         }
 
         return $this->withCreditLock((int) $client->getId(), fn (): bool => $em->wrapInTransaction(function () use ($transaction, $invoice, $client): bool {
-            if ($this->deferSettlementDuringDeletion($transaction, $invoice)) {
+            if (!$this->prepareGatewayInvoiceSettlement($transaction, $invoice)) {
                 return false;
             }
 
@@ -2920,14 +2927,18 @@ class Service implements InjectionAwareInterface
         }));
     }
 
-    private function deferSettlementDuringDeletion(Transaction $transaction, Invoice $invoice): bool
+    private function prepareGatewayInvoiceSettlement(Transaction $transaction, Invoice $invoice): bool
     {
-        $this->lockAndRefreshInvoice($invoice);
-        if (!$this->invoiceHasDeletionHold($invoice)) {
+        $state = $this->lockAndRefreshInvoice($invoice, true);
+        if ($this->invoiceHasDeletionHold($invoice)) {
+            $transaction->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+
             return false;
         }
 
-        $transaction->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+        if ($state['status'] === Invoice::STATUS_UNPAID) {
+            $this->getInvoiceItemRepository()->refreshForSettlement((int) $invoice->getId());
+        }
 
         return true;
     }
@@ -3079,7 +3090,7 @@ class Service implements InjectionAwareInterface
                     }
                     $this->di['em']->flush();
                     if ($invoice instanceof Invoice) {
-                        if ($this->deferSettlementDuringDeletion($tx, $invoice)) {
+                        if (!$this->prepareGatewayInvoiceSettlement($tx, $invoice)) {
                             return;
                         }
                         $this->settleGatewayInvoiceInTransaction($invoice, $client, $paid);
@@ -5734,16 +5745,17 @@ class Service implements InjectionAwareInterface
         $monetaryShares = 0;
         $releasedRedemptions = [];
         $releasedFreeSetup = false;
-        foreach ($this->reservedCheckoutRedemptions($sibling, $invoiceId, $lockRedemptions) as $redemption) {
-            $promo = $redemption->getPromo();
-            if ($promo === null) {
-                continue;
-            }
+        foreach ($this->checkoutRedemptionsForDeletion($sibling, $invoiceId, $lockRedemptions) as $redemption) {
             $share = (float) $redemption->getDiscountAmount();
-            $promoDiscount += $share;
-            if ($share > 0.0) {
+            $previouslyReleased = $redemption->getStatus() === PromoRedemption::STATUS_RELEASED;
+            $promo = $redemption->getPromo();
+            if ($share > 0.0 && ($previouslyReleased || $promo !== null)) {
                 ++$monetaryShares;
             }
+            if ($previouslyReleased || $promo === null) {
+                continue;
+            }
+            $promoDiscount += $share;
             $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
             if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
                 $releasedRedemptions[] = $redemption;
@@ -5753,11 +5765,11 @@ class Service implements InjectionAwareInterface
         }
 
         $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
-        // Older checkouts rounded each converted share separately. A
-        // remainder within the rounding bound cannot establish a free domain.
+        // Older checkouts rounded each converted share separately. Keep counting
+        // earlier deletions in the original rounding bound until the final share is released.
         $roundingDrift = $monetaryShares > 1 && $relatedPortion <= 0.005 * ($monetaryShares + 1);
         if ($roundingDrift) {
-            if ($removed === $promoDiscount) {
+            if ($removed > 0 && round($removed, 2) === round($promoDiscount, 2)) {
                 $removed += $relatedPortion;
             }
         } elseif ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
@@ -5772,15 +5784,18 @@ class Service implements InjectionAwareInterface
     }
 
     /** @return list<PromoRedemption> */
-    private function reservedCheckoutRedemptions(Order $sibling, int $invoiceId, bool $lockRedemptions): array
+    private function checkoutRedemptionsForDeletion(Order $sibling, int $invoiceId, bool $lockRedemptions): array
     {
         $em = $this->di['em'];
         $query = $em->createQueryBuilder()->select('r')->from(PromoRedemption::class, 'r')
-            ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase AND r.status = :status')
+            ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase')
+            ->andWhere('r.status = :reserved OR (r.status = :released AND r.releaseReason = :deletionReason)')
             ->setParameter('siblingId', (int) $sibling->getId())
             ->setParameter('invoiceId', $invoiceId)
             ->setParameter('phase', PromoRedemption::PHASE_CHECKOUT)
-            ->setParameter('status', PromoRedemption::STATUS_RESERVED)
+            ->setParameter('reserved', PromoRedemption::STATUS_RESERVED)
+            ->setParameter('released', PromoRedemption::STATUS_RELEASED)
+            ->setParameter('deletionReason', 'required_product_deleted')
             ->getQuery();
         if ($lockRedemptions) {
             $query->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
@@ -6027,7 +6042,7 @@ class Service implements InjectionAwareInterface
                 continue;
             }
 
-            $sibling->setDiscount(max(0.0, (float) $sibling->getDiscount() - $removed));
+            $sibling->setDiscount(max(0.0, round((float) $sibling->getDiscount() - $removed, 2)));
             $em->persist($sibling);
 
             $line = $discountLines[$siblingId] ?? null;

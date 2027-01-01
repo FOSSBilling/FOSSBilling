@@ -483,6 +483,37 @@ test('deleting the required product order removes only the dependent stacked pro
     'quantity two with an odd-cent remainder' => [2, 29.99],
 ]);
 
+test('separate deletions remove the rounding remainder with the final promo share', function (): void {
+    $context = dependentDiscountContext();
+    $em = $context['em'];
+    $firstProduct = dependentDiscountProduct($em, 'First requirement', 'product');
+    $secondProduct = dependentDiscountProduct($em, 'Second requirement', 'product');
+    $firstPromo = dependentDiscountPromo($em, 'FIRST', [$firstProduct->getId()]);
+    $secondPromo = dependentDiscountPromo($em, 'SECOND', [$secondProduct->getId()]);
+    $first = dependentDiscountOrder($em, ['ProductId' => $firstProduct->getId()]);
+    $second = dependentDiscountOrder($em, ['ProductId' => $secondProduct->getId()]);
+    $prize = dependentDiscountOrder($em, ['Price' => 40, 'Discount' => 28.03, 'PromoId' => $firstPromo->getId(), 'PromoUsed' => 1]);
+    $invoice = dependentDiscountInvoice($em, [
+        ['order' => $first, 'price' => 10],
+        ['order' => $second, 'price' => 10],
+        ['order' => $prize, 'price' => 40],
+    ], $prize, 28.03);
+    $firstRedemption = dependentDiscountRedemption($em, $firstPromo, $prize->getId(), $invoice->getId(), 14.01);
+    $secondRedemption = dependentDiscountRedemption($em, $secondPromo, $prize->getId(), $invoice->getId(), 14.01);
+
+    expect($context['service']->deleteFromOrder($first))->toBeTrue();
+    $em->clear();
+    expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(14.02)
+        ->and($em->find(PromoRedemption::class, $firstRedemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and($em->find(PromoRedemption::class, $secondRedemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED);
+
+    expect($context['service']->deleteFromOrder($em->find(Order::class, $second->getId())))->toBeTrue();
+    $em->clear();
+    expect((float) $em->find(Order::class, $prize->getId())->getDiscount())->toBe(0.0)
+        ->and($em->find(PromoRedemption::class, $secondRedemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and((int) $context['connection']->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(0);
+});
+
 test('deletion releases only the dependent application of a repeated promotion', function (bool $dependentFirst): void {
     $context = dependentDiscountContext();
     $em = $context['em'];

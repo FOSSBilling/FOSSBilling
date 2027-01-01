@@ -512,8 +512,6 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
 
             return;
         }
-        $service = $this->di['mod_service']('Invoice');
-        $due = $service->getBalanceDue($invoice);
         if (strtoupper($currency) !== strtoupper((string) $invoice->getCurrency())) {
             if (strtoupper($currency) !== $this->convertTo()) {
                 throw new Payment_Exception('PayPal payment :id is in :currency, the invoice in :invoice', [':id' => $txnId, ':currency' => $currency, ':invoice' => $invoice->getCurrency()]);
@@ -523,13 +521,12 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
             $amount = $asked !== '' ? (float) $asked : round($this->convert($amount, $currency, (string) $invoice->getCurrency()), 2);
             $row = ['amount' => $amount, 'currency' => (string) $invoice->getCurrency(), 'note' => 'PayPal: ' . $paid . ' ' . $currency . '.'] + $row;
         }
-        $service->validatePaymentAmount($amount, $due);
         $api_admin->invoice_transaction_update($row + ['id' => $id, 'txn_status' => 'processing']);
         $payment = $this->di['em']->getRepository(Transaction::class)->find($id);
         if (!$payment instanceof Transaction) {
             throw new Payment_Exception('Transaction not found');
         }
-        $service->settleClearingPayment($invoice, $payment, $payment, 'PayPal');
+        $this->di['mod_service']('Invoice')->settleClearingPayment($invoice, $payment, $payment, 'PayPal');
     }
 
     /**
