@@ -2654,10 +2654,12 @@ class Service implements InjectionAwareInterface
 
     private function generateUniqueProductSlug(string $title): string
     {
-        $slug = \FOSSBilling\Core\Utils\Str::slug($title);
+        $baseSlug = \FOSSBilling\Core\Utils\Str::slug($title);
+        $slug = $baseSlug;
 
         while ($this->getProductRepository()->findOneBy(['slug' => $slug]) instanceof Product) {
-            $slug = \FOSSBilling\Core\Utils\Str::slug($title) . '-' . random_int(1, 9999);
+            $suffix = '-' . random_int(1, 9999);
+            $slug = rtrim(substr($baseSlug, 0, 255 - strlen($suffix)), '-') . $suffix;
         }
 
         return $slug;
