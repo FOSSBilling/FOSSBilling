@@ -208,7 +208,7 @@ class Service implements InjectionAwareInterface
         $this->di['em']->getConnection()->delete('extension_meta', ['extension' => 'mod_client', 'client_id' => $clientId, 'meta_key' => 'confirm_email']);
     }
 
-    public function applyEmailChange(Client $client, string $email): void
+    public function applyEmailChange(Client $client, string $email): bool
     {
         $clientId = (int) $client->getId();
         $connection = $this->di['em']->getConnection();
@@ -224,9 +224,8 @@ class Service implements InjectionAwareInterface
         $client->setEmailApproved(false);
 
         $config = $this->di['mod_config']('client');
-        if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
-            $this->sendEmailConfirmationForClient($client);
-        }
+
+        return isset($config['require_email_confirmation']) && (bool) $config['require_email_confirmation'];
     }
 
     public function generateEmailConfirmationLink($client_id)

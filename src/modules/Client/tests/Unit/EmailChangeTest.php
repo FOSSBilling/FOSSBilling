@@ -74,9 +74,8 @@ test('applyEmailChange resets approval, revokes confirmations, and deletes pendi
     $service = ($this->makeService)(false);
     $this->emailService->shouldNotReceive('sendTemplate');
 
-    $service->applyEmailChange($this->client, 'new@example.com');
-
-    expect($this->client->getEmail())->toBe('new@example.com')
+    expect($service->applyEmailChange($this->client, 'new@example.com'))->toBeFalse()
+        ->and($this->client->getEmail())->toBe('new@example.com')
         ->and($this->client->getEmailApproved())->toBeFalse()
         ->and((bool) $this->connection->fetchOne('SELECT email_approved FROM client WHERE id = 1'))->toBeFalse()
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0)
@@ -85,32 +84,12 @@ test('applyEmailChange resets approval, revokes confirmations, and deletes pendi
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM client_password_reset WHERE client_id = 2'))->toBe(1);
 });
 
-test('applyEmailChange sends a confirmation for the new address only when required', function (bool $confirmationRequired): void {
+test('applyEmailChange reports whether confirmation is required without sending it', function (bool $confirmationRequired): void {
     $service = ($this->makeService)($confirmationRequired);
-    $sent = null;
+    $this->emailService->shouldNotReceive('sendTemplate');
 
-    if ($confirmationRequired) {
-        $this->emailService->shouldReceive('sendTemplate')->once()->andReturnUsing(function (array $data) use (&$sent): bool {
-            $sent = $data;
-
-            return true;
-        });
-    } else {
-        $this->emailService->shouldNotReceive('sendTemplate');
-    }
-
-    $service->applyEmailChange($this->client, 'new@example.com');
-
-    if ($confirmationRequired) {
-        expect($sent)->toBeArray()
-            ->and($sent['code'])->toBe('mod_client_confirm')
-            ->and($sent['to_client'])->toBe(1)
-            ->and($sent['require_email_confirmation'])->toBeTrue()
-            ->and($sent['email_confirmation_link'])->toContain('/client/confirm-email/')
-            ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(1);
-    } else {
-        expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0);
-    }
+    expect($service->applyEmailChange($this->client, 'new@example.com'))->toBe($confirmationRequired)
+        ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0);
 })->with([false, true]);
 
 test('client module exposes the change_email permission', function (): void {

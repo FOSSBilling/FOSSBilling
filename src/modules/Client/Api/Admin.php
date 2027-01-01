@@ -473,10 +473,11 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             $client->setBillingEmail($data['billing_email']);
         }
 
+        $confirmationRequired = false;
         $em = $this->getDi()['em'];
-        $em->wrapInTransaction(function () use ($client, $data, $emailChanged, $em, $service): void {
+        $em->wrapInTransaction(function () use ($client, $data, $emailChanged, $em, $service, &$confirmationRequired): void {
             if ($emailChanged) {
-                $service->applyEmailChange($client, $data['email']);
+                $confirmationRequired = $service->applyEmailChange($client, $data['email']);
             }
 
             if ($client->getStatus() !== Client::ACTIVE) {
@@ -486,6 +487,10 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             $em->persist($client);
             $em->flush();
         });
+
+        if ($confirmationRequired) {
+            $service->sendEmailConfirmationForClient($client);
+        }
 
         if ($client->getStatus() !== Client::ACTIVE && $previousStatus === Client::ACTIVE) {
             $profileService = $this->getDi()['mod_service']('profile');

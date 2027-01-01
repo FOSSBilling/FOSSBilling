@@ -135,7 +135,7 @@ test('profile email changes reset a concurrently approved database row despite s
     $newHash = null;
     if ($confirmationRequired) {
         $emailService->shouldReceive('sendTemplate')->once()->andReturnUsing(function (array $data) use (&$newHash, $connection): void {
-            expect($connection->isTransactionActive())->toBeTrue();
+            expect($connection->isTransactionActive())->toBeFalse();
             $newHash = basename($data['email_confirmation_link']);
         });
     }

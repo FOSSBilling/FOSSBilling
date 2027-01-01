@@ -170,7 +170,8 @@ test('updates client', function (): void {
     $model = createEntity(Box\Mod\Client\Entity\Client::class);
     $clientServiceMock->shouldReceive('applyEmailChange')
         ->once()
-        ->with($model, 'email@example.com');
+        ->with($model, 'email@example.com')
+        ->andReturn(false);
 
     $data = [
         'email' => 'email@example.com',

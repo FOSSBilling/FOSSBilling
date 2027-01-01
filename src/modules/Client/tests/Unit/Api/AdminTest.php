@@ -588,10 +588,18 @@ test('update applies an authorized email change and ignores the submitted approv
     $clientService->shouldReceive('applyEmailChange')
         ->once()
         ->with($client, 'new@example.com')
-        ->andReturnUsing(static function (Box\Mod\Client\Entity\Client $changedClient, string $email) use (&$inTransaction): void {
+        ->andReturnUsing(static function (Box\Mod\Client\Entity\Client $changedClient, string $email) use (&$inTransaction): bool {
             expect($inTransaction)->toBeTrue();
             $changedClient->setEmail($email);
             $changedClient->setEmailApproved(false);
+
+            return true;
+        });
+    $clientService->shouldReceive('sendEmailConfirmationForClient')
+        ->once()
+        ->with($client)
+        ->andReturnUsing(static function () use (&$inTransaction): void {
+            expect($inTransaction)->toBeFalse();
         });
 
     $staffService = Mockery::mock(Box\Mod\Staff\Service::class);

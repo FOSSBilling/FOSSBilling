@@ -136,10 +136,19 @@ class Service implements InjectionAwareInterface
 
     public function updateClient(Client $client, array $data = []): bool
     {
-        return $this->di['em']->getConnection()->transactional(fn (): bool => $this->updateClientProfile($client, $data));
+        $confirmationRequired = false;
+        $result = $this->di['em']->getConnection()->transactional(function () use ($client, $data, &$confirmationRequired): bool {
+            return $this->updateClientProfile($client, $data, $confirmationRequired);
+        });
+
+        if ($confirmationRequired) {
+            $this->di['mod_service']('client')->sendEmailConfirmationForClient($client);
+        }
+
+        return $result;
     }
 
-    private function updateClientProfile(Client $client, array $data): bool
+    private function updateClientProfile(Client $client, array $data, bool &$confirmationRequired): bool
     {
         $clientId = (int) $client->getId();
         $this->di['event_dispatcher']->dispatch(new BeforeClientProfileUpdateEvent($clientId, $this->profileEventData($data)));
@@ -166,7 +175,7 @@ class Service implements InjectionAwareInterface
             }
 
             if ($client->getEmail() !== $email) {
-                $clientService->applyEmailChange($client, $email);
+                $confirmationRequired = $clientService->applyEmailChange($client, $email);
             }
         }
 
