@@ -19,7 +19,7 @@ beforeEach(function (): void {
     $this->connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
     $this->connection->executeStatement('CREATE TABLE client (id INTEGER PRIMARY KEY, email TEXT, email_approved BOOLEAN DEFAULT false)');
     $this->connection->executeStatement('CREATE TABLE extension_meta (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER, extension TEXT, meta_key TEXT, meta_value TEXT, rel_type TEXT, rel_id TEXT, created_at TEXT, updated_at TEXT)');
-    $this->client = createEntity(Client::class, ['email' => 'owner@example.com']);
+    $this->client = createEntity(Client::class, ['id' => 1, 'email' => 'owner@example.com']);
     $this->connection->insert('client', ['id' => 1, 'email' => $this->client->getEmail(), 'email_approved' => 0]);
     $this->di = container();
     $this->di['em']->shouldReceive('getConnection')->andReturn($this->connection);
@@ -87,24 +87,30 @@ test('signup confirmation sender skips a stale client email', function (): void 
     $this->connection->update('client', ['email' => 'latest@example.com'], ['id' => 1]);
     $emailService = Mockery::mock(Box\Mod\Email\Service::class);
     $emailService->shouldNotReceive('sendTemplate');
+    $logger = new Tests\Helpers\TestLogger();
+    $this->di['logger'] = $logger;
     $this->di['mod_config'] = $this->di->protect(fn (): array => ['require_email_confirmation' => true]);
     $this->di['mod_service'] = $this->di->protect(fn (string $name) => $name === 'email' ? $emailService : $this->service);
 
     $this->service->sendSignupEmail(new Box\Mod\Client\Event\AfterClientSignUpEvent(1));
 
-    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0);
+    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0)
+        ->and($logger->calls)->toBe([]);
 });
 
 test('admin welcome confirmation sender skips a stale client email', function (): void {
     $this->connection->update('client', ['email' => 'latest@example.com'], ['id' => 1]);
     $emailService = Mockery::mock(Box\Mod\Email\Service::class);
     $emailService->shouldNotReceive('sendTemplate');
+    $logger = new Tests\Helpers\TestLogger();
+    $this->di['logger'] = $logger;
     $this->di['mod_config'] = $this->di->protect(fn (): array => ['require_email_confirmation' => true]);
     $this->di['mod_service'] = $this->di->protect(fn (string $name) => $name === 'email' ? $emailService : $this->service);
 
     $this->service->sendAdminCreatedWelcomeEmailForClient($this->client);
 
-    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0);
+    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0)
+        ->and($logger->calls)->toBe([]);
 });
 
 test('revocation prevents restoring an old address from reviving its link', function (): void {
