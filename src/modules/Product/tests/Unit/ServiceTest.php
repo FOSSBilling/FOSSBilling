@@ -1189,6 +1189,31 @@ test('create product', function (): void {
     expect($result)->toEqual($newProductId);
 });
 
+test('product slug collisions reserve room for the suffix', function (): void {
+    $baseSlug = str_repeat('a', 255);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('findOneBy')
+        ->once()
+        ->with(['slug' => $baseSlug])
+        ->andReturn(productTestCreateProductEntity(1));
+    $productRepo->shouldReceive('findOneBy')
+        ->once()
+        ->with(Mockery::type('array'))
+        ->andReturn(null);
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
+    $service = new Service();
+    $service->setDi($di);
+
+    $slug = (new ReflectionMethod($service, 'generateUniqueProductSlug'))->invoke($service, str_repeat('a', 300));
+
+    expect($slug)->toMatch('/^a+-\d{1,4}$/')
+        ->and(strlen($slug))->toBe(255)
+        ->and($slug)->not->toContain('--');
+});
+
 test('update product missing pricing type', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
 

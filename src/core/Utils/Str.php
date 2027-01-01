@@ -13,15 +13,23 @@ namespace FOSSBilling\Core\Utils;
 
 final class Str
 {
+    private const int MAX_SLUG_LENGTH = 255;
+
     public static function slug(string $str): string
     {
         // Without this, every byte outside ASCII is stripped and a Greek or Cyrillic title gets an empty slug.
-        $str = transliterator_transliterate('Any-Latin; Latin-ASCII', $str) ?: $str;
+        $transliterated = transliterator_transliterate('Any-Latin; Latin-ASCII', $str);
+        if ($transliterated !== false) {
+            $str = $transliterated;
+        }
+
         $str = strtolower(trim($str));
         $str = preg_replace('/[^a-z0-9-]/', '-', $str);
         $str = preg_replace('/-+/', '-', (string) $str);
+        $str = trim((string) $str, '-');
 
-        return trim((string) $str, '-');
+        // Transliteration can expand input (e.g. ß -> ss); stay within VARCHAR(255).
+        return rtrim(substr($str, 0, self::MAX_SLUG_LENGTH), '-');
     }
 
     public static function toCamelCase(string $str, bool $capitalizeFirstChar = false): ?string
