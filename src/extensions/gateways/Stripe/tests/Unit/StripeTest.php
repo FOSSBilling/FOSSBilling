@@ -818,7 +818,7 @@ describe('getOrCreatePriceId', function (): void {
         expect($result)->toBe('price_fresh');
     });
 
-    test('returns the winning row instead of its own resolved ID when a concurrent request caches first', function (): void {
+    test('returns the winning price ID instead of its own resolved ID when a concurrent request caches first', function (): void {
         // Mirrors getOrCreateCustomer's equivalent case: the unique constraint stops two
         // product/price rows existing for the same (gateway, cache key), so the loser here must
         // re-read and return the winner's price ID rather than the one it just resolved.

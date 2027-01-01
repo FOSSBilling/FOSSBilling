@@ -226,7 +226,7 @@ test('addpkg already-exists does not leak the WHM reason to callers', function (
 
     try {
         $ref->invoke($manager, 'addpkg', ['name' => 'admin_FOSSBilling']);
-        expect(false)->toBeTrue('Expected \\' . FOSSBilling\Core\Extension\Contract\Server\PackageExistsException::class . ' was not thrown');
+        expect(false)->toBeTrue('Expected a PackageExistsException was not thrown');
     } catch (FOSSBilling\Core\Extension\Contract\Server\PackageExistsException $e) {
         expect($e->getMessage())->not->toContain('already exists')
             ->and($e->getMessage())->toContain('Failed to addpkg');
