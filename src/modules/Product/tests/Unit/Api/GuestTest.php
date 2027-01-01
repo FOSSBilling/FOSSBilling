@@ -42,6 +42,21 @@ test('gets product with id', function (): void {
     expect($result)->toBeArray();
 });
 
+test('gets product with id zero without falling back to slug', function (): void {
+    $api = apiEndpoint(new Guest());
+    $model = new Product();
+
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('findOneActiveById')->once()->with(0)->andReturn($model);
+    $serviceMock->shouldReceive('toApiArray')->once()->andReturn([]);
+
+    $di = container();
+    $api->setDi($di);
+    $api->setService($serviceMock);
+    $result = $api->get(['id' => 0, 'slug' => 'fallback']);
+    expect($result)->toBeArray();
+});
+
 test('gets product with slug', function (): void {
     $api = apiEndpoint(new Guest());
     $data = ['slug' => 'product/1'];
