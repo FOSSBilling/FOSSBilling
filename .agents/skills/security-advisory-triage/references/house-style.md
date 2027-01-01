@@ -199,7 +199,9 @@ used throughout this repo's real titles, e.g. "Unauthenticated X via Y
 endpoint" or "Missing Z allows W". Use the project's own domain vocabulary
 for entities: this app calls a customer record a "client" (`Box\Mod\Client`)
 rather than a generic "user" or "account", so prefer that term where it
-fits naturally.
+fits naturally. Keep internal identifiers out of titles: spell out a
+permission in plain words (for example, "invoice viewing permission") instead
+of a backticked key such as `invoice.view`.
 
 ## Applying changes to the live advisory
 
@@ -309,3 +311,6 @@ if you need the specifics):
   credential-guessing enablers, plus the note that the PATCH response
   always shows `cvss_vector_string: null` so verification requires a
   fresh GET (from the mixed-case rate-limit-bypass advisory triage).
+- v1.14: titles use plain wording for permissions rather than backticked
+  internal keys (for example, "invoice viewing permission" rather than
+  `invoice.view`), after feedback on an advisory title.
