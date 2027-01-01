@@ -166,20 +166,7 @@ class Service implements InjectionAwareInterface
             }
 
             if ($client->getEmail() !== $email) {
-                // Lock the row and reset the stored flag even if the managed entity
-                // still has its original false value after a concurrent confirmation.
-                $this->di['em']->getConnection()->executeStatement('UPDATE client SET email_approved = false WHERE id = :id', ['id' => $clientId]);
-                $clientService->revokeEmailConfirmations($clientId);
-                // An email change must also invalidate outstanding password-reset links.
-                $this->di['em']->getConnection()->delete('client_password_reset', ['client_id' => $clientId]);
-                $client->setEmail($email);
-                $client->setEmailApproved(false);
-
-                $clientConfig = $this->di['mod_config']('client');
-                if (isset($clientConfig['require_email_confirmation']) && $clientConfig['require_email_confirmation']) {
-                    $clientService = $this->di['mod_service']('client');
-                    $clientService->sendEmailConfirmationForClient($client);
-                }
+                $clientService->applyEmailChange($client, $email);
             }
         }
 

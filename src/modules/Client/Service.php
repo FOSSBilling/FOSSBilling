@@ -93,6 +93,11 @@ class Service implements InjectionAwareInterface
                 'display_name' => __trans('Edit Client Profiles'),
                 'description' => __trans('Allows the staff member to update client profile details and account settings.'),
             ],
+            'change_email' => [
+                'type' => 'bool',
+                'display_name' => __trans('Change Client Email Addresses'),
+                'description' => __trans('Allows the staff member to change client email addresses and email approval status.'),
+            ],
             'impersonate_login' => [
                 'type' => 'bool',
                 'display_name' => __trans('Login as Client'),
@@ -201,6 +206,27 @@ class Service implements InjectionAwareInterface
     public function revokeEmailConfirmations(int $clientId): void
     {
         $this->di['em']->getConnection()->delete('extension_meta', ['extension' => 'mod_client', 'client_id' => $clientId, 'meta_key' => 'confirm_email']);
+    }
+
+    public function applyEmailChange(Client $client, string $email): void
+    {
+        $clientId = (int) $client->getId();
+        $connection = $this->di['em']->getConnection();
+
+        // Lock the row and reset the stored flag even if the managed entity
+        // still has its original false value after a concurrent confirmation.
+        $connection->executeStatement('UPDATE client SET email_approved = false WHERE id = :id', ['id' => $clientId]);
+        $this->revokeEmailConfirmations($clientId);
+        // An email change must also invalidate outstanding password-reset links.
+        $connection->delete('client_password_reset', ['client_id' => $clientId]);
+
+        $client->setEmail($email);
+        $client->setEmailApproved(false);
+
+        $config = $this->di['mod_config']('client');
+        if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
+            $this->sendEmailConfirmationForClient($client);
+        }
     }
 
     public function generateEmailConfirmationLink($client_id)
