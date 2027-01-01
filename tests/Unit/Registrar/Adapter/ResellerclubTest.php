@@ -430,3 +430,38 @@ test('getDomainDetails tolerates a details response missing optional keys', func
         ->and($domain->getEpp())->toBeNull()
         ->and($domain->getPrivacyEnabled())->toBeFalse();
 });
+
+test('error messages and logs use the concrete registrar name', function (string $class, string $expectedName): void {
+    $adapter = Mockery::mock($class . '[getHttpClient]', [['userid' => '12345', 'api-key' => 'secret']]);
+    $adapter->shouldReceive('getHttpClient')->andReturn(new MockHttpClient(
+        fn (): MockResponse => new MockResponse(json_encode([
+            'status' => 'ERROR',
+            'message' => 'Invalid reseller',
+        ]))
+    ));
+
+    $logger = new class extends Psr\Log\AbstractLogger {
+        /** @var list<string> */
+        public array $lines = [];
+
+        public function log($level, string|Stringable $message, array $context = []): void
+        {
+            $this->lines[] = (string) $message;
+        }
+    };
+    $adapter->setLog($logger);
+
+    try {
+        $adapter->isDomaincanBeTransferred(createResellerclubDomain());
+        $this->fail('Expected a Registrar_Exception');
+    } catch (Registrar_Exception $e) {
+        expect($e->getMessage())->toBe("Failed to domains/validate-transfer with the {$expectedName} registrar, check the error logs for further details");
+    }
+
+    expect(implode("\n", $logger->lines))->toContain("{$expectedName} error: Invalid reseller");
+})->with([
+    'ResellerClub' => [Registrar_Adapter_Resellerclub::class, 'ResellerClub'],
+    'NetEarthOne' => [Registrar_Adapter_Netearthone::class, 'NetEarthOne'],
+    'Resell.biz' => [Registrar_Adapter_Resellbiz::class, 'Resell.biz'],
+    'ResellerID' => [Registrar_Adapter_Resellerid::class, 'ResellerID'],
+]);

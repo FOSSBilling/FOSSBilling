@@ -1189,6 +1189,31 @@ test('create product', function (): void {
     expect($result)->toEqual($newProductId);
 });
 
+test('product slug collisions reserve room for the suffix', function (): void {
+    $baseSlug = str_repeat('a', 255);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('findOneBy')
+        ->once()
+        ->with(['slug' => $baseSlug])
+        ->andReturn(productTestCreateProductEntity(1));
+    $productRepo->shouldReceive('findOneBy')
+        ->once()
+        ->with(Mockery::type('array'))
+        ->andReturn(null);
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
+    $service = new Service();
+    $service->setDi($di);
+
+    $slug = (new ReflectionMethod($service, 'generateUniqueProductSlug'))->invoke($service, str_repeat('a', 300));
+
+    expect($slug)->toMatch('/^a+-\d{1,4}$/')
+        ->and(strlen($slug))->toBe(255)
+        ->and($slug)->not->toContain('--');
+});
+
 test('update product missing pricing type', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
 
@@ -1696,6 +1721,41 @@ test('duplicate promo', function (): void {
     expect($emMock->captured->getPeriods())->toBe(['1M']);
     expect($emMock->captured->getClientGroups())->toBe([2]);
     expect($emMock->captured->getRequiresProducts())->toBe([5]);
+});
+
+test('createPromoRedemption snapshots free setup as false for price-only redemptions', function (): void {
+    $service = new Service();
+
+    $promoEntity = productTestCreatePromoEntity(1)->setFreeSetup(true)->setRequiresProducts([5]);
+    $client = createEntity(Client::class, ['id' => 7]);
+    $order = createEntity(Order::class, ['id' => 5, 'client_id' => 7]);
+
+    $emMock = new class {
+        public ?PromoRedemption $captured = null;
+
+        public function persist(object $entity): void
+        {
+            $reflection = new ReflectionProperty($entity, 'id');
+            $reflection->setValue($entity, 11);
+            $this->captured = $entity;
+        }
+
+        public function flush(): void
+        {
+        }
+    };
+
+    $di = container();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['em'] = $emMock;
+
+    $service->setDi($di);
+    $result = $service->createPromoRedemption($promoEntity, $client, $order, null, PromoRedemption::PHASE_CHECKOUT, 10.0, 'USD');
+
+    expect($result)->toBe(11)
+        ->and($emMock->captured)->not->toBeNull()
+        ->and($emMock->captured->getFreeSetup())->toBeFalse()
+        ->and($emMock->captured->getRequiredProductIds())->toBe([5]);
 });
 
 test('duplicate promo generates alternate code when copy code already exists', function (): void {

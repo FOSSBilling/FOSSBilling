@@ -489,15 +489,16 @@ test('duplicates a form', function (): void {
 
     $newFormId = 3;
     $newFieldId = 4;
-    $fields = [
-        'options' => [],
+    $form = [
+        'style' => ['type' => 'default', 'show_title' => '1'],
+        'fields' => [['options' => []]],
     ];
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     /** @var Mockery\Expectation $expectation1 */
-    $expectation1 = $serviceMock->shouldReceive('getFormFields');
-    $expectation1->atLeast()->once();
-    $expectation1->andReturn($fields);
+    $expectation1 = $serviceMock->shouldReceive('getForm');
+    $expectation1->once()->with(1);
+    $expectation1->andReturn($form);
     /** @var Mockery\Expectation $expectation2 */
     $expectation2 = $serviceMock->shouldReceive('addNewForm');
     $expectation2->atLeast()->once();
@@ -536,14 +537,7 @@ test('updates form settings', function (): void {
 });
 
 test('copying forms keeps structured options and false-like scalar defaults without double encoding', function (): void {
-    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
-    (new Doctrine\ORM\Tools\SchemaTool($em))->createSchema([
-        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\Form::class),
-        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\FormField::class),
-    ]);
-    $service = new Service();
-    $service->setDi(new Pimple\Container(['em' => $em, 'logger' => new Tests\Helpers\TestLogger()]));
+    [$service] = sqliteFormbuilder();
     $form = $service->addNewForm(['name' => 'Original']);
     $service->addNewField(['form_id' => $form, 'type' => 'select', 'name' => 'selection', 'options' => ['Custom label' => '0'], 'default_value' => '0']);
     $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
@@ -561,3 +555,50 @@ test('field writes reject non-array options before saving', function (mixed $opt
     expect(fn () => $service->{$method}(['id' => 1, 'form_id' => 1, 'type' => 'select', 'options' => $options]))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field options must be an array.');
 })->with(['{"Choice":"1"}', 'text', 1, false, null])->with(['addNewField', 'updateField']);
+
+function sqliteFormbuilder(): array
+{
+    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+    (new Doctrine\ORM\Tools\SchemaTool($em))->createSchema([
+        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\Form::class),
+        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\FormField::class),
+    ]);
+    $service = new Service();
+    $service->setDi(new Pimple\Container(['em' => $em, 'logger' => new Tests\Helpers\TestLogger()]));
+
+    return [$service, $connection];
+}
+
+test('form list counts each linked product and order once', function (): void {
+    [$service, $connection] = sqliteFormbuilder();
+    $form = $service->addNewForm(['name' => 'Linked']);
+    foreach (['product' => 2, 'client_order' => 3] as $table => $rows) {
+        $connection->executeStatement("CREATE TABLE {$table} (id INTEGER PRIMARY KEY, form_id INTEGER)");
+        for ($i = 0; $i < $rows; ++$i) {
+            $connection->insert($table, ['form_id' => $form]);
+        }
+    }
+
+    $row = $service->getForms()[0];
+
+    expect((int) $row['product_count'])->toBe(2)->and((int) $row['order_count'])->toBe(3);
+});
+
+test('copying a form keeps its layout settings', function (): void {
+    [$service] = sqliteFormbuilder();
+    $form = $service->addNewForm(['name' => 'Original', 'type' => 'default', 'show_title' => '1']);
+
+    $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
+
+    expect($service->getForm($copy)['style'])->toBe(['type' => 'default', 'show_title' => '1']);
+});
+
+test('copying a form with an unknown id fails without creating a form', function (): void {
+    [$service, $connection] = sqliteFormbuilder();
+
+    expect(fn () => $service->duplicateForm(['form_id' => 999, 'name' => 'Copy']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Form was not found');
+
+    expect((int) $connection->fetchOne('SELECT COUNT(*) FROM form'))->toBe(0);
+});

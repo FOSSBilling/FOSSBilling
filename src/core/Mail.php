@@ -16,11 +16,27 @@ use FOSSBilling\Core\Exception\InformationException;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Symfony\Component\Mailer\Mailer;
 use Symfony\Component\Mailer\Transport;
+use Symfony\Component\Mailer\Transport\Dsn;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
 
 class Mail
 {
+    /**
+     * Schemes a custom mail DSN may use. Network transports only: the sendmail
+     * and native transports spawn a local process with the DSN-supplied
+     * command, which would turn email settings access into code execution.
+     */
+    private const array CUSTOM_DSN_ALLOWED_SCHEMES = [
+        'smtp',
+        'smtps',
+        'sendgrid',
+        'sendgrid+api',
+        'sendgrid+smtp',
+        'sendgrid+smtps',
+        'null',
+    ];
+
     private readonly Email $email;
     private readonly ?string $transport;
     private readonly ?string $dsn;
@@ -158,13 +174,7 @@ class Mail
 
                 break;
             case 'custom':
-                if (empty($this->dsn)) {
-                    throw new InformationException("Unable to send email: 'Custom' transport method was selected without a custom DSN");
-                }
-                if (str_starts_with(strtolower(trim($this->dsn)), 'sendmail://')) {
-                    self::assertSendmailFunctionsAvailable();
-                }
-                $dsn = $this->dsn;
+                $dsn = self::validateCustomDsn($this->dsn);
 
                 break;
             default:
@@ -181,6 +191,47 @@ class Mail
             // logs a friendly failure instead of crashing.
             throw new Exception('Failed to send email via :transport with the exception :e', [':transport' => $this->transport, ':e' => $e]);
         }
+    }
+
+    /**
+     * Validate a custom mail DSN before handing it to Transport::fromDsn().
+     *
+     * Only network transports are allowed: sendmail and native forward the DSN
+     * command option to proc_open(), and failover()/roundrobin() can wrap them.
+     *
+     * @return string the trimmed DSN that was validated
+     *
+     * @throws InformationException if the DSN is empty, invalid, uses a disallowed
+     *                              scheme, or carries a command option
+     */
+    public static function validateCustomDsn(#[\SensitiveParameter] ?string $dsn): string
+    {
+        $dsn = trim((string) $dsn);
+        if ($dsn === '') {
+            throw new InformationException("Unable to send email: 'Custom' transport method was selected without a custom DSN");
+        }
+
+        // Symfony's Transport parser stops at a space or closing parenthesis and
+        // treats them as compound-transport syntax or trailing garbage.
+        if (preg_match('/[\s)]/', $dsn) === 1) {
+            throw new InformationException('Unable to send email: the custom DSN is invalid');
+        }
+
+        try {
+            $parsed = Dsn::fromString($dsn);
+        } catch (\Throwable) {
+            throw new InformationException('Unable to send email: the custom DSN is invalid');
+        }
+
+        if (!in_array($parsed->getScheme(), self::CUSTOM_DSN_ALLOWED_SCHEMES, true)) {
+            throw new InformationException('Unable to send email: the custom DSN must use one of the following schemes: ' . implode(', ', self::CUSTOM_DSN_ALLOWED_SCHEMES));
+        }
+
+        if ($parsed->getOption('command') !== null) {
+            throw new InformationException('Unable to send email: the custom DSN must not contain a command option');
+        }
+
+        return $dsn;
     }
 
     /**

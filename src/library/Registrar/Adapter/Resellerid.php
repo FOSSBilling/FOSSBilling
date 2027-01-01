@@ -21,6 +21,12 @@ class Registrar_Adapter_Resellerid extends Registrar_Adapter_Resellerclub
     }
 
     #[Override]
+    protected function getRegistrarName(): string
+    {
+        return 'ResellerID';
+    }
+
+    #[Override]
     public static function getConfig(): array
     {
         return [
