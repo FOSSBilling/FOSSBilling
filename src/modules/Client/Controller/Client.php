@@ -96,6 +96,8 @@ class Client implements \FOSSBilling\Core\Container\InjectionAwareInterface
 
         try {
             $result = $service->password_reset_valid($data);
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
+            $result = false;
         } finally {
             RandomizedTimeFloor::apply($startedAt);
         }
@@ -104,7 +106,7 @@ class Client implements \FOSSBilling\Core\Container\InjectionAwareInterface
             return $app->render('mod_client_set_new_password', ['hash' => $hash]);
         }
 
-        return $app->redirect('/');
+        return $app->redirect('password-reset?expired=1');
     }
 
     private function checkPageRateLimit(\FOSSBilling\Core\Http\App $app, string $policy): ?Response

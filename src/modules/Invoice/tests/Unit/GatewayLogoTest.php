@@ -465,7 +465,8 @@ test('payment selectors render AVIF with one PNG fallback and support images wit
         ]),
     ]);
     $html = (new Tests\Support\StrictTemplateRenderer())->renderTemplate(PATH_MODS . '/' . $template, [
-        'app_area' => 'client', 'client' => null, 'guest' => $guest,
+        'app_area' => 'client', 'client' => new Tests\Support\PermissiveStub(['client_is_taxable' => false]), 'guest' => $guest,
+        'profile' => ['id' => 2, 'balance' => 0, 'currency' => 'USD'],
         'invoice' => new Tests\Support\PermissiveStub([
             'status' => 'unpaid', 'currency' => 'USD', 'items' => [],
             'credit_note_for_invoice_id' => false, 'debit_note_for_invoice_id' => false,
@@ -502,7 +503,8 @@ test('payment selectors keep custom image aspect ratio with width-only sizing', 
         ]),
     ]);
     $html = (new Tests\Support\StrictTemplateRenderer())->renderTemplate(PATH_MODS . '/' . $template, [
-        'app_area' => 'client', 'client' => null, 'guest' => $guest,
+        'app_area' => 'client', 'client' => new Tests\Support\PermissiveStub(['client_is_taxable' => false]), 'guest' => $guest,
+        'profile' => ['id' => 2, 'balance' => 0, 'currency' => 'USD'],
         'invoice' => new Tests\Support\PermissiveStub([
             'status' => 'unpaid', 'currency' => 'USD', 'items' => [],
             'credit_note_for_invoice_id' => false, 'debit_note_for_invoice_id' => false,
@@ -512,9 +514,12 @@ test('payment selectors keep custom image aspect ratio with width-only sizing', 
         ]),
         'request' => new Tests\Support\PermissiveStub(['checkout' => true, 'show_custom_form_values' => false]),
     ]);
-    expect($html)->toContain('style="width:65px; padding: 0;"')
-        ->and($html)->toContain('style="max-width: 100%; max-height: 150px; width: auto; height: auto; display: block; margin: 0 auto;"')
-        ->and($html)->not->toContain('style="height:30px; width:65px; padding: 0;"');
+    $dom = new DOMDocument();
+    @$dom->loadHTML($html);
+    $logo = (new DOMXPath($dom))->query('//img[@src="https://billing.example/custom.png"]')->item(0);
+    expect($logo)->toBeInstanceOf(DOMElement::class)
+        ->and($logo->getAttribute('style'))->toContain('width: 65px', 'max-width: 100%', 'max-height: 150px')
+        ->and($logo->hasAttribute('height'))->toBeFalse();
 })->with([
     ['Invoice/templates/client/mod_invoice_invoice.html.twig'],
     ['Orderbutton/templates/client/mod_orderbutton_checkout.html.twig'],

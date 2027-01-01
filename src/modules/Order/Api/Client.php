@@ -35,7 +35,13 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
         $clientId = $this->getClientId($identity);
         $data['client_id'] = $clientId;
 
-        return $this->getService()->getPaginatedList($data, $identity, isset($data['expiring']));
+        $pager = $this->getService()->getPaginatedList($data, $identity, isset($data['expiring']));
+
+        if (!empty($data['with_actions'])) {
+            $pager['list'] = $this->getService()->getClientServiceActions($pager['list'], $clientId);
+        }
+
+        return $pager;
     }
 
     /**
@@ -47,7 +53,12 @@ class Client extends \FOSSBilling\Core\Api\AbstractApi
     {
         $model = $this->_getOrder($data);
 
-        return $this->getService()->toApiArray($model, true, $this->getIdentity());
+        $order = $this->getService()->toApiArray($model, true, $this->getIdentity());
+        if (!empty($data['with_actions'])) {
+            return $this->getService()->getClientServiceActions([$order], $this->getClientId($this->getIdentity()))[0];
+        }
+
+        return $order;
     }
 
     /**

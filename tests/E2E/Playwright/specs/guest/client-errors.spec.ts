@@ -55,7 +55,10 @@ test('API form failures display one error and restore the submit button', async 
     json: { error: { message: 'Invalid email address', code: 422 } },
   }));
   await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.locator('.toast-body')).toHaveText('Invalid email address (422)');
+  const error = page.getByRole('region', { name: 'There Was a Problem' });
+  await expect(error).toContainText('Invalid email address');
+  await expect(error).toBeFocused();
+  await expect(page.locator('.toast')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Save' })).toBeEnabled();
 });
 

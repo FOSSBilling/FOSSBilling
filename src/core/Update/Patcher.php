@@ -2950,6 +2950,7 @@ class Patcher implements InjectionAwareInterface
             'support_ticket_close_event' => [],
             'support_ticket_feedback_request' => [],
             'support_ticket_message_rating' => [],
+            'support_ticket_notification' => [],
             'support_ticket_pin' => [],
             'support_ticket_file' => ['name'],
             'support_ticket_feedback' => ['comments'],

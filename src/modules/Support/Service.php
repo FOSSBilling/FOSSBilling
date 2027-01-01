@@ -22,6 +22,7 @@ use Box\Mod\Support\Entity\SupportTicket;
 use Box\Mod\Support\Entity\SupportTicketMessage;
 use Box\Mod\Support\Entity\SupportTicketMessageHistory;
 use Box\Mod\Support\Entity\SupportTicketNote;
+use Box\Mod\Support\Entity\TicketNotification;
 use Box\Mod\Support\Event\AfterTicketClosedEvent;
 use Box\Mod\Support\Event\AfterTicketOpenedEvent;
 use Box\Mod\Support\Event\AfterTicketRepliedEvent;
@@ -1195,6 +1196,14 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         return $result;
     }
 
+    private function persistTicketNotification(SupportTicketMessage $message): void
+    {
+        $clientId = $message->getTicket()?->getClientId();
+        if ($message->getAdminId() !== null && $clientId !== null) {
+            $this->di['em']->persist(new TicketNotification($clientId, $message));
+        }
+    }
+
     public function ticketReply(SupportTicket $ticket, \Box\Mod\Staff\Entity\Admin|Client|\FOSSBilling\Core\Identity\Guest $identity, string $content): int
     {
         SupportTicketValidator::validateContent($content);
@@ -1224,6 +1233,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             $msg->setContent($content);
             $msg->setIp($this->di['request']->getClientIp());
             $em->persist($msg);
+            $this->persistTicketNotification($msg);
             $em->flush();
 
             $ticket->setStatus($identity instanceof \Box\Mod\Staff\Entity\Admin ? SupportTicket::STATUS_ONHOLD : SupportTicket::STATUS_OPEN);
@@ -1276,6 +1286,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             $msg->setContent($data['content']);
             $msg->setIp($this->di['request']->getClientIp());
             $em->persist($msg);
+            $this->persistTicketNotification($msg);
             $em->flush();
         });
 
@@ -1540,6 +1551,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
             $msg->setContent($content);
             $msg->setIp($this->di['request']->getClientIp());
             $em->persist($msg);
+            $this->persistTicketNotification($msg);
             $em->flush();
 
             return $msg;
