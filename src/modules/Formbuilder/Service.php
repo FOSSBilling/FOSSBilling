@@ -122,6 +122,7 @@ class Service implements InjectionAwareInterface
 
         $label = $field['label'] ?? $types[$type] . ' ' . $fieldNumber;
         $name = $field['name'] ?? $this->slugify('new_' . $type) . '_' . $fieldNumber;
+        $this->assertFieldNameCompatibleWithProducts((int) $field['form_id'], (string) $name);
 
         if (in_array($type, ['select', 'checkbox', 'radio'], true) && !isset($field['options'])) {
             $field['options'] = ['First option' => '1', 'Second option' => '2', 'Third option' => '3'];
@@ -198,6 +199,8 @@ class Service implements InjectionAwareInterface
         ])) {
             throw new \FOSSBilling\Core\Exception\InformationException('Unfortunately field with this name exists in this form already. Form must have different field names.', null, 7628);
         }
+
+        $this->assertFieldNameCompatibleWithProducts((int) ($field['form_id'] ?? 0), $name);
 
         $field['options'] ??= null;
 
@@ -310,6 +313,18 @@ class Service implements InjectionAwareInterface
         return $pairs;
     }
 
+    private function assertFieldNameCompatibleWithProducts(int $formId, string $fieldName): void
+    {
+        if ($this->di === null || !isset($this->di['mod_service'])) {
+            return;
+        }
+
+        $productService = $this->di['mod_service']('product');
+        if (method_exists($productService, 'assertFormFieldNameCompatible')) {
+            $productService->assertFormFieldNameCompatible($formId, $fieldName);
+        }
+    }
+
     public function getField($fieldId)
     {
         $result = $this->getConnection()->executeQuery(
@@ -367,7 +382,7 @@ class Service implements InjectionAwareInterface
     public function getForms()
     {
         return $this->getConnection()->executeQuery(
-            'SELECT f.id, f.name, COUNT(p.id) AS product_count, COUNT(co.id) AS order_count
+            'SELECT f.id, f.name, COUNT(DISTINCT p.id) AS product_count, COUNT(DISTINCT co.id) AS order_count
             FROM form f
             LEFT JOIN product p ON f.id = p.form_id
             LEFT JOIN client_order co ON f.id = co.form_id
@@ -377,12 +392,14 @@ class Service implements InjectionAwareInterface
 
     public function duplicateForm($data): int
     {
-        $fields = $this->getFormFields($data['form_id']);
+        $form = $this->getForm((int) $data['form_id']);
         $newFormId = $this->addNewForm([
             'name' => $data['name'],
+            'type' => $form['style']['type'] ?? null,
+            'show_title' => $form['style']['show_title'] ?? null,
         ]);
 
-        foreach ($fields as $fieldData) {
+        foreach ($form['fields'] as $fieldData) {
             $fieldData['form_id'] = $newFormId;
             $this->addNewField($fieldData);
         }

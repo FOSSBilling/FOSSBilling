@@ -14,7 +14,12 @@ use FOSSBilling\Core\Events\Event;
 /** Dispatched after an invoice has been issued and credit payment attempted. */
 final class AfterAdminInvoiceIssueEvent extends Event
 {
-    public function __construct(public readonly int $invoiceId, public readonly bool $retryOnFailure = false)
-    {
+    public function __construct(
+        public readonly int $invoiceId,
+        public readonly bool $retryOnFailure = false,
+        public readonly bool $emailOnly = false,
+        public readonly bool $suppressCreatedEmail = false,
+        public readonly bool $ignoreNotBefore = false,
+    ) {
     }
 }

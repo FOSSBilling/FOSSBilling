@@ -1004,7 +1004,9 @@ test('period-end cancellation checks every link and recovers a confirmed Stripe 
         ->andReturn((object) ['status' => 'active', 'cancel_at_period_end' => true]);
     $provider->shouldNotReceive('update');
     $sdk = Mockery::mock(Stripe\StripeClient::class);
-    $sdk->subscriptions = $provider;
+    $sdkV1 = Mockery::mock();
+    $sdk->v1 = $sdkV1;
+    $sdkV1->subscriptions = $provider;
     $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy']);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $gateways = Mockery::mock(ServicePayGateway::class);

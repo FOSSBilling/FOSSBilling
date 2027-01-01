@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use FOSSBilling\Core\Update\RuntimeLock;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 
 function bridgeUpgradeSource(string $root): void
@@ -22,10 +23,6 @@ test('the intermediate release hands finalization to new code and protects runti
 
     try {
         bridgeUpgradeSource($root);
-        // The lock protocol stays shared; the historical ZIP reader remains
-        // frozen and is exercised by the upgrade scenarios below.
-        expect($filesystem->readFile($root . '/core/Update/RuntimeLock.php'))
-            ->toBe($filesystem->readFile(PATH_ROOT . '/core/Update/RuntimeLock.php'));
         $process = new Process([PHP_BINARY, PATH_TESTS . '/Fixtures/update-cache-clear.php', $root, $scenario, 'bridge']);
         $process->mustRun();
         $result = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
@@ -43,7 +40,7 @@ test('the intermediate release hands finalization to new code and protects runti
     }
 })->with(['normal', 'protected_runtime', 'stale_lock', 'before_download', 'during_download']);
 
-test('the released bootstrap gains a compatible request and cron gate', function (): void {
+test('the bridge bootstrap waits on the current updater before cutover', function (): void {
     $root = sys_get_temp_dir() . '/fb-bridge-bootstrap-' . bin2hex(random_bytes(6));
     $filesystem = new Filesystem();
     $process = null;
@@ -75,6 +72,50 @@ test('the released bootstrap gains a compatible request and cron gate', function
             ->and($filesystem->readFile($root . '/helper-loaded'))->toBe('new');
     } finally {
         $process?->stop();
+        $filesystem->remove($root);
+    }
+});
+
+test('the current bootstrap waits on the bridge updater before cutover', function (): void {
+    $root = sys_get_temp_dir() . '/fb-bridge-updater-' . bin2hex(random_bytes(6));
+    $filesystem = new Filesystem();
+    $hold = new InputStream();
+    $code = <<<'PHP'
+        require $argv[1] . '/core/Update/RuntimeLock.php';
+        FOSSBilling\Core\Update\RuntimeLock::exclusively($argv[1], static function (): void {
+            echo "locked\n";
+            fflush(STDOUT);
+            fgets(STDIN);
+        });
+        PHP;
+    $writer = new Process([PHP_BINARY, '-r', $code, $root], timeout: 5);
+    $writer->setInput($hold);
+    $reader = new Process([PHP_BINARY, $root . '/load.php'], env: ['APP_ENV' => 'prod'], timeout: 5);
+
+    try {
+        bridgeUpgradeSource($root);
+        $writer->start();
+        expect($writer->waitUntil(static fn (string $type, string $output): bool => str_contains($output, 'locked')))->toBeTrue();
+
+        // The archive installs new code while the bridge still holds the legacy inode.
+        $filesystem->copy(PATH_ROOT . '/load.php', $root . '/load.php', true);
+        $filesystem->copy(PATH_ROOT . '/core/Update/RuntimeLock.php', $root . '/core/Update/RuntimeLock.php', true);
+        $filesystem->dumpFile($root . '/vendor/autoload.php', '<?php echo "booted"; exit(0);');
+        $filesystem->touch($root . '/' . RuntimeLock::ROOT_FILENAME);
+
+        expect($reader->run())->toBe(1)
+            ->and($reader->getErrorOutput())->toContain('currently applying a core update')
+            ->and($reader->getOutput())->toBe('');
+
+        $hold->close();
+        expect($writer->wait())->toBe(0);
+        $reader->mustRun();
+        expect($reader->getOutput())->toBe('booted')
+            ->and($filesystem->exists($root . '/' . RuntimeLock::LOCATION_MARKER))->toBeFalse();
+    } finally {
+        $hold->close();
+        $reader->stop();
+        $writer->stop();
         $filesystem->remove($root);
     }
 });

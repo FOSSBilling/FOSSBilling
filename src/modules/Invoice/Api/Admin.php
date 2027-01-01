@@ -190,7 +190,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
 
         $model = $this->_getInvoice($data);
 
-        return $this->getService()->issueInvoice($model, $data);
+        return $this->getService()->issueInvoice($model, $this->issuanceData($data));
     }
 
     /**
@@ -415,10 +415,24 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $result = $this->getService()->updateInvoice($model, $data);
 
         if ($result && !empty($data['issue'])) {
-            return $this->getService()->issueInvoice($model, $data);
+            return $this->getService()->issueInvoice($model, $this->issuanceData($data));
         }
 
         return $result;
+    }
+
+    /**
+     * Internal scheduling flags are not client-forwarded issuance options.
+     *
+     * @param array<string, mixed> $data
+     *
+     * @return array<string, mixed>
+     */
+    private function issuanceData(array $data): array
+    {
+        unset($data['defer_renewal_notification'], $data['issue_notification_not_before']);
+
+        return $data;
     }
 
     /**

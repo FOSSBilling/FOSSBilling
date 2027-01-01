@@ -15,9 +15,11 @@ use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\ORM\EntityRepository;
+use Doctrine\ORM\Query;
 use Doctrine\ORM\QueryBuilder;
 
 class InvoiceItemRepository extends EntityRepository
@@ -81,6 +83,18 @@ class InvoiceItemRepository extends EntityRepository
         }
 
         return $lines;
+    }
+
+    /** Refresh managed items from a current read while holding the invoice lock. */
+    public function refreshForSettlement(int $invoiceId): void
+    {
+        $this->createQueryBuilder('i')->where('IDENTITY(i.invoice) = :invoiceId')
+            ->setParameter('invoiceId', $invoiceId)
+            ->orderBy('i.id', \SortDirection::Ascending)
+            ->getQuery()
+            ->setLockMode(LockMode::PESSIMISTIC_WRITE)
+            ->setHint(Query::HINT_REFRESH, true)
+            ->getResult();
     }
 
     /** @return list<string|null> */

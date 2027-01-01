@@ -66,6 +66,33 @@ test('get returns array', function (): void {
     expect($result)->toBeArray();
 });
 
+test('admin cart endpoints require order management permission', function (string $method, array $data): void {
+    $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
+
+    $staffServiceMock = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staffServiceMock->shouldReceive('hasPermission')->byDefault()->andReturn(false);
+    $staffServiceMock->shouldReceive('checkPermissionsAndThrowException')
+        ->once()
+        ->with('order', 'manage', null, Mockery::any())
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('You need the "order.manage" permission to perform this action', [], 403));
+
+    $serviceMock = Mockery::mock(Box\Mod\Cart\Service::class);
+    $serviceMock->shouldNotReceive('toApiArray');
+    $serviceMock->shouldNotReceive('expireAbandonedCarts');
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $name): object => strtolower($name) === 'staff' ? $staffServiceMock : Mockery::mock()->shouldIgnoreMissing());
+    $adminApi->setDi($di);
+    $adminApi->setService($serviceMock);
+
+    expect(fn () => $adminApi->{$method}($data))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'order.manage');
+})->with([
+    'get_list' => ['get_list', []],
+    'get' => ['get', ['id' => 42]],
+    'batch_expire' => ['batch_expire', []],
+]);
+
 test('staff_basket_get returns the basket for the client', function (): void {
     $adminApi = apiEndpoint(new Box\Mod\Cart\Api\Admin());
 
@@ -90,7 +117,7 @@ test('staff_basket_get returns the basket for the client', function (): void {
     $di = container();
     $di['em'] = $emMock;
     $di['loggedin_admin'] = $admin;
-    $di['mod_service'] = $di->protect(fn (string $name) => $name === 'staff' ? cartApiStaffServiceAllowingAll() : Mockery::mock()->shouldIgnoreMissing());
+    $di['mod_service'] = $di->protect(fn (string $name) => strtolower($name) === 'staff' ? cartApiStaffServiceAllowingAll() : Mockery::mock()->shouldIgnoreMissing());
 
     $adminApi->setDi($di);
     $adminApi->setService($serviceMock);
@@ -114,7 +141,7 @@ test('staff_basket_add_item rejects standalone addons', function (): void {
     $di = container();
     $di['em'] = cartApiClientRepoEm(9);
     $di['loggedin_admin'] = cartApiLoggedInAdmin(4);
-    $di['mod_service'] = $di->protect(fn (string $name) => match ($name) {
+    $di['mod_service'] = $di->protect(fn (string $name) => match (strtolower($name)) {
         'staff' => cartApiStaffServiceAllowingAll(),
         'product' => $productServiceMock,
         default => Mockery::mock()->shouldIgnoreMissing(),
@@ -143,7 +170,7 @@ test('staff_basket_add_item rejects a negative price override', function (): voi
     $di = container();
     $di['em'] = cartApiClientRepoEm(9);
     $di['loggedin_admin'] = cartApiLoggedInAdmin(4);
-    $di['mod_service'] = $di->protect(fn (string $name) => match ($name) {
+    $di['mod_service'] = $di->protect(fn (string $name) => match (strtolower($name)) {
         'staff' => cartApiStaffServiceAllowingAll(),
         'product' => $productServiceMock,
         default => Mockery::mock()->shouldIgnoreMissing(),
@@ -240,7 +267,7 @@ test('staff_basket_add_item converts the override to the base currency', functio
     $di = container();
     $di['em'] = cartApiClientAndCurrencyRepoEm(9, $currencyRepoMock);
     $di['loggedin_admin'] = cartApiLoggedInAdmin(4);
-    $di['mod_service'] = $di->protect(fn (string $name) => match ($name) {
+    $di['mod_service'] = $di->protect(fn (string $name) => match (strtolower($name)) {
         'staff' => cartApiStaffServiceAllowingAll(),
         'product' => $productServiceMock,
         default => Mockery::mock()->shouldIgnoreMissing(),
@@ -276,7 +303,7 @@ test('staff_basket_add_item rejects an override without a usable currency rate',
     $di = container();
     $di['em'] = cartApiClientAndCurrencyRepoEm(9, $currencyRepoMock);
     $di['loggedin_admin'] = cartApiLoggedInAdmin(4);
-    $di['mod_service'] = $di->protect(fn (string $name) => match ($name) {
+    $di['mod_service'] = $di->protect(fn (string $name) => match (strtolower($name)) {
         'staff' => cartApiStaffServiceAllowingAll(),
         'product' => $productServiceMock,
         default => Mockery::mock()->shouldIgnoreMissing(),
@@ -301,11 +328,14 @@ function cartApiClientAndCurrencyRepoEm(int $clientId, Mockery\MockInterface $cu
     return $emMock;
 }
 
-$staffServiceMock = Mockery::mock(Box\Mod\Staff\Service::class);
-$staffServiceMock->shouldReceive('hasPermission')->byDefault()->andReturn(true);
-$staffServiceMock->shouldReceive('checkPermissionsAndThrowException')->byDefault()->andReturn(true);
+function cartApiStaffServiceAllowingAll(): Mockery\MockInterface
+{
+    $staffServiceMock = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staffServiceMock->shouldReceive('hasPermission')->byDefault()->andReturn(true);
+    $staffServiceMock->shouldReceive('checkPermissionsAndThrowException')->byDefault()->andReturn(true);
 
-return $staffServiceMock;
+    return $staffServiceMock;
+}
 
 function cartApiLoggedInAdmin(int $id): Box\Mod\Staff\Entity\Admin
 {

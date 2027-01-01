@@ -80,7 +80,9 @@ $work = function () use ($db, $em, $tx, $invoice, $client, $prepared, $clients, 
             $subscriptions = Mockery::mock();
             $subscriptions->shouldReceive('retrieve')->andReturn($remoteSubscription);
             $stripe = Mockery::mock(Stripe\StripeClient::class);
-            $stripe->subscriptions = $subscriptions;
+            $stripeV1 = Mockery::mock();
+            $stripe->v1 = $stripeV1;
+            $stripeV1->subscriptions = $subscriptions;
             (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $stripe);
             $event = (object) ['data' => (object) ['object' => $latest]];
             if (!(new ReflectionMethod($adapter, 'handleInvoicePaymentSucceeded'))->invoke($adapter, $api, $tx, $event, 1)) {

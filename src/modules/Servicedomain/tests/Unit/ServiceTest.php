@@ -2857,3 +2857,15 @@ test('clientSettableConfigKeys allows domain fields but not free domain offer', 
     expect($allowed)->not->toContain('free_tlds');
     expect($allowed)->not->toContain('free_domain_periods');
 });
+
+test('adminControlledConfigKeys returns the domain admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain(
+        'free_domain',
+        'free_transfer',
+        'free_tlds',
+        'free_domain_periods',
+        'free_domain_renewals',
+    );
+});

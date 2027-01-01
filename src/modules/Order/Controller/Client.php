@@ -54,7 +54,13 @@ class Client implements \FOSSBilling\Core\Container\InjectionAwareInterface
     public function get_configure_product(\FOSSBilling\Core\Http\App $app, $id): string
     {
         $api = $this->di['api_guest'];
-        $product = $api->product_get(['id' => $id]);
+
+        try {
+            $product = $api->product_get(['id' => $id]);
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
+            $product = $api->product_get(['slug' => $id]);
+        }
+
         $tpl = 'mod_service' . $product['type'] . '_order';
         if ($api->system_template_exists(['file' => $tpl . '.html.twig'])) {
             return $app->render($tpl, ['product' => $product]);

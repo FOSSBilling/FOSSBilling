@@ -153,12 +153,12 @@
                                     <span>{{ transaction.status == 'processed' ? 'Retry completion'|trans : 'Approve'|trans }}</span>
                                 </a>
                             {% endif %}
-                        {% elseif transaction.status in ['received', 'error'] %}
+                        {% elseif transaction.status in ['received', 'error'] or (transaction.status == 'processed' and transaction.completion_pending) %}
                             <a class="btn btn-primary" href="{{ 'invoice/transaction_process'|api_url(query: { 'id': transaction.id }) }}" {{ fb_api_link({reload: true}) }}>
                                 <svg class="icon" width="24" height="24">
                                     <use href="#refresh" />
                                 </svg>
-                                <span>{{ 'Process'|trans }}</span>
+                                <span>{{ transaction.status == 'processed' ? 'Retry completion'|trans : 'Process'|trans }}</span>
                             </a>
                         {% endif %}
                         {% if transaction.status == 'processing' %}

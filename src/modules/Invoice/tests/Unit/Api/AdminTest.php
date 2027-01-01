@@ -352,6 +352,43 @@ test('issues an invoice', function (): void {
     expect($result)->toBeBool()->toBeTrue();
 });
 
+test('issue and update-and-issue do not forward internal renewal scheduling flags', function (): void {
+    $api = apiEndpoint(new Admin());
+    $data = [
+        'id' => 1,
+        'use_credits' => true,
+        'defer_renewal_notification' => true,
+        'issue_notification_not_before' => '2026-01-01 09:00:00',
+    ];
+    $expected = ['id' => 1, 'use_credits' => true];
+    $updateData = $data + ['issue' => true];
+    $expectedIssue = $expected + ['issue' => true];
+
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('issueInvoice')
+        ->once()
+        ->with(Mockery::type(Invoice::class), Mockery::on(fn (array $passed): bool => $passed === $expected))
+        ->andReturn(true);
+    $serviceMock->shouldReceive('updateInvoice')
+        ->once()
+        ->with(Mockery::type(Invoice::class), $updateData)
+        ->andReturn(true);
+    $serviceMock->shouldReceive('issueInvoice')
+        ->once()
+        ->with(Mockery::type(Invoice::class), Mockery::on(fn (array $passed): bool => $passed === $expectedIssue))
+        ->andReturn(true);
+
+    $model = createEntity(Invoice::class);
+    $di = container();
+    $di['em']->getRepository(Invoice::class)->shouldReceive('find')->atLeast()->once()->andReturn($model);
+    $api->setDi($di);
+    $serviceMock->shouldReceive('getInvoiceRepository')->andReturn($di['em']->getRepository(Invoice::class));
+    $api->setService($serviceMock);
+
+    expect($api->issue($data))->toBeTrue()
+        ->and($api->update($updateData))->toBeTrue();
+});
+
 test('refunds an invoice', function (?float $expectedAmount): void {
     $api = apiEndpoint(new Admin());
     $data = [

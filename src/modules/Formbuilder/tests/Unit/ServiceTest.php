@@ -106,6 +106,65 @@ test('adds a new field', function (): void {
     expect($result)->toBeInt()->toBe($newFieldId);
 });
 
+test('addNewField rejects a field name conflicting with an attached product config', function (): void {
+    $service = new Service();
+
+    $countResult = Mockery::mock(Result::class);
+    $countResult->shouldReceive('fetchOne')->once()->andReturn(0);
+
+    $dbal = Mockery::mock(Connection::class);
+    $dbal->shouldReceive('executeQuery')->once()->andReturn($countResult);
+    $dbal->shouldNotReceive('insert');
+
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('assertFormFieldNameCompatible')
+        ->once()
+        ->with(1, 'validate_ip')
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Field name "validate_ip" conflicts with a configuration key of product "License".'));
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
+    $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'product' ? $productService : throw new RuntimeException('Unexpected service request ' . $name));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    expect(fn () => $service->addNewField(['form_id' => 1, 'type' => 'text', 'name' => 'validate_ip']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "validate_ip" conflicts with a configuration key of product "License".');
+});
+
+test('updateField rejects a field name conflicting with an attached product config', function (): void {
+    $service = new Service();
+
+    $fieldResult = Mockery::mock(Result::class);
+    $fieldResult->shouldReceive('fetchAssociative')->once()->andReturn([
+        'id' => 2,
+        'form_id' => 1,
+        'options' => '[]',
+    ]);
+    $existsResult = Mockery::mock(Result::class);
+    $existsResult->shouldReceive('fetchOne')->once()->andReturn(0);
+
+    $dbal = Mockery::mock(Connection::class);
+    $dbal->shouldReceive('executeQuery')->twice()->andReturn($fieldResult, $existsResult);
+    $dbal->shouldNotReceive('update');
+
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('assertFormFieldNameCompatible')
+        ->once()
+        ->with(1, 'plugin')
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Field name "plugin" conflicts with a configuration key of product "License".'));
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
+    $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'product' ? $productService : throw new RuntimeException('Unexpected service request ' . $name));
+    $di['validator'] = Mockery::mock(FOSSBilling\Core\Validation\Validator::class)->shouldIgnoreMissing();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    expect(fn () => $service->updateField(['id' => 2, 'form_id' => 1, 'name' => 'plugin', 'type' => 'text']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "plugin" conflicts with a configuration key of product "License".');
+});
+
 test('updates a field', function (string $fieldType, int|string $fieldId): void {
     $service = new Service();
     $updateFieldId = 2;
@@ -430,15 +489,16 @@ test('duplicates a form', function (): void {
 
     $newFormId = 3;
     $newFieldId = 4;
-    $fields = [
-        'options' => [],
+    $form = [
+        'style' => ['type' => 'default', 'show_title' => '1'],
+        'fields' => [['options' => []]],
     ];
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     /** @var Mockery\Expectation $expectation1 */
-    $expectation1 = $serviceMock->shouldReceive('getFormFields');
-    $expectation1->atLeast()->once();
-    $expectation1->andReturn($fields);
+    $expectation1 = $serviceMock->shouldReceive('getForm');
+    $expectation1->once()->with(1);
+    $expectation1->andReturn($form);
     /** @var Mockery\Expectation $expectation2 */
     $expectation2 = $serviceMock->shouldReceive('addNewForm');
     $expectation2->atLeast()->once();
@@ -477,14 +537,7 @@ test('updates form settings', function (): void {
 });
 
 test('copying forms keeps structured options and false-like scalar defaults without double encoding', function (): void {
-    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
-    (new Doctrine\ORM\Tools\SchemaTool($em))->createSchema([
-        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\Form::class),
-        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\FormField::class),
-    ]);
-    $service = new Service();
-    $service->setDi(new Pimple\Container(['em' => $em, 'logger' => new Tests\Helpers\TestLogger()]));
+    [$service] = sqliteFormbuilder();
     $form = $service->addNewForm(['name' => 'Original']);
     $service->addNewField(['form_id' => $form, 'type' => 'select', 'name' => 'selection', 'options' => ['Custom label' => '0'], 'default_value' => '0']);
     $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
@@ -499,6 +552,53 @@ test('field writes reject non-array options before saving', function (mixed $opt
     $di = container();
     $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $service->setDi($di);
-    expect(fn () => $service->$method(['id' => 1, 'form_id' => 1, 'type' => 'select', 'options' => $options]))
+    expect(fn () => $service->{$method}(['id' => 1, 'form_id' => 1, 'type' => 'select', 'options' => $options]))
         ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field options must be an array.');
 })->with(['{"Choice":"1"}', 'text', 1, false, null])->with(['addNewField', 'updateField']);
+
+function sqliteFormbuilder(): array
+{
+    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+    (new Doctrine\ORM\Tools\SchemaTool($em))->createSchema([
+        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\Form::class),
+        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\FormField::class),
+    ]);
+    $service = new Service();
+    $service->setDi(new Pimple\Container(['em' => $em, 'logger' => new Tests\Helpers\TestLogger()]));
+
+    return [$service, $connection];
+}
+
+test('form list counts each linked product and order once', function (): void {
+    [$service, $connection] = sqliteFormbuilder();
+    $form = $service->addNewForm(['name' => 'Linked']);
+    foreach (['product' => 2, 'client_order' => 3] as $table => $rows) {
+        $connection->executeStatement("CREATE TABLE {$table} (id INTEGER PRIMARY KEY, form_id INTEGER)");
+        for ($i = 0; $i < $rows; ++$i) {
+            $connection->insert($table, ['form_id' => $form]);
+        }
+    }
+
+    $row = $service->getForms()[0];
+
+    expect((int) $row['product_count'])->toBe(2)->and((int) $row['order_count'])->toBe(3);
+});
+
+test('copying a form keeps its layout settings', function (): void {
+    [$service] = sqliteFormbuilder();
+    $form = $service->addNewForm(['name' => 'Original', 'type' => 'default', 'show_title' => '1']);
+
+    $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
+
+    expect($service->getForm($copy)['style'])->toBe(['type' => 'default', 'show_title' => '1']);
+});
+
+test('copying a form with an unknown id fails without creating a form', function (): void {
+    [$service, $connection] = sqliteFormbuilder();
+
+    expect(fn () => $service->duplicateForm(['form_id' => 999, 'name' => 'Copy']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Form was not found');
+
+    expect((int) $connection->fetchOne('SELECT COUNT(*) FROM form'))->toBe(0);
+});

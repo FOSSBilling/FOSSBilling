@@ -31,9 +31,11 @@ function stripeCardDiscoveryContext(bool $testMode): array
     $intents = Mockery::mock();
     $intents->shouldNotReceive('create');
     $stripe = Mockery::mock(StripeClient::class);
-    $stripe->customers = $customers;
-    $stripe->paymentMethods = $methods;
-    $stripe->paymentIntents = $intents;
+    $stripeV1 = Mockery::mock();
+    $stripe->v1 = $stripeV1;
+    $stripeV1->customers = $customers;
+    $stripeV1->paymentMethods = $methods;
+    $stripeV1->paymentIntents = $intents;
     $adapter = new Payment_Adapter_Stripe([
         'gateway_id' => $gateway->getId(), 'test_mode' => $testMode,
         'api_key' => 'sk_live_dummy', 'pub_key' => 'pk_live_dummy',

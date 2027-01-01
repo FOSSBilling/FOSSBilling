@@ -1,7 +1,7 @@
 <?php
 
 declare(strict_types=1);
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 class Registrar_Adapter_Internetbs extends Registrar_AdapterAbstract
 {
@@ -337,14 +337,13 @@ class Registrar_Adapter_Internetbs extends Registrar_AdapterAbstract
             $response = $client->request('POST', $this->_getApiUrl() . $command, [
                 'body' => $params,
             ]);
-        } catch (HttpExceptionInterface $error) {
-            $e = new Registrar_Exception("HttpClientException: {$error->getMessage()}.");
-            $this->getLog()->error($e->getMessage());
+            $data = $response->getContent();
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $this->redactSecrets($error->getMessage()));
+            $placeholders = [':action:' => $command, ':type:' => 'Internetbs'];
 
-            throw $e;
+            throw new Registrar_Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
-
-        $data = $response->getContent();
 
         return $this->_parseResult($data);
     }

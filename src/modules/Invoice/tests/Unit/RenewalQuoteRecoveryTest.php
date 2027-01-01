@@ -734,13 +734,15 @@ test('background Stripe recovery replays authenticated callbacks after the signa
     }
     $provider->shouldReceive('retrieve')->andReturn($current);
     $sdk = Mockery::mock(Stripe\StripeClient::class);
-    $sdk->subscriptions = $provider;
+    $sdkV1 = Mockery::mock();
+    $sdk->v1 = $sdkV1;
+    $sdkV1->subscriptions = $provider;
     $stripeInvoice = ['id' => 'in_background', 'object' => 'invoice', 'subscription' => 'sub_background', 'billing_reason' => 'subscription_cycle', 'amount_paid' => 1500, 'currency' => 'usd', 'metadata' => $metadata];
     if ($failure === 'invoice lookup') {
         $invoiceLookup = Mockery::mock();
         $invoiceLookup->shouldReceive('retrieve')->once()->with('in_background', [])->andThrow(new Stripe\Exception\ApiConnectionException('Provider unavailable'));
         $invoiceLookup->shouldReceive('retrieve')->with('in_background', [])->andReturn(Stripe\Invoice::constructFrom($stripeInvoice));
-        $sdk->invoices = $invoiceLookup;
+        $sdkV1->invoices = $invoiceLookup;
     }
     $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_background', 'gateway_id' => $gateway->getId()]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);

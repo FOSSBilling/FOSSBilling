@@ -21,6 +21,12 @@ class Registrar_Adapter_Netearthone extends Registrar_Adapter_Resellerclub
     }
 
     #[Override]
+    protected function getRegistrarName(): string
+    {
+        return 'NetEarthOne';
+    }
+
+    #[Override]
     public static function getConfig(): array
     {
         return [
