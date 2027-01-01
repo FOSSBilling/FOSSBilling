@@ -6031,11 +6031,13 @@ class Service implements InjectionAwareInterface
 
             $line = $discountLines[$siblingId] ?? null;
             if ($line instanceof InvoiceItem && $line->getStatus() === InvoiceItem::STATUS_PENDING_PAYMENT) {
-                $newPrice = (float) ($line->getPrice() ?? 0) + $removed;
-                if ($newPrice >= 0) {
+                $lineTotal = (float) ($line->getPrice() ?? 0) * ($line->getQuantity() ?? 1);
+                $adjustedTotal = round($lineTotal + $removed, 2);
+                if ($adjustedTotal >= 0) {
                     $em->remove($line);
                 } else {
-                    $line->setPrice($newPrice);
+                    // A quantity of one preserves cents that would be lost in a rounded unit price.
+                    $line->setPrice($adjustedTotal)->setQuantity(1);
                     $em->persist($line);
                 }
             }

@@ -443,7 +443,7 @@ test('deleting one of two required product orders keeps the promo discount', fun
         ->and((int) $connection->fetchOne("SELECT COUNT(*) FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(0);
 });
 
-test('deleting the required product order removes only the dependent stacked promo share', function (): void {
+test('deleting the required product order removes only the dependent stacked promo share', function (int $quantity, float $retained): void {
     $context = dependentDiscountContext();
     $em = $context['em'];
 
@@ -461,22 +461,27 @@ test('deleting the required product order removes only the dependent stacked pro
         ['order' => $gate, 'price' => 200],
         ['order' => $prize, 'price' => 80],
     ], $prize, 80);
-    $gatedRedemption = dependentDiscountRedemption($em, $gatedPromo, (int) $prize->getId(), (int) $invoice->getId(), 50);
-    $plainRedemption = dependentDiscountRedemption($em, $plainPromo, (int) $prize->getId(), (int) $invoice->getId(), 30);
+    $discountLine = $em->getRepository(InvoiceItem::class)->findOneBy(['invoice' => $invoice, 'unit' => 'discount']);
+    $discountLine->setPrice(-80 / $quantity)->setQuantity($quantity);
+    $gatedRedemption = dependentDiscountRedemption($em, $gatedPromo, (int) $prize->getId(), (int) $invoice->getId(), 80 - $retained);
+    $plainRedemption = dependentDiscountRedemption($em, $plainPromo, (int) $prize->getId(), (int) $invoice->getId(), $retained);
 
     expect($context['service']->deleteFromOrder($gate))->toBeTrue();
 
     $em->clear();
     $remainingPrize = $em->find(Order::class, $prize->getId());
-    expect((float) $remainingPrize->getDiscount())->toBe(30.0)
+    expect((float) $remainingPrize->getDiscount())->toBe($retained)
         ->and($remainingPrize->getPromoId())->toBe($plainPromo->getId())
         ->and($em->find(PromoRedemption::class, $gatedRedemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
         ->and($em->find(PromoRedemption::class, $plainRedemption->getId())->getStatus())->toBe(PromoRedemption::STATUS_RESERVED);
 
     $connection = $context['connection'];
-    expect((float) $connection->fetchOne("SELECT price FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-30.0)
-        ->and((float) $connection->fetchOne('SELECT COALESCE(SUM(price * quantity), 0) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]))->toBe(50.0);
-});
+    expect((float) $connection->fetchOne("SELECT price * quantity FROM invoice_item WHERE invoice_id = ? AND unit = 'discount'", [$invoice->getId()]))->toBe(-$retained)
+        ->and(round((float) $connection->fetchOne('SELECT SUM(price * quantity) FROM invoice_item WHERE invoice_id = ?', [$invoice->getId()]), 2))->toBe(round(80 - $retained, 2));
+})->with([
+    'quantity one' => [1, 30.0],
+    'quantity two with an odd-cent remainder' => [2, 29.99],
+]);
 
 test('deletion releases only the dependent application of a repeated promotion', function (bool $dependentFirst): void {
     $context = dependentDiscountContext();
