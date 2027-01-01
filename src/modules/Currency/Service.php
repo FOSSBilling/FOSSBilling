@@ -27,6 +27,7 @@ class Service implements InjectionAwareInterface
 {
     private const string AMOUNT_PLACEHOLDER = '{amount}';
     private const int MAX_FRACTION_DIGITS = 6;
+    private const int ERROR_NO_RATE = 152;
 
     protected ?\Pimple\Container $di = null;
     protected ?CurrencyRepository $currencyRepository = null;
@@ -546,6 +547,7 @@ class Service implements InjectionAwareInterface
         $em = $this->di['em'];
         $all = $this->currencyRepository->findAll();
         $updatedCount = 0;
+        $missingRate = null;
 
         foreach ($all as $currency) {
             if ($currency->isDefault()) {
@@ -553,7 +555,19 @@ class Service implements InjectionAwareInterface
             } elseif ($currency->isRateManual()) {
                 continue;
             } else {
-                $rate = $this->getRate($defaultCurrency->getCode(), $currency->getCode());
+                try {
+                    $rate = $this->getRate($defaultCurrency->getCode(), $currency->getCode());
+                } catch (\FOSSBilling\Core\Exception\BaseException $e) {
+                    if ($e->getCode() !== self::ERROR_NO_RATE) {
+                        throw $e;
+                    }
+
+                    // One unsupported code must not freeze the other rates.
+                    $this->di['logger']->warning('Skipped currency rate update for {currency_code}: the provider returned no rate.', ['currency_code' => $currency->getCode()]);
+                    $missingRate ??= $e;
+
+                    continue;
+                }
 
                 if ((float) sprintf('%.6f', $rate) <= 0) {
                     $this->di['logger']->warning('Skipped currency rate update for {currency_code}: fetched rate would round to zero.', ['currency_code' => $currency->getCode()]);
@@ -569,6 +583,10 @@ class Service implements InjectionAwareInterface
         $em->flush();
 
         $this->di['logger']->info('Updated {updated_count} currency rates.', ['updated_count' => $updatedCount]);
+
+        if ($missingRate !== null) {
+            throw $missingRate;
+        }
 
         return true;
     }
@@ -633,7 +651,7 @@ class Service implements InjectionAwareInterface
             return floatval($rates[$toCurrencyCode]);
         }
 
-        throw new \FOSSBilling\Core\Exception\BaseException("Unable to fetch conversion rate for currency: {$toCurrencyCode}.");
+        throw new \FOSSBilling\Core\Exception\BaseException("Unable to fetch conversion rate for currency: {$toCurrencyCode}.", null, self::ERROR_NO_RATE);
     }
 
     /**
