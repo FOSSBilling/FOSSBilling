@@ -457,13 +457,14 @@ test('production client internal errors return a generic message and retain diag
     $scope->setClient($client);
 
     try {
-        $response = withAppEnv('prod', fn () => invokeTryCall($controller, 'client', 'invoice', 'invoice_get', []));
+        withAppEnv('prod', fn () => invokeTryCall($controller, 'client', 'invoice', 'invoice_get', []));
     } finally {
         $scope->setClient($previousClient);
     }
 
-    expect(json_decode($response->getContent(), true, flags: JSON_THROW_ON_ERROR)['error'])
-        ->toBe('An unexpected error occurred. Please try again later.');
+    $rendered = $controller->renderedException;
+    expect($rendered)->toBeInstanceOf(InformationException::class)
+        ->and($rendered->getMessage())->toBe('An unexpected error occurred. Please try again later.');
     expect($logger->errors)->toHaveCount(1)
         ->and($logger->errors[0]['context']['call'])->toBe('invoice_get')
         ->and($logger->errors[0]['context']['exception_class'])->toBe(RuntimeException::class)
