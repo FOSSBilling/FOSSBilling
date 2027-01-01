@@ -29,7 +29,7 @@ beforeEach(function (): void {
     $this->di['url'] = $url;
     $this->service = new Service();
     $this->service->setDi($this->di);
-    $this->issue = fn (): string => basename($this->service->generateEmailConfirmationLink(1));
+    $this->issue = fn (): string => basename((string) $this->service->generateEmailConfirmationLink(1));
 });
 
 test('confirmation approves the issued address and cannot be replayed', function (): void {
@@ -67,14 +67,20 @@ test('resending replaces older links and retains a valid current link', function
     expect($this->service->approveClientEmailByHash($new))->toBeTrue();
 });
 
-test('issuance binds to the managed email before a profile flush', function (): void {
-    $old = ($this->issue)();
+test('issuance binds tokens to the persisted email rather than unflushed managed state', function (): void {
     $this->client->setEmail('new@example.com');
-    $new = ($this->issue)();
-    expect(fn () => $this->service->approveClientEmailByHash($new))->toThrow(InformationException::class);
-    $this->connection->update('client', ['email' => $this->client->getEmail()], ['id' => 1]);
-    expect(fn () => $this->service->approveClientEmailByHash($old))->toThrow(InformationException::class);
-    expect($this->service->approveClientEmailByHash($new))->toBeTrue();
+    $hash = ($this->issue)();
+
+    expect($this->connection->fetchOne('SELECT rel_id FROM extension_meta WHERE client_id = 1'))->toBe(hash('sha256', 'owner@example.com'))
+        ->and($this->service->approveClientEmailByHash($hash))->toBeTrue();
+});
+
+test('a stale expected email skips issuance without revoking the latest token', function (): void {
+    $this->connection->update('client', ['email' => 'latest@example.com'], ['id' => 1]);
+    $current = basename((string) $this->service->generateEmailConfirmationLink(1, 'latest@example.com'));
+
+    expect($this->service->generateEmailConfirmationLink(1, 'previous@example.com'))->toBeNull()
+        ->and($this->service->approveClientEmailByHash($current))->toBeTrue();
 });
 
 test('revocation prevents restoring an old address from reviving its link', function (): void {
@@ -140,7 +146,7 @@ test('profile email changes reset a concurrently approved database row despite s
         });
     }
     $di['mod_service'] = $di->protect(fn (string $name) => $name === 'client' ? $service : $emailService);
-    $oldHash = basename($service->generateEmailConfirmationLink($client->getId()));
+    $oldHash = basename((string) $service->generateEmailConfirmationLink($client->getId()));
     // A confirmation in another request changed only the database flag.
     $connection->executeStatement('UPDATE client SET email_approved = true WHERE id = :id', ['id' => $client->getId()]);
     expect($client->getEmailApproved())->toBeFalse();

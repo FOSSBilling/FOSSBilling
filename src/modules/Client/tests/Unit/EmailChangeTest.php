@@ -92,6 +92,17 @@ test('applyEmailChange reports whether confirmation is required without sending 
         ->and((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0);
 })->with([false, true]);
 
+test('sendEmailConfirmationForClient skips a stale request without revoking the latest token', function (): void {
+    $service = ($this->makeService)(true);
+    $this->emailService->shouldNotReceive('sendTemplate');
+    $this->connection->update('client', ['email' => 'latest@example.com'], ['id' => 1]);
+
+    $service->sendEmailConfirmationForClient($this->client);
+
+    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(1)
+        ->and($this->connection->fetchOne('SELECT meta_value FROM extension_meta WHERE client_id = 1'))->toBe('old-confirmation-token');
+});
+
 test('client module exposes the change_email permission', function (): void {
     expect((new Service())->getModulePermissions())->toHaveKey('change_email');
 });

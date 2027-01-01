@@ -228,14 +228,20 @@ class Service implements InjectionAwareInterface
         return isset($config['require_email_confirmation']) && (bool) $config['require_email_confirmation'];
     }
 
-    public function generateEmailConfirmationLink($client_id)
+    public function generateEmailConfirmationLink($client_id, ?string $expectedEmail = null): ?string
     {
-        // The managed client also reflects a profile email change before its flush.
-        $client = $this->clientRepository->find((int) $client_id) ?? throw new InformationException('Client not found');
         $hash = strtolower(\FOSSBilling\Core\Security\Credential::generatePassword(50));
         $dbal = $this->di['em']->getConnection();
-        $dbal->transactional(function () use ($dbal, $client, $client_id, $hash): void {
+        $issued = $dbal->transactional(function () use ($dbal, $client_id, $hash, $expectedEmail): bool {
             $dbal->executeStatement('UPDATE client SET email_approved = email_approved WHERE id = :id', ['id' => $client_id]);
+            $email = $dbal->fetchOne('SELECT email FROM client WHERE id = :id' . RowLock::suffix($dbal), ['id' => $client_id]);
+            if (!is_string($email)) {
+                throw new InformationException('Client not found');
+            }
+            if ($expectedEmail !== null && $email !== $expectedEmail) {
+                return false;
+            }
+
             $this->revokeEmailConfirmations((int) $client_id);
             $dbal->insert('extension_meta', [
                 'extension' => 'mod_client',
@@ -243,11 +249,17 @@ class Service implements InjectionAwareInterface
                 'meta_key' => 'confirm_email',
                 'meta_value' => $hash,
                 'rel_type' => 'email_confirmation_v1',
-                'rel_id' => hash('sha256', (string) $client->getEmail()),
+                'rel_id' => hash('sha256', $email),
                 'created_at' => date('Y-m-d H:i:s'),
                 'updated_at' => date('Y-m-d H:i:s'),
             ]);
+
+            return true;
         });
+
+        if (!$issued) {
+            return null;
+        }
 
         return $this->di['url']->link('/client/confirm-email/' . $hash);
     }
@@ -959,13 +971,23 @@ class Service implements InjectionAwareInterface
     public function sendEmailConfirmationForClient(Client $client): void
     {
         $clientId = (int) $client->getId();
+        $expectedEmail = $client->getEmail();
 
         try {
+            if ($expectedEmail === null) {
+                return;
+            }
+
+            $link = $this->generateEmailConfirmationLink($clientId, $expectedEmail);
+            if ($link === null) {
+                return;
+            }
+
             $email = [];
             $email['to_client'] = $clientId;
             $email['code'] = 'mod_client_confirm';
             $email['require_email_confirmation'] = true;
-            $email['email_confirmation_link'] = $this->generateEmailConfirmationLink($clientId);
+            $email['email_confirmation_link'] = $link;
             $email['send_now'] = true;
 
             $emailService = $this->di['mod_service']('email');
