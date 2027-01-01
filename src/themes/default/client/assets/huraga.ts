@@ -33,10 +33,6 @@ document.addEventListener('DOMContentLoaded', () => {
   initNoticeDismissal();
   initFloatingHelp();
   initDropdownFocus();
-  window.addEventListener('unhandledrejection', event => reportError(event.reason));
-  window.onerror = (message, source, lineno, colno, error) => {
-    FOSSBilling.message(error?.message || message, 'error');
-  };
 
   initFormErrors();
   initFormLoading();
