@@ -2520,6 +2520,97 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Whether the hosting order supplied the free-domain offer behind the
+     * domain order's initial discount: same checkout group and matching
+     * domain config. Offer settings are deliberately not re-checked,
+     * because the discount was granted under the settings in effect at
+     * checkout; later edits to the offer must not orphan it.
+     */
+    public function isFreeDomainDiscountSource(Order|\Model_ClientOrder $domainOrder, Order|\Model_ClientOrder $hostingOrder): bool
+    {
+        $domainConfig = $this->orderConfigArrayForDomain($domainOrder);
+        $action = $domainConfig['action'] ?? null;
+        if (!in_array($action, ['register', 'transfer'], true)) {
+            return false;
+        }
+
+        $groupId = $this->orderGroupForDomain($domainOrder);
+        $hostingGroupId = $this->orderGroupForDomain($hostingOrder);
+        if ($groupId === null || $groupId === '' || $hostingGroupId === null || $hostingGroupId === '') {
+            return false;
+        }
+
+        if ($groupId !== $hostingGroupId) {
+            // Carts persisted before family stamping assigned bundled hosting
+            // and domain rows separate groups from the same cart. Their
+            // orders share the cart id prefix, unlike unrelated families
+            // from different checkouts.
+            if ($this->orderClientForDomain($domainOrder) !== $this->orderClientForDomain($hostingOrder)) {
+                return false;
+            }
+
+            if (!preg_match('/^(\d+)_\d+$/', $groupId, $domainMatch) || !preg_match('/^(\d+)_\d+$/', $hostingGroupId, $hostingMatch) || $domainMatch[1] !== $hostingMatch[1]) {
+                return false;
+            }
+        }
+
+        $sld = (string) ($domainConfig[$action . '_sld'] ?? '');
+        $tld = (string) ($domainConfig[$action . '_tld'] ?? '');
+        if ($sld === '' || $tld === '') {
+            return false;
+        }
+
+        $domainProductId = $this->orderProductForDomain($domainOrder);
+        $domainProduct = $domainProductId !== null ? $this->getProductRepository()->find($domainProductId) : null;
+        if (!$domainProduct instanceof Product || $domainProduct->getType() !== self::DOMAIN) {
+            return false;
+        }
+
+        $hostingProductId = $this->orderProductForDomain($hostingOrder);
+        $hostingProduct = $hostingProductId !== null ? $this->getProductRepository()->find($hostingProductId) : null;
+        if (!$hostingProduct instanceof Product || $hostingProduct->getType() !== self::HOSTING) {
+            return false;
+        }
+
+        $hostingConfig = $this->orderConfigArrayForDomain($hostingOrder);
+        $domain = $hostingConfig['domain'] ?? null;
+
+        return is_array($domain) && ($domain['action'] ?? null) === $action
+            && (string) ($domain[$action . '_sld'] ?? '') === $sld
+            && (string) ($domain[$action . '_tld'] ?? '') === $tld;
+    }
+
+    /** @return array<mixed> */
+    private function orderConfigArrayForDomain(Order|\Model_ClientOrder $order): array
+    {
+        $config = $order instanceof Order ? $order->getConfig() : $order->config;
+        if (is_array($config)) {
+            return $config;
+        }
+
+        return json_decode((string) ($config ?? ''), true) ?? [];
+    }
+
+    private function orderGroupForDomain(Order|\Model_ClientOrder $order): ?string
+    {
+        $groupId = $order instanceof Order ? $order->getGroupId() : $order->group_id;
+
+        return $groupId !== null ? (string) $groupId : null;
+    }
+
+    private function orderClientForDomain(Order|\Model_ClientOrder $order): int
+    {
+        return (int) ($order instanceof Order ? $order->getClientId() : $order->client_id);
+    }
+
+    private function orderProductForDomain(Order|\Model_ClientOrder $order): ?int
+    {
+        $productId = $order instanceof Order ? $order->getProductId() : $order->product_id;
+
+        return $productId !== null ? (int) $productId : null;
+    }
+
+    /**
      * @return array{
      *     operational_use_count: int,
      *     max_uses: int|null,

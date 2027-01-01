@@ -478,6 +478,7 @@ test('deletes an order', function (): void {
 
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock->shouldReceive('deleteFromOrder')->atLeast()->once()->andReturn(true);
+    $serviceMock->shouldReceive('deletionRepricesSiblingDiscount')->once()->with($order)->andReturnFalse();
 
     $apiMock->setService($serviceMock);
 
@@ -497,6 +498,7 @@ test('deletes an order with addons', function (): void {
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock->shouldReceive('deleteFromOrder')->atLeast()->once()->andReturn(true);
     $serviceMock->shouldReceive('getOrderAddonsList')->atLeast()->once()->andReturn([createEntity(Box\Mod\Order\Entity\Order::class)]);
+    $serviceMock->shouldReceive('deletionRepricesSiblingDiscount')->twice()->andReturnFalse();
 
     $apiMock->setService($serviceMock);
 
@@ -504,6 +506,34 @@ test('deletes an order with addons', function (): void {
     $result = $apiMock->delete($data);
 
     expect($result)->toBeTrue();
+});
+
+test('deleting an order that reprices a sibling requires the billing grants', function (): void {
+    $order = createEntity(Box\Mod\Order\Entity\Order::class);
+
+    $apiMock = apiEndpoint(Mockery::mock(Admin::class)->makePartial());
+    $apiMock->shouldAllowMockingProtectedMethods();
+    $apiMock->shouldReceive('_getOrder')->atLeast()->once()->andReturn($order);
+
+    $serviceMock = Mockery::mock(Service::class);
+    $serviceMock->shouldReceive('deletionRepricesSiblingDiscount')->once()->with($order)->andReturnTrue();
+    $serviceMock->shouldNotReceive('deleteFromOrder');
+
+    $apiMock->setService($serviceMock);
+    $staff = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staff->shouldReceive('checkPermissionsAndThrowException')
+        ->once()
+        ->with('order', 'manage', null, Mockery::any())
+        ->andReturnTrue();
+    $staff->shouldReceive('checkPermissionsAndThrowException')
+        ->once()
+        ->with('invoice', 'manage_invoices', null, Mockery::any())
+        ->andThrow(new FOSSBilling\InformationException('You need the "invoice.manage_invoices" permission to perform this action'));
+    $di = $apiMock->getDi();
+    $di['mod_service'] = $di->protect(fn (string $name = ''): object => strtolower($name) === 'staff' ? $staff : Mockery::mock()->shouldIgnoreMissing());
+
+    expect(fn () => $apiMock->delete([]))
+        ->toThrow(FOSSBilling\InformationException::class, 'invoice.manage_invoices');
 });
 
 test('batch suspends expired orders', function (): void {
