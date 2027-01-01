@@ -43,6 +43,19 @@ final class DeletionRecovery
         return self::getState($connection, $orderId, $lockRow) !== null;
     }
 
+    /**
+     * Drop a hold this invocation created for a deletion whose backend
+     * step never started. Caller holds the order lifecycle lock.
+     */
+    public static function release(Connection $connection, int $orderId): void
+    {
+        $connection->delete('client_order_meta', [
+            'client_order_id' => $orderId,
+            'name' => self::META_NAME,
+            'value' => self::STARTED,
+        ]);
+    }
+
     /** Caller holds the order lifecycle lock; commit before any remote action. */
     public static function setState(Connection $connection, int $orderId, string $state): void
     {

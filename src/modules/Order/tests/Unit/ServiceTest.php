@@ -4186,6 +4186,8 @@ test('deleteFromOrder removes client_order_meta rows before removing the order',
     $subscriptionService = Mockery::mock(Box\Mod\Invoice\ServiceSubscription::class);
     $subscriptionService->shouldReceive('assertNoSharedSubscriptionForOrder')->byDefault();
     $subscriptionService->shouldReceive('cancelForOrder')->once()->with($order, false)->andReturn(0);
+    $subscriptionService->shouldReceive('removeDependentDiscountsForDeletedOrder')->byDefault();
+    $subscriptionService->shouldReceive('assertDeletionEligible')->byDefault();
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -4310,6 +4312,66 @@ test('batchCancelUnpaid defers orders when guarded draft removal is refused', fu
         ->and($eventDispatcher->events[0])->toBeInstanceOf(Box\Mod\Order\Event\BeforeAdminBatchCancelUnpaidOrdersEvent::class)
         ->and($eventDispatcher->events[1])->toBeInstanceOf(Box\Mod\Order\Event\AfterAdminBatchCancelUnpaidOrdersEvent::class);
 })->with(['paid sibling selected' => true, 'paid sibling filtered out' => false]);
+
+test('batchCancelUnpaid passes staff identity to draft removal and exempts cron', function (bool $cron): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+
+    $unpaidOrder = createEntity(Order::class, ['id' => 2, 'unpaid_invoice_id' => 55, 'status' => Order::STATUS_PENDING_SETUP]);
+    $unpaidInvoice = orderServiceCreateInvoiceModel(55);
+    $unpaidInvoice->setStatus(Invoice::STATUS_UNPAID);
+
+    $orderRepository = Mockery::mock(OrderRepository::class)->shouldIgnoreMissing();
+    mockStaleOrderSelection($orderRepository, [$unpaidOrder], 10);
+    $orderRepository->shouldReceive('hasPaidInvoiceItem')->with(2)->andReturn(false);
+
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepository);
+    $emMock->shouldReceive('refresh')->once();
+
+    $invoiceRepositoryMock = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
+    $invoiceRepositoryMock->shouldReceive('findBy')
+        ->once()
+        ->with(['id' => [55]])
+        ->andReturn([$unpaidInvoice]);
+
+    $invoiceServiceMock = Mockery::mock(Box\Mod\Invoice\Service::class);
+    $invoiceServiceMock->shouldReceive('getInvoiceRepository')->andReturn($invoiceRepositoryMock);
+
+    $member = new Box\Mod\Staff\Entity\Admin();
+    $authMock = Mockery::mock();
+    $authMock->shouldNotReceive('isAdminLoggedIn');
+    $invoiceServiceMock->shouldReceive('deleteInvoiceByAdmin')
+        ->once()
+        ->with($unpaidInvoice, true, null, Mockery::on(static fn (array $request): bool => $cron
+            ? !isset($request['staffActor'])
+            : ($request['staffActor'] ?? null) === $member))
+        ->andReturn(false);
+
+    $eventDispatcher = new OrderServiceTestEventRecorder();
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['auth'] = $authMock;
+    if ($cron) {
+        $di['is_cron'] = true;
+    }
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['mod'] = $di->protect(fn (string $name): object => new class {
+        public function getConfig(): array
+        {
+            return ['batch_cancel_unpaid' => '1', 'batch_cancel_unpaid_after_days' => 10];
+        }
+    });
+    $di['mod_service'] = $di->protect(fn (): object => $invoiceServiceMock);
+
+    $serviceMock->shouldNotReceive('deleteStaleUnpaidOrder');
+
+    $serviceMock->setDi($di);
+
+    expect($serviceMock->batchCancelUnpaid($member))->toBeTrue()
+        ->and($eventDispatcher->events)->toHaveCount(2);
+})->with(['staff actor' => false, 'cron' => true]);
 
 test('batchCancelUnpaid keeps a draft and continues when its removal fails', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
@@ -5528,6 +5590,8 @@ test('order deletion coordinates backend and gateway failures before local clean
     });
     $subscriptions = Mockery::mock(Box\Mod\Invoice\ServiceSubscription::class);
     $subscriptions->shouldReceive('assertNoSharedSubscriptionForOrder')->byDefault();
+    $subscriptions->shouldReceive('removeDependentDiscountsForDeletedOrder')->byDefault();
+    $subscriptions->shouldReceive('assertDeletionEligible')->byDefault();
     $subscriptions->shouldReceive('cancelForOrder')->with($order, $force)->andReturnUsing(function () use (&$calls, &$gatewayFails, $force): int {
         $calls[] = 'gateway';
         if ($gatewayFails && !$force) {

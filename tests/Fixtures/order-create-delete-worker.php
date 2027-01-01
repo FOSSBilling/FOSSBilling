@@ -22,6 +22,14 @@ $orderService->setDi($di);
 $licenseService = new Box\Mod\Servicelicense\Service();
 $licenseService->setDi($di);
 $subscription = new class {
+    public function assertDeletionEligible(Box\Mod\Order\Entity\Order $order, bool $staffActor): void
+    {
+    }
+
+    public function removeDependentDiscountsForDeletedOrder(Box\Mod\Order\Entity\Order $order): void
+    {
+    }
+
     public function cancelForOrder(...$args): never
     {
         throw new RuntimeException('Gateway unavailable');

@@ -458,11 +458,27 @@ class Service implements InjectionAwareInterface
      * Extract a normalized "sld+tld" domain string from a config array.
      * Handles register_*, transfer_*, and free subdomain key pairs.
      * Returns null when the config does not describe a domain.
+     *
+     * The active action selects which key pair identifies the domain:
+     * a transfer config may also carry inactive register keys, and those
+     * must not hide a duplicate transfer of the same domain.
      */
     private function extractDomainFromConfig(array $config, array $parentConfig = []): ?string
     {
-        $sld = $config['register_sld'] ?? $config['transfer_sld'] ?? null;
-        $tld = $config['register_tld'] ?? $config['transfer_tld'] ?? null;
+        $domainConfig = is_array($config['domain'] ?? null) ? $config['domain'] : [];
+        $parentDomainConfig = is_array($parentConfig['domain'] ?? null) ? $parentConfig['domain'] : [];
+        $action = $config['action']
+            ?? $domainConfig['action']
+            ?? $parentDomainConfig['action']
+            ?? $parentConfig['action']
+            ?? null;
+        if ($action === 'transfer') {
+            $sld = $config['transfer_sld'] ?? $config['register_sld'] ?? null;
+            $tld = $config['transfer_tld'] ?? $config['register_tld'] ?? null;
+        } else {
+            $sld = $config['register_sld'] ?? $config['transfer_sld'] ?? null;
+            $tld = $config['register_tld'] ?? $config['transfer_tld'] ?? null;
+        }
         if ($sld !== null && $tld !== null) {
             return strtolower($sld . $tld);
         }
@@ -1215,6 +1231,13 @@ class Service implements InjectionAwareInterface
                     $order->setDiscount($item['discount_price'] * $currency->getConversionRate());
                     $order->setStatus(Order::STATUS_PENDING_SETUP);
                     $order->setNotes($item['notes'] ?? null);
+                    if ((float) ($item['discount_setup'] ?? 0) > 0) {
+                        // Persist the setup waiver and fee in invoice currency
+                        // at the checkout rate so later rate changes cannot
+                        // alter the amounts written off here.
+                        $item['discount_setup_invoice'] = round((float) $item['discount_setup'] * $currency->getConversionRate(), 2);
+                        $item['setup_price_invoice'] = round((float) ($item['setup_price'] ?? 0) * $currency->getConversionRate(), 2);
+                    }
                     $order->setConfig($item);
                     $this->di['em']->persist($order);
                     $this->di['em']->flush();
@@ -1233,10 +1256,15 @@ class Service implements InjectionAwareInterface
                         // Split the capped item discount across promos so each
                         // redemption row carries its own share for renewals.
                         $shares = $this->getItemPromoDiscountShares($p, $effectivePromos, $cart, $cartProducts);
+                        // Round cumulative subtotals so the converted shares add up to the invoice discount.
+                        $baseSubtotal = 0.0;
+                        $convertedSubtotal = 0.0;
                         foreach ($effectivePromos as $effectivePromo) {
                             $effectivePromoId = (int) $effectivePromo->getId();
-                            $share = $shares[$effectivePromoId] ?? 0.0;
-                            $discountsByOrderAndPromo[$orderId][$effectivePromoId] = $share * $currency->getConversionRate();
+                            $baseSubtotal += $shares[$effectivePromoId] ?? 0.0;
+                            $convertedTotal = round($baseSubtotal * $currency->getConversionRate(), 2);
+                            $discountsByOrderAndPromo[$orderId][$effectivePromoId] = round($convertedTotal - $convertedSubtotal, 2);
+                            $convertedSubtotal = $convertedTotal;
 
                             $reservedPromoUsage[$effectivePromoId] ??= ['promo' => $effectivePromo, 'orderIds' => [], 'count' => 0];
                             $reservedPromoUsage[$effectivePromoId]['orderIds'][] = $orderId;
@@ -1277,6 +1305,7 @@ class Service implements InjectionAwareInterface
                             'price' => $setup_price,
                             'quantity' => 1,
                             'unit' => 'service',
+                            'rel_id' => $order->getId(),
                             'taxed' => $taxed,
                         ];
                     }
@@ -1301,6 +1330,33 @@ class Service implements InjectionAwareInterface
                         $invoiceId = $invoiceModel->getId();
                         foreach ($orders as $order) {
                             $order->setUnpaidInvoiceId($invoiceId);
+                            $this->di['em']->persist($order);
+                        }
+                        $this->di['em']->flush();
+                    }
+
+                    // Record which invoice item carries each order's setup fee
+                    // so a later waiver restoration targets that exact line.
+                    $waiverOrders = [];
+                    foreach ($orders as $order) {
+                        if ((float) (($order->getConfig() ?? [])['discount_setup'] ?? 0) > 0) {
+                            $waiverOrders[$order->getId()] = $order;
+                        }
+                    }
+                    if ($waiverOrders !== []) {
+                        $setupLineIdsByOrder = [];
+                        foreach ($invoiceService->getInvoiceItemRepository()->findByInvoiceId((int) $invoiceModel->getId()) as $setupLine) {
+                            if ($setupLine->getUnit() === 'service' && is_numeric((string) $setupLine->getRelId())) {
+                                $setupLineIdsByOrder[(int) $setupLine->getRelId()] = (int) $setupLine->getId();
+                            }
+                        }
+                        foreach ($waiverOrders as $order) {
+                            if (!isset($setupLineIdsByOrder[$order->getId()])) {
+                                continue;
+                            }
+                            $config = $order->getConfig() ?? [];
+                            $config['setup_invoice_item_id'] = $setupLineIdsByOrder[$order->getId()];
+                            $order->setConfig($config);
                             $this->di['em']->persist($order);
                         }
                         $this->di['em']->flush();
