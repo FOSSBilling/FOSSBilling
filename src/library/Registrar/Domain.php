@@ -31,6 +31,18 @@ class Registrar_Domain implements Stringable
 
     private ?Registrar_Domain_Contact $_contact_billing = null;
 
+    private array $additionalFields = [];
+
+    public function setAdditionalFields(array $fields): void
+    {
+        $this->additionalFields = $fields;
+    }
+
+    public function getAdditionalFields(): array
+    {
+        return $this->additionalFields;
+    }
+
     public function setRegistrationPeriod($years)
     {
         $this->_period = (int) $years;

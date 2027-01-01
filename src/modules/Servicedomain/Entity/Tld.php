@@ -69,6 +69,21 @@ class Tld implements TimestampInterface
     #[ORM\Column(name: 'periods', type: Types::STRING, length: 255, nullable: true)]
     private ?string $periods = null;
 
+    #[ORM\Column(name: 'additional_fields', type: Types::JSON, nullable: true)]
+    private ?array $additionalFields = null;
+
+    public function getAdditionalFields(): array
+    {
+        return $this->additionalFields ?? [];
+    }
+
+    public function setAdditionalFields(array $additionalFields): self
+    {
+        $this->additionalFields = $additionalFields === [] ? null : $additionalFields;
+
+        return $this;
+    }
+
     public function getId(): ?int
     {
         return $this->id;

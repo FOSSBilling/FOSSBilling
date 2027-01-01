@@ -140,6 +140,8 @@
         "chargeback",
         "gatewayfees",
         "savedcards",
+        "PCRE",
+        "formdata",
         "sepa"
     ],
 
