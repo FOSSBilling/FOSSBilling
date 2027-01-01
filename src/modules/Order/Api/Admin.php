@@ -289,11 +289,22 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $delete_addons = Tools::normalizeBoolean($data['delete_addons'] ?? false);
         $forceDelete = Tools::normalizeBoolean($data['force_delete'] ?? false);
 
-        if ($delete_addons) {
-            $list = $this->getService()->getOrderAddonsList($order);
-            foreach ($list as $addon) {
-                $this->getService()->deleteFromOrder($addon, $forceDelete);
+        $addons = $delete_addons ? $this->getService()->getOrderAddonsList($order) : [];
+        $needsBillingGrants = false;
+        foreach (array_merge($addons, [$order]) as $target) {
+            if ($this->getService()->deletionRepricesSiblingDiscount($target)) {
+                $needsBillingGrants = true;
+
+                break;
             }
+        }
+        if ($needsBillingGrants) {
+            $this->checkPermissions('invoice', 'manage_invoices');
+            $this->checkPermissions('product', 'manage_promos');
+        }
+
+        foreach ($addons as $addon) {
+            $this->getService()->deleteFromOrder($addon, $forceDelete);
         }
 
         return $this->getService()->deleteFromOrder($order, $forceDelete);

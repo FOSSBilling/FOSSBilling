@@ -2520,6 +2520,95 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Whether the hosting order supplied the free-domain offer behind the
+     * domain order's initial discount: same checkout group and matching
+     * domain config. Offer settings are deliberately not re-checked,
+     * because the discount was granted under the settings in effect at
+     * checkout; later edits to the offer must not orphan it.
+     */
+    public function isFreeDomainDiscountSource(Order|\Model_ClientOrder $domainOrder, Order|\Model_ClientOrder $hostingOrder): bool
+    {
+        $domain = $this->orderDomainSnapshot($domainOrder);
+        $hosting = $this->orderDomainSnapshot($hostingOrder);
+        $domainConfig = $domain['config'];
+        $action = $domainConfig['action'] ?? null;
+        if (!in_array($action, ['register', 'transfer'], true)) {
+            return false;
+        }
+
+        $groupId = $domain['group'];
+        $hostingGroupId = $hosting['group'];
+        if ($groupId === null || $groupId === '' || $hostingGroupId === null || $hostingGroupId === '') {
+            return false;
+        }
+
+        if ($groupId !== $hostingGroupId) {
+            // Carts persisted before family stamping assigned bundled hosting
+            // and domain rows separate groups from the same cart. Their
+            // orders share the cart id prefix, unlike unrelated families
+            // from different checkouts.
+            if ($domain['client'] !== $hosting['client']) {
+                return false;
+            }
+
+            if (!preg_match('/^(\d+)_\d+$/', $groupId, $domainMatch) || !preg_match('/^(\d+)_\d+$/', $hostingGroupId, $hostingMatch) || $domainMatch[1] !== $hostingMatch[1]) {
+                return false;
+            }
+        }
+
+        $sld = (string) ($domainConfig[$action . '_sld'] ?? '');
+        $tld = (string) ($domainConfig[$action . '_tld'] ?? '');
+        if ($sld === '' || $tld === '') {
+            return false;
+        }
+
+        $domainProduct = $domain['product'] !== null ? $this->getProductRepository()->find($domain['product']) : null;
+        if (!$domainProduct instanceof Product || $domainProduct->getType() !== self::DOMAIN) {
+            return false;
+        }
+
+        $hostingProduct = $hosting['product'] !== null ? $this->getProductRepository()->find($hosting['product']) : null;
+        if (!$hostingProduct instanceof Product || $hostingProduct->getType() !== self::HOSTING) {
+            return false;
+        }
+
+        $hostingDomain = $hosting['config']['domain'] ?? null;
+
+        return is_array($hostingDomain) && ($hostingDomain['action'] ?? null) === $action
+            && (string) ($hostingDomain[$action . '_sld'] ?? '') === $sld
+            && (string) ($hostingDomain[$action . '_tld'] ?? '') === $tld;
+    }
+
+    /**
+     * @return array{config: array<mixed>, group: ?string, client: int, product: ?int}
+     */
+    private function orderDomainSnapshot(Order|\Model_ClientOrder $order): array
+    {
+        if ($order instanceof Order) {
+            $config = $order->getConfig();
+            $groupId = $order->getGroupId();
+            $clientId = (int) $order->getClientId();
+            $productId = $order->getProductId();
+        } else {
+            $config = $order->config;
+            $groupId = $order->group_id;
+            $clientId = (int) $order->client_id;
+            $productId = $order->product_id;
+        }
+
+        if (!is_array($config)) {
+            $config = json_decode((string) ($config ?? ''), true) ?? [];
+        }
+
+        return [
+            'config' => $config,
+            'group' => $groupId !== null ? (string) $groupId : null,
+            'client' => $clientId,
+            'product' => $productId !== null ? (int) $productId : null,
+        ];
+    }
+
+    /**
      * @return array{
      *     operational_use_count: int,
      *     max_uses: int|null,

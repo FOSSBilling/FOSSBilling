@@ -186,6 +186,13 @@ class Service implements InjectionAwareInterface
         return $order instanceof Order ? $order->getConfig() : $order->config;
     }
 
+    private function orderUnpaidInvoiceId(Order|\Model_ClientOrder $order): ?int
+    {
+        $invoiceId = $order instanceof Order ? $order->getUnpaidInvoiceId() : ($order->unpaid_invoice_id ?? null);
+
+        return $invoiceId !== null ? (int) $invoiceId : null;
+    }
+
     private function orderNotes(Order|\Model_ClientOrder $order): ?string
     {
         return $order instanceof Order ? $order->getNotes() : $order->notes;
@@ -1989,6 +1996,115 @@ class Service implements InjectionAwareInterface
         }
     }
 
+    public function deletionRepricesSiblingDiscount(Order|\Model_ClientOrder $order): bool
+    {
+        return $this->collectFreeDomainSiblingReprices($order) !== [];
+    }
+
+    /**
+     * Free-domain discount shares on siblings sharing the deleted order's
+     * unpaid invoice that the deleted hosting order supplied. Promo-backed
+     * shares on the sibling are excluded first, as are non-checkout
+     * (renewal) lines and unrelated families.
+     *
+     * @return list<array{sibling: Order, removed: float, line: ?array<string, mixed>}>
+     */
+    private function collectFreeDomainSiblingReprices(Order|\Model_ClientOrder $deletedOrder): array
+    {
+        $invoiceId = $this->orderUnpaidInvoiceId($deletedOrder);
+        if ($invoiceId === null) {
+            return [];
+        }
+
+        $connection = $this->di['dbal'];
+        if ($connection->fetchOne('SELECT status FROM invoice WHERE id = ?', [$invoiceId]) !== \Model_Invoice::STATUS_UNPAID) {
+            return [];
+        }
+
+        $deletedId = $this->orderId($deletedOrder);
+        $siblings = $this->getOrderRepository()->findBy(['unpaidInvoiceId' => $invoiceId]);
+        if ($siblings === []) {
+            return [];
+        }
+
+        $items = $connection->fetchAllAssociative(
+            'SELECT id, type, task, unit, rel_id, status, price FROM invoice_item WHERE invoice_id = ? ORDER BY id ASC',
+            [$invoiceId],
+        );
+
+        $checkoutLineOrderIds = [];
+        $discountLinesByOrder = [];
+        foreach ($items as $item) {
+            if (!is_numeric((string) ($item['rel_id'] ?? ''))) {
+                continue;
+            }
+            $linkedId = (int) $item['rel_id'];
+            if (($item['unit'] ?? null) === 'discount') {
+                $discountLinesByOrder[$linkedId] ??= $item;
+
+                continue;
+            }
+            if ($linkedId === $deletedId || ($item['type'] ?? null) !== \Model_InvoiceItem::TYPE_ORDER) {
+                continue;
+            }
+            $checkoutLineOrderIds[$linkedId] ??= ($item['task'] ?? null) === \Model_InvoiceItem::TASK_ACTIVATE;
+        }
+
+        $productService = $this->di['mod_service']('Product');
+        $reprices = [];
+        foreach ($siblings as $sibling) {
+            $siblingId = $this->orderId($sibling);
+            if ($siblingId === $deletedId || !($checkoutLineOrderIds[$siblingId] ?? false)) {
+                continue;
+            }
+
+            $discount = (float) ($this->orderDiscount($sibling) ?? 0);
+            if ($discount <= 0) {
+                continue;
+            }
+
+            $promoShares = (float) $connection->fetchOne(
+                'SELECT COALESCE(SUM(discount_amount), 0) FROM promo_redemption WHERE client_order_id = ? AND invoice_id = ? AND phase = ? AND status = ?',
+                [$siblingId, $invoiceId, \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT, \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED],
+            );
+            $relatedPortion = max(0.0, round($discount - $promoShares, 2));
+            if ($relatedPortion <= 0 || !$productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
+                continue;
+            }
+
+            $reprices[] = ['sibling' => $sibling, 'removed' => $relatedPortion, 'line' => $discountLinesByOrder[$siblingId] ?? null];
+        }
+
+        return $reprices;
+    }
+
+    private function removeDependentFreeDomainDiscounts(Order|\Model_ClientOrder $deletedOrder): void
+    {
+        $reprices = $this->collectFreeDomainSiblingReprices($deletedOrder);
+        if ($reprices === []) {
+            return;
+        }
+
+        $connection = $this->di['dbal'];
+        foreach ($reprices as $reprice) {
+            $sibling = $reprice['sibling'];
+            $removed = $reprice['removed'];
+            $sibling->setDiscount(max(0.0, round(((float) ($this->orderDiscount($sibling) ?? 0)) - $removed, 2)));
+            $this->di['em']->persist($sibling);
+
+            $line = $reprice['line'];
+            if ($line !== null && ($line['status'] ?? null) === \Model_InvoiceItem::STATUS_PENDING_PAYMENT) {
+                $newPrice = round((float) ($line['price'] ?? 0) + $removed, 2);
+                if ($newPrice >= 0) {
+                    $connection->executeStatement('DELETE FROM invoice_item WHERE id = ?', [(int) $line['id']]);
+                } else {
+                    $connection->executeStatement('UPDATE invoice_item SET price = ? WHERE id = ?', [$newPrice, (int) $line['id']]);
+                }
+            }
+        }
+        $this->di['em']->flush();
+    }
+
     public function deleteFromOrder(Order|\Model_ClientOrder $order, bool $forceDelete = false): bool
     {
         $orderId = $this->orderId($order);
@@ -2010,6 +2126,7 @@ class Service implements InjectionAwareInterface
 
         $productService = $this->di['mod_service']('Product');
         $productService->releaseReservedPromoRedemptionsForOrder($order, 'order_deleted');
+        $this->removeDependentFreeDomainDiscounts($order);
         $this->rmClientOrderStatusByOrder($order);
         $this->rmOrder($order);
 
