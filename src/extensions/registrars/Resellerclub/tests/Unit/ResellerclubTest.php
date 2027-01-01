@@ -73,7 +73,7 @@ test('a bare "null" response is not silently treated as a scalar', function (): 
         ->toThrow(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 });
 
-test('a non-JSON response (e.g. an HTML error/rate-limit page) throws a \\' . \FOSSBilling\Core\Extension\Contract\Registrar\Exception::class . ' instead of leaking a JsonException', function (): void {
+test('a non-JSON response (e.g. an HTML error/rate-limit page) throws a \\' . FOSSBilling\Core\Extension\Contract\Registrar\Exception::class . ' instead of leaking a JsonException', function (): void {
     // A 2xx response whose body isn't valid JSON at all (an HTML error page,
     // a WAF block page, a truncated response) made toArray() throw Symfony's
     // raw JsonException uncaught - only the 4xx/5xx and bare-scalar cases were
@@ -115,7 +115,7 @@ test('a non-JSON response never logs the request URL, since it carries auth-user
         ->and($logged)->not->toContain('api-key');
 });
 
-test('an error-object response still throws a \\' . \FOSSBilling\Core\Extension\Contract\Registrar\Exception::class, function (): void {
+test('an error-object response still throws a \\' . FOSSBilling\Core\Extension\Contract\Registrar\Exception::class, function (): void {
     $httpClient = new MockHttpClient(fn (): MockResponse => new MockResponse(json_encode([
         'status' => 'ERROR',
         'message' => 'Invalid API key',
