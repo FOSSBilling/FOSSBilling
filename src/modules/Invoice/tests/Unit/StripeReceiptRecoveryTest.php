@@ -43,7 +43,10 @@ test('Stripe keeps the canonical receipt through post-commit failure and competi
     $subscriptions->shouldReceive('retrieve')->andReturn($subscription);
     $subscriptions->shouldReceive('create')->andReturn($subscription);
     $sdk = Mockery::mock(Stripe\StripeClient::class);
-    $sdk->subscriptions = $subscriptions;
+    $sdk = Mockery::mock(Stripe\StripeClient::class);
+    $sdkV1 = Mockery::mock();
+    $sdk->v1 = $sdkV1;
+    $sdkV1->subscriptions = $subscriptions;
     $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_recovery', 'gateway_id' => $gatewayId]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $notified = 0;
@@ -183,8 +186,10 @@ test('Stripe setup callbacks record the subscription without taking payment', fu
     $setups = Mockery::mock();
     $setups->shouldReceive('retrieve')->andReturn($setup);
     $sdk = Mockery::mock(Stripe\StripeClient::class);
-    $sdk->subscriptions = $subscriptions;
-    $sdk->setupIntents = $setups;
+    $sdkV1 = Mockery::mock();
+    $sdk->v1 = $sdkV1;
+    $sdkV1->subscriptions = $subscriptions;
+    $sdkV1->setupIntents = $setups;
     $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_recovery', 'gateway_id' => $gatewayId]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $billing = gatewayDepositTestService($em);
@@ -269,7 +274,9 @@ test('Stripe replay keeps a legacy invoice link when provenance was not yet reco
         'id' => 'sub_legacy', 'metadata' => (object) ['invoice_id' => $source->getId(), 'client_id' => $client->getId(), 'gateway_id' => $gateway->getId()],
     ]);
     $sdk = Mockery::mock(Stripe\StripeClient::class);
-    $sdk->subscriptions = $subscriptions;
+    $sdkV1 = Mockery::mock();
+    $sdk->v1 = $sdkV1;
+    $sdkV1->subscriptions = $subscriptions;
     $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'test_webhook_secret' => 'whsec_legacy', 'gateway_id' => $gateway->getId()]);
     (new ReflectionProperty($adapter, 'stripe'))->setValue($adapter, $sdk);
     $adapter->setDi($di);

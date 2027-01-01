@@ -719,7 +719,7 @@ test('PayPal returns leave approved payments uncaptured while a saved charge is 
     $app = Mockery::mock(FOSSBilling\Core\Http\App::class);
     $app->shouldReceive('getRequest')->andReturn($request);
     $method = $vault ? 'get_invoice_paypal_paid' : 'get_invoice_autopay_paid';
-    $response = $controller->$method($app);
+    $response = $controller->{$method}($app);
     expect($response->getContent())->toContain('https://billing.example/invoice/' . str_repeat('a', 32))
         ->and($db->fetchOne('SELECT state FROM invoice_gateway_charge_attempt'))->toBe('pending')
         ->and($db->fetchOne('SELECT COUNT(*) FROM "transaction"'))->toBe(0);

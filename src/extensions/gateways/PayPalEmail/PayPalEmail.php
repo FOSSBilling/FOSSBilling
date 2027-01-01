@@ -313,15 +313,18 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                     // after the credit committed. The ledger checkpoint remains
                     // authoritative, including after the deletion hold is gone.
                     $retained = $this->di['em']->getConnection()->fetchAssociative(
-                        'SELECT client_id, amount FROM client_balance WHERE type = :type AND rel_id = :id',
+                        'SELECT client_id, amount, gateway_receipt_key FROM client_balance WHERE type = :type AND rel_id = :id',
                         ['type' => ClientBalance::TYPE_PAYPAL_DEFERRED, 'id' => (string) $id],
                     );
                     if ($retained !== false) {
                         $received = PriceValidator::validateAmount($ipn['mc_gross'], 'PayPal payment amount');
-                        if ((int) $retained['client_id'] !== (int) $client_id || abs(round($received, 2) - (float) $retained['amount']) > 0.005) {
+                        if ((int) $retained['client_id'] !== (int) $client_id
+                            || abs(round($received, 2) - (float) $retained['amount']) > 0.005
+                            || ($tx['txn_id'] ?? null) !== (string) $ipn['txn_id']
+                            || ($retained['gateway_receipt_key'] !== null && $retained['gateway_receipt_key'] !== hash('sha256', $gateway_id . ':' . $ipn['txn_id']))) {
                             throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal payment differs from its retained credit');
                         }
-                        $this->completeReceipt($api_admin, $id);
+                        $this->completeDeferredCredit($id);
 
                         return;
                     }
@@ -389,8 +392,7 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                                 throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('Deferred PayPal receipt was not recorded');
                             }
                             $credit->setGatewayReceiptKey(hash('sha256', $gateway_id . ':' . $ipn['txn_id']))->setGatewayTransactionId($id);
-                            $this->di['em']->flush();
-                            $this->completeReceipt($api_admin, $id);
+                            $this->completeDeferredCredit($id);
                         });
 
                         return;
@@ -600,9 +602,8 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
             throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal receipt is already linked to a different payment');
         }
         $canonical = $balances->findOneBy(['gatewayReceiptKey' => $key]);
-        $canonicalId = $canonical?->getGatewayTransactionId();
-        if ($canonicalId !== null) {
-            $complete = function () use ($api, $canonicalId, $gatewayId, $providerId): void {
+        if ($canonical instanceof ClientBalance && ($canonicalId = $canonical->getGatewayTransactionId()) !== null) {
+            $complete = function () use ($api, $canonical, $canonicalId, $gatewayId, $providerId): void {
                 $receipt = $this->di['em']->getRepository(Transaction::class)->find($canonicalId);
                 if (!$receipt instanceof Transaction) {
                     throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
@@ -611,15 +612,25 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
                 if ($receipt->getGateway()?->getId() !== $gatewayId || $receipt->getTxnId() !== $providerId || $receipt->getTxnStatus() !== 'Completed') {
                     throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The recorded PayPal payment differs from its receipt');
                 }
-                if ($receipt->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
-                    $credit = $this->di['em']->getRepository(ClientBalance::class)->findOneBy(['gatewayTransactionId' => $canonicalId]);
-                    $client = $credit?->getClient();
+                if ($canonical->getType() === ClientBalance::TYPE_PAYPAL_DEFERRED) {
+                    $this->completeDeferredCredit($canonicalId);
+
+                    return;
+                }
+                if ($receipt->getStatus() === Transaction::STATUS_PROCESSED) {
+                    if ($receipt->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
+                        $this->di['mod_service']('Invoice')->completeGatewayPayment($receipt);
+                    }
+                } else {
+                    $client = $canonical->getClient();
                     if (!$client instanceof Client) {
                         throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('The recorded PayPal payment needs staff reconciliation');
                     }
-                    $this->di['mod_service']('Invoice')->recordGatewayPayment($receipt, $client, $providerId, (string) $credit->getDescription(), (string) $credit->getType(), $credit->getRelId());
+                    $this->di['mod_service']('Invoice')->recordGatewayPayment($receipt, $client, $providerId, (string) $canonical->getDescription(), (string) $canonical->getType(), $canonical->getRelId());
                 }
-                $this->completeReceipt($api, $canonicalId);
+                if ($receipt->getStatus() === Transaction::STATUS_PROCESSED) {
+                    $this->completeReceipt($api, $canonicalId);
+                }
             };
             if ($canonicalId === $id) {
                 $complete();
@@ -636,6 +647,24 @@ class PayPalEmail extends \FOSSBilling\Core\Extension\Contract\Payment\AdapterAb
             $em->remove($duplicate);
             $em->flush();
         }
+    }
+
+    /** A verified deferred credit has no invoice settlement work to run. */
+    private function completeDeferredCredit(int $id): void
+    {
+        $em = $this->di['em'];
+        $transaction = $em->find(Transaction::class, $id);
+        if (!$transaction instanceof Transaction) {
+            throw new \FOSSBilling\Core\Extension\Contract\Payment\Exception('PayPal transaction not found');
+        }
+        // Production callbacks run under the transaction processing fence.
+        // Flush the new credit and its transaction status together.
+        $transaction->setStatus(Transaction::STATUS_PROCESSED)
+            ->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_DONE)
+            ->setError(null)
+            ->setErrorCode(null)
+            ->setUpdatedAt(new \DateTimeImmutable());
+        $em->flush();
     }
 
     private function completeReceipt($api, int $id): void

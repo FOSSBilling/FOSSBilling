@@ -51,7 +51,7 @@ function runTranslationRuntime(string $root, string $script, string $domain = 'm
     }
     $bootstrap .= 'require ' . var_export(Path::join(PATH_VENDOR, 'autoload.php'), true) . ";\n";
     $bootstrap .= 'require ' . var_export(Path::join(PATH_LIBRARY, 'TranslationFunctions.php'), true) . ";\n";
-    $bootstrap .= '(new FOSSBilling\Core\I18n\Translator())->setLocale("fr_FR")->setDomain(' . var_export($domain, true) . ')->setup();' . "\n";
+    $bootstrap .= '(new ' . FOSSBilling\Core\I18n\Translator::class . '())->setLocale("fr_FR")->setDomain(' . var_export($domain, true) . ')->setup();' . "\n";
 
     $process = proc_open([PHP_BINARY, '-d', 'display_errors=stderr'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
     if (!is_resource($process)) {

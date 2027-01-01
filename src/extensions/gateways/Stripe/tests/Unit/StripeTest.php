@@ -79,7 +79,9 @@ test('cancels a Stripe subscription', function (): void {
         ->with('sub_123', []);
 
     $stripeMock = Mockery::mock(StripeClient::class);
-    $stripeMock->subscriptions = $subscriptionsMock;
+    $stripeMockV1 = Mockery::mock();
+    $stripeMock->v1 = $stripeMockV1;
+    $stripeMockV1->subscriptions = $subscriptionsMock;
     setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
     $this->adapter->cancelSubscription('sub_123');
@@ -94,7 +96,9 @@ test('does not cancel an already canceled Stripe subscription again', function (
     $subscriptionsMock->shouldReceive('cancel')->never();
 
     $stripeMock = Mockery::mock(StripeClient::class);
-    $stripeMock->subscriptions = $subscriptionsMock;
+    $stripeMockV1 = Mockery::mock();
+    $stripeMock->v1 = $stripeMockV1;
+    $stripeMockV1->subscriptions = $subscriptionsMock;
     setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
     $this->adapter->cancelSubscription('sub_123');
@@ -111,7 +115,9 @@ test('schedules a Stripe subscription cancellation at period end', function (): 
         ->with('sub_123', ['cancel_at_period_end' => true]);
 
     $stripeMock = Mockery::mock(StripeClient::class);
-    $stripeMock->subscriptions = $subscriptionsMock;
+    $stripeMockV1 = Mockery::mock();
+    $stripeMock->v1 = $stripeMockV1;
+    $stripeMockV1->subscriptions = $subscriptionsMock;
     setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
     $this->adapter->cancelSubscriptionAtPeriodEnd('sub_123');
@@ -126,7 +132,9 @@ test('does not reschedule a Stripe subscription already ending at period end', f
     $subscriptionsMock->shouldReceive('update')->never();
 
     $stripeMock = Mockery::mock(StripeClient::class);
-    $stripeMock->subscriptions = $subscriptionsMock;
+    $stripeMockV1 = Mockery::mock();
+    $stripeMock->v1 = $stripeMockV1;
+    $stripeMockV1->subscriptions = $subscriptionsMock;
     setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
     $this->adapter->cancelSubscriptionAtPeriodEnd('sub_123');
@@ -294,7 +302,9 @@ describe('resolveStripeInvoice', function (): void {
             ->andReturn($fullInvoice);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->invoices = $invoicesMock;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->invoices = $invoicesMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $result = invokePrivateMethod($this->adapter, 'resolveStripeInvoice', [$paymentObject]);
@@ -481,10 +491,12 @@ describe('_generateSubscriptionForm', function (): void {
             ->andReturn($setupIntent);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->customers = $customersMock;
-        $stripeMock->products = $productsMock;
-        $stripeMock->prices = $pricesMock;
-        $stripeMock->setupIntents = $setupIntentsMock;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->customers = $customersMock;
+        $stripeMockV1->products = $productsMock;
+        $stripeMockV1->prices = $pricesMock;
+        $stripeMockV1->setupIntents = $setupIntentsMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         // getOrCreateCustomer() skips its own cache lookup here since this
@@ -570,7 +582,9 @@ describe('_generateSubscriptionForm', function (): void {
                 ->andReturn(Stripe\SetupIntent::constructFrom(['id' => 'seti_x', 'client_secret' => 'secret_x']));
 
             $stripeMock = Mockery::mock(StripeClient::class);
-            $stripeMock->setupIntents = $setupIntentsMock;
+            $stripeMockV1 = Mockery::mock();
+            $stripeMock->v1 = $stripeMockV1;
+            $stripeMockV1->setupIntents = $setupIntentsMock;
             setPrivateProperty($adapter, 'stripe', $stripeMock);
 
             invokePrivateMethod($adapter, 'generateSubscriptionFormUnderLock', [$invoiceModel, stripeCheckoutUrls()]);
@@ -596,7 +610,9 @@ describe('getOrCreateCustomer', function (): void {
         $customerRepo->shouldReceive('findOneByGatewayAndClient')->once()->with(1, 9, true)->andReturn($cached);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->customers = Mockery::mock(); // no expectations - must not be called
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->customers = Mockery::mock(); // no expectations - must not be called
 
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
@@ -627,7 +643,9 @@ describe('getOrCreateCustomer', function (): void {
         $customersMock->shouldReceive('create')->once()->andReturn($customer);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->customers = $customersMock;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->customers = $customersMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $isolatedEm = noOpEntityManagerMock();
@@ -667,7 +685,9 @@ describe('getOrCreateCustomer', function (): void {
         $customersMock->shouldReceive('create')->once()->andReturn($customer);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->customers = $customersMock;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->customers = $customersMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $winningRow = createEntity(PayGatewayCustomer::class, ['external_customer_id' => 'cus_other_request_won']);
@@ -701,7 +721,9 @@ describe('getOrCreateCustomer', function (): void {
         $customersMock->shouldReceive('create')->once()->andReturn($customer);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->customers = $customersMock;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->customers = $customersMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -723,8 +745,10 @@ describe('getOrCreatePriceId', function (): void {
         $productRepo->shouldReceive('findOneByGatewayAndCacheKey')->once()->with(1, $cacheKey)->andReturn($cached);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->products = Mockery::mock(); // no expectations - must not be called
-        $stripeMock->prices = Mockery::mock(); // no expectations - must not be called
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->products = Mockery::mock(); // no expectations - must not be called
+        $stripeMockV1->prices = Mockery::mock(); // no expectations - must not be called
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
@@ -764,8 +788,10 @@ describe('getOrCreatePriceId', function (): void {
         $pricesMock->shouldReceive('create')->once()->andReturn($price);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->products = $productsMock;
-        $stripeMock->prices = $pricesMock;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->products = $productsMock;
+        $stripeMockV1->prices = $pricesMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $isolatedEm = noOpEntityManagerMock();
@@ -813,8 +839,10 @@ describe('getOrCreatePriceId', function (): void {
         $pricesMock->shouldReceive('create')->once()->andReturn($price);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->products = $productsMock;
-        $stripeMock->prices = $pricesMock;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->products = $productsMock;
+        $stripeMockV1->prices = $pricesMock;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $winningRow = createEntity(PayGatewayProduct::class, ['external_price_id' => 'price_other_request_won']);
@@ -961,7 +989,9 @@ describe('Stripe refunds', function (): void {
             ->andReturn((object) ['id' => 're_123']);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->refundPayment('pi_123', 10.50, 'USD', ['invoice_id' => '5']))->toBe('re_123');
@@ -977,7 +1007,9 @@ describe('Stripe refunds', function (): void {
             ->andReturn((object) ['id' => 're_456']);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->refundPayment('ch_123', 1000, 'JPY'))->toBe('re_456');
@@ -994,8 +1026,10 @@ describe('Stripe refunds', function (): void {
             ->andReturn((object) ['id' => 're_789']);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->invoices = $invoices;
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->invoices = $invoices;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->refundPayment('in_123', 20.00, 'USD'))->toBe('re_789');
@@ -1011,7 +1045,9 @@ describe('Stripe refunds', function (): void {
         $refunds->shouldReceive('create')->once()->andThrow(new Stripe\Exception\InvalidRequestException('Already refunded', 400));
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect(fn () => $this->adapter->refundPayment('pi_123', 5.00, 'USD'))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'Stripe refund failed');
@@ -1031,7 +1067,9 @@ describe('listRefundsForTransaction', function (): void {
             ]]);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->listRefundsForTransaction('pi_123', 'USD'))->toBe([
@@ -1048,8 +1086,10 @@ describe('listRefundsForTransaction', function (): void {
         $refunds->shouldReceive('all')->once()->with(['payment_intent' => 'pi_inv', 'limit' => 100])->andReturn((object) ['data' => []]);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->invoices = $invoices;
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->invoices = $invoices;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->listRefundsForTransaction('in_123', 'USD'))->toBe([]);
@@ -1074,8 +1114,10 @@ describe('resolveRefundTargetForStripeInvoice', function (): void {
             ->andReturn((object) ['id' => 're_1']);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->invoices = $invoices;
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->invoices = $invoices;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->refundPayment('in_456', 20.00, 'USD'))->toBe('re_1');
@@ -1096,8 +1138,10 @@ describe('resolveRefundTargetForStripeInvoice', function (): void {
             ->andReturn((object) ['id' => 're_2']);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->invoices = $invoices;
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->invoices = $invoices;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->refundPayment('in_789', 20.00, 'USD'))->toBe('re_2');
@@ -1124,8 +1168,10 @@ describe('resolveRefundTargetForStripeInvoice', function (): void {
             ->andReturn((object) ['id' => 're_3']);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->invoices = $invoices;
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->invoices = $invoices;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->refundPayment('in_321', 20.00, 'USD'))->toBe('re_3');
@@ -1150,8 +1196,10 @@ describe('resolveRefundTargetForStripeInvoice', function (): void {
             ->andReturn((object) ['id' => 're_4']);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->invoices = $invoices;
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->invoices = $invoices;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect($this->adapter->refundPayment('in_654', 20.00, 'USD'))->toBe('re_4');
@@ -1168,7 +1216,9 @@ describe('resolveRefundTargetForStripeInvoice', function (): void {
         ]);
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->invoices = $invoices;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->invoices = $invoices;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect(fn (): string => $this->adapter->refundPayment('in_987', 20.00, 'USD'))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'has no refundable payment');
@@ -1186,7 +1236,9 @@ describe('refund idempotency keys', function (): void {
         });
 
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->refunds = $refunds;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->refunds = $refunds;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         $base = ['invoice_id' => '5', 'gateway_id' => '1'];
@@ -1273,7 +1325,9 @@ describe('saved cards', function (): void {
         $paymentIntents->shouldReceive('create')->once()->andThrow($decline);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->paymentIntents = $paymentIntents;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->paymentIntents = $paymentIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1308,7 +1362,9 @@ describe('saved cards', function (): void {
         $paymentIntents->shouldReceive('create')->once()->andReturn(Stripe\PaymentIntent::constructFrom(['id' => 'pi_action', 'status' => 'requires_action']));
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->paymentIntents = $paymentIntents;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->paymentIntents = $paymentIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1358,7 +1414,9 @@ describe('saved cards', function (): void {
             ->andReturn(Stripe\PaymentIntent::constructFrom(['id' => 'pi_ok', 'status' => 'succeeded']));
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->paymentIntents = $paymentIntents;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->paymentIntents = $paymentIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1401,7 +1459,9 @@ describe('card management', function (): void {
         ]]));
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->customers = $methods;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->customers = $methods;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1427,7 +1487,9 @@ describe('card management', function (): void {
             && $params['payment_method_types'] === ['card']))->andReturn(Stripe\SetupIntent::constructFrom(['client_secret' => 'secret_x']));
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->setupIntents = $setupIntents;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->setupIntents = $setupIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1449,7 +1511,9 @@ describe('card management', function (): void {
         ]));
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->setupIntents = $setupIntents;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->setupIntents = $setupIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1472,7 +1536,9 @@ describe('card management', function (): void {
         );
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->paymentMethods = $paymentMethods;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->paymentMethods = $paymentMethods;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1498,7 +1564,9 @@ describe('card management', function (): void {
         $paymentMethods->shouldReceive('detach')->once()->with('pm_gone', []);
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->paymentMethods = $paymentMethods;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->paymentMethods = $paymentMethods;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $em = Mockery::mock(EntityManagerInterface::class);
@@ -1527,7 +1595,9 @@ describe('card management', function (): void {
         );
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->paymentIntents = $paymentIntents;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->paymentIntents = $paymentIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1567,7 +1637,9 @@ describe('card management', function (): void {
         );
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->paymentMethods = $paymentMethods;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->paymentMethods = $paymentMethods;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $em = Mockery::mock(EntityManagerInterface::class);
@@ -1651,7 +1723,9 @@ describe('bank debits', function (): void {
         $setupIntents->shouldReceive('create')->once()->with(Mockery::on(fn (array $params): bool => $params['payment_method_types'] === ['card']))->andReturn(Stripe\SetupIntent::constructFrom(['client_secret' => 'secret_card']));
 
         $stripeMock = Mockery::mock(StripeClient::class);
-        $stripeMock->setupIntents = $setupIntents;
+        $stripeMockV1 = Mockery::mock();
+        $stripeMock->v1 = $stripeMockV1;
+        $stripeMockV1->setupIntents = $setupIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripeMock);
 
         $di = container();
@@ -1676,7 +1750,9 @@ test('Stripe recovery inspects without confirming and validates invoice and gate
         'metadata' => (object) ['invoice_id' => $invoiceId, 'gateway_id' => $gatewayId],
     ]);
     $stripe = Mockery::mock(StripeClient::class);
-    $stripe->paymentIntents = $intents;
+    $stripeV1 = Mockery::mock();
+    $stripe->v1 = $stripeV1;
+    $stripeV1->paymentIntents = $intents;
     setPrivateProperty($this->adapter, 'stripe', $stripe);
     if ($expected === 'reject') {
         expect(fn () => $this->adapter->inspectPayment('pi_recovery', 21))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
@@ -1707,7 +1783,9 @@ test('webhook save choice excludes its own transaction but preserves later card 
         'card' => ['brand' => 'visa', 'last4' => '4242', 'exp_month' => 12, 'exp_year' => 2030],
     ]));
     $stripe = Mockery::mock(StripeClient::class);
-    $stripe->paymentMethods = $methods;
+    $stripeV1 = Mockery::mock();
+    $stripe->v1 = $stripeV1;
+    $stripeV1->paymentMethods = $methods;
     setPrivateProperty($this->adapter, 'stripe', $stripe);
     $em = Mockery::mock(EntityManagerInterface::class);
     $em->shouldReceive('getRepository')->with(PayGatewayCustomer::class)->andReturn($customers);
@@ -1768,7 +1846,9 @@ describe('Gateway checkout', function (): void {
         $intents = Mockery::mock();
         $intents->shouldReceive('create')->once()->andReturn((object) ['id' => 'pi_checkout', 'client_secret' => 'pi_checkout_secret']);
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->paymentIntents = $intents;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->paymentIntents = $intents;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         $checkout = $this->adapter->checkout(new FOSSBilling\Core\Extension\Contract\Payment\CheckoutRequest(
@@ -1825,7 +1905,9 @@ describe('Gateway checkout', function (): void {
         $setupIntents = Mockery::mock();
         $setupIntents->shouldReceive('create')->once()->andReturn((object) ['id' => 'seti_sub', 'client_secret' => 'seti_sub_secret']);
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->setupIntents = $setupIntents;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->setupIntents = $setupIntents;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         $checkout = $this->adapter->checkout(new FOSSBilling\Core\Extension\Contract\Payment\CheckoutRequest(
@@ -1953,7 +2035,9 @@ describe('Gateway webhook classification', function (): void {
         $intents = Mockery::mock();
         $intents->shouldReceive('retrieve')->once()->with('pi_return', [])->andReturn($intent);
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->paymentIntents = $intents;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->paymentIntents = $intents;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         $result = $this->adapter->handleWebhook(new FOSSBilling\Core\Extension\Contract\Payment\WebhookRequest(
@@ -1974,7 +2058,9 @@ describe('Gateway webhook classification', function (): void {
         $intents = Mockery::mock();
         $intents->shouldReceive('retrieve')->once()->with('pi_failed', [])->andReturn($intent);
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->paymentIntents = $intents;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->paymentIntents = $intents;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         expect(fn () => $this->adapter->handleWebhook(new FOSSBilling\Core\Extension\Contract\Payment\WebhookRequest(
@@ -1996,8 +2082,10 @@ describe('Gateway webhook classification', function (): void {
         $subscriptions = Mockery::mock();
         $subscriptions->shouldReceive('create')->once()->andReturn($subscription);
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->setupIntents = $setupIntents;
-        $stripe->subscriptions = $subscriptions;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->setupIntents = $setupIntents;
+        $stripeV1->subscriptions = $subscriptions;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         $result = $this->adapter->handleWebhook(new FOSSBilling\Core\Extension\Contract\Payment\WebhookRequest(
@@ -2033,7 +2121,9 @@ describe('Gateway webhook classification', function (): void {
         $subscriptions = Mockery::mock();
         $subscriptions->shouldReceive('retrieve')->once()->with('sub_renew', [])->andReturn($subscription);
         $stripe = Mockery::mock(StripeClient::class);
-        $stripe->subscriptions = $subscriptions;
+        $stripeV1 = Mockery::mock();
+        $stripe->v1 = $stripeV1;
+        $stripeV1->subscriptions = $subscriptions;
         setPrivateProperty($this->adapter, 'stripe', $stripe);
 
         $rawBody = json_encode([

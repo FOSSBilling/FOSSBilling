@@ -23,6 +23,11 @@ class Netearthone extends \FOSSBilling\Extension\Registrar\Resellerclub\Reseller
         }
     }
 
+    protected function getRegistrarName(): string
+    {
+        return 'NetEarthOne';
+    }
+
     #[\Override]
     public static function getConfig(): array
     {

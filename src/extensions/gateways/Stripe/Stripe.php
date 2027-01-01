@@ -315,7 +315,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $gatewayId = (int) ($this->config['gateway_id'] ?? 0);
 
         if (isset($query['payment_intent'])) {
-            $intent = $this->stripe->paymentIntents->retrieve((string) $query['payment_intent'], []);
+            $intent = $this->stripe->v1->paymentIntents->retrieve((string) $query['payment_intent'], []);
             $this->assertIntentOwnership($intent, $gatewayId, 'payment_intent');
 
             if ($intent->status !== 'succeeded') {
@@ -333,7 +333,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             )];
         }
 
-        $setupIntent = $this->stripe->setupIntents->retrieve((string) $query['setup_intent'], []);
+        $setupIntent = $this->stripe->v1->setupIntents->retrieve((string) $query['setup_intent'], []);
         $targets = $this->setupIntentTargets($setupIntent, $gatewayId);
         if ($setupIntent->status !== 'succeeded') {
             throw new PaymentException('The Stripe setup did not complete (:status).', [':status' => (string) ($setupIntent->status ?? 'unknown')]);
@@ -396,7 +396,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         );
 
         try {
-            return $this->stripe->subscriptions->create([
+            return $this->stripe->v1->subscriptions->create([
                 'customer' => $customerId,
                 'items' => [['price' => $priceId]],
                 'default_payment_method' => $setupIntent->payment_method,
@@ -414,7 +414,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             // The setup_intent.succeeded webhook raced this return flow with
             // the same idempotency key: look the winner up instead of failing.
             if ($e->getStripeCode() === 'idempotency_key_in_use') {
-                foreach ($this->stripe->subscriptions->search(['query' => "metadata['invoice_id']:'" . $invoiceId . "'"], [])->data ?? [] as $existing) {
+                foreach ($this->stripe->v1->subscriptions->search(['query' => "metadata['invoice_id']:'" . $invoiceId . "'"], [])->data ?? [] as $existing) {
                     if ((string) ($existing->metadata->gateway_id ?? '') === (string) $gatewayId) {
                         return $existing;
                     }
@@ -569,7 +569,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         }
 
         try {
-            $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+            $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
         } catch (\Stripe\Exception\ApiErrorException $e) {
             throw $this->asRetryableOrThrow($e);
         }
@@ -655,7 +655,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         // answers with a retryable failure instead of acknowledging.
         $subscriptionId = $stripeObject->subscription ?? $this->extractSubscriptionId($stripeObject);
         if (is_string($subscriptionId) && $subscriptionId !== '') {
-            $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+            $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
             $owner = $subscription->metadata->gateway_id ?? null;
 
             return is_numeric($owner) && (int) $owner === $gatewayId;
@@ -666,22 +666,22 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
 
     public function cancelSubscription(string $subscriptionId): void
     {
-        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
         if ($subscription->status === \Stripe\Subscription::STATUS_CANCELED) {
             return;
         }
 
-        $this->stripe->subscriptions->cancel($subscriptionId, []);
+        $this->stripe->v1->subscriptions->cancel($subscriptionId, []);
     }
 
     public function cancelSubscriptionAtPeriodEnd(string $subscriptionId): void
     {
-        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
         if ($subscription->status === \Stripe\Subscription::STATUS_CANCELED || ($subscription->cancel_at_period_end ?? false)) {
             return;
         }
 
-        $this->stripe->subscriptions->update($subscriptionId, ['cancel_at_period_end' => true]);
+        $this->stripe->v1->subscriptions->update($subscriptionId, ['cancel_at_period_end' => true]);
     }
 
     public static function supportsRefunds(): bool
@@ -723,7 +723,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $idempotencyKey = 'refund_' . hash('sha256', implode('|', [$txnId, (string) $minorUnits, strtoupper($currency), json_encode($params['metadata'])]));
 
         try {
-            $refund = $this->stripe->refunds->create($params, ['idempotency_key' => $idempotencyKey]);
+            $refund = $this->stripe->v1->refunds->create($params, ['idempotency_key' => $idempotencyKey]);
         } catch (\Stripe\Exception\ApiErrorException $e) {
             $this->debugLog('Stripe refund failed for ' . $txnId . ': ' . $e->getMessage());
 
@@ -754,7 +754,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $cursors = [];
         while (true) {
             try {
-                $refunds = $this->stripe->refunds->all($filter);
+                $refunds = $this->stripe->v1->refunds->all($filter);
             } catch (\Stripe\Exception\ApiErrorException $e) {
                 throw new PaymentException('Could not list Stripe refunds: :error', [':error' => $e->getMessage()]);
             }
@@ -822,7 +822,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             // Newer Stripe API versions only populate the payments list, so
             // expand it; legacy payment_intent/charge fields are checked first
             // for accounts that still return them.
-            $stripeInvoice = $this->stripe->invoices->retrieve($stripeInvoiceId, ['expand' => ['payments']]);
+            $stripeInvoice = $this->stripe->v1->invoices->retrieve($stripeInvoiceId, ['expand' => ['payments']]);
         } catch (\Stripe\Exception\ApiErrorException $e) {
             throw new PaymentException('Could not load the Stripe invoice :invoice: :error', [':invoice' => $stripeInvoiceId, ':error' => $e->getMessage()]);
         }
@@ -949,7 +949,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         if (!str_starts_with($reference, 'pi_')) {
             return ['state' => 'unknown', 'reference' => $reference];
         }
-        $intent = $this->stripe->paymentIntents->retrieve($reference, []);
+        $intent = $this->stripe->v1->paymentIntents->retrieve($reference, []);
         if ($intent->id !== $reference || (string) ($intent->metadata->invoice_id ?? '') !== (string) $invoiceId
             || (string) ($intent->metadata->gateway_id ?? '') !== (string) $this->gatewayId()) {
             throw new PaymentException('Payment does not belong to this invoice and gateway');
@@ -1006,7 +1006,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
 
     public function getSubscriptionStatus(string $subscriptionId): string
     {
-        $subscription = $this->stripe->subscriptions->retrieve($subscriptionId, []);
+        $subscription = $this->stripe->v1->subscriptions->retrieve($subscriptionId, []);
 
         return in_array($subscription->status, ['canceled', 'incomplete_expired'], true)
             ? 'canceled'
@@ -1051,7 +1051,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             }
 
             try {
-                return $this->stripe->invoices->retrieve($paymentObject->invoice, []);
+                return $this->stripe->v1->invoices->retrieve($paymentObject->invoice, []);
             } catch (\Stripe\Exception\ApiErrorException $e) {
                 throw $this->asRetryableOrThrow($e);
             }
@@ -1164,7 +1164,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $validatedEmail = filter_var($invoice->getBuyerEmail(), FILTER_VALIDATE_EMAIL);
 
         if ($validatedEmail !== false) {
-            $customers = $this->stripe->customers->search([
+            $customers = $this->stripe->v1->customers->search([
                 'query' => "email:'" . $this->escapeStripeSearchValue($validatedEmail) . "'",
                 'limit' => 1,
             ]);
@@ -1174,7 +1174,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             }
         }
 
-        return $this->stripe->customers->create([
+        return $this->stripe->v1->customers->create([
             'email' => $invoice->getBuyerEmail(),
             'name' => trim($invoice->getBuyerFirstName() . ' ' . $invoice->getBuyerLastName()),
             'address' => [
@@ -1296,7 +1296,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         ];
 
         try {
-            $intent = $this->stripe->paymentIntents->create($params, ['idempotency_key' => sprintf('saved_card_invoice_%d_%s_%s', $invoice->getId(), $attempt, hash('sha256', json_encode($params, JSON_THROW_ON_ERROR)))]);
+            $intent = $this->stripe->v1->paymentIntents->create($params, ['idempotency_key' => sprintf('saved_card_invoice_%d_%s_%s', $invoice->getId(), $attempt, hash('sha256', json_encode($params, JSON_THROW_ON_ERROR)))]);
         } catch (\Stripe\Exception\CardException $e) {
             throw new \FOSSBilling\Core\Exception\InformationException('The card was declined: :reason', [':reason' => $e->getMessage()]);
         }
@@ -1319,13 +1319,13 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         $default = $this->savedCard($clientId)['payment_method'] ?? '';
         $cards = [];
         foreach ($this->methodTypes($clientId) as $type) {
-            foreach ($this->stripe->customers->allPaymentMethods($customerId, ['type' => $type, 'limit' => 20])->data as $method) {
+            foreach ($this->stripe->v1->customers->allPaymentMethods($customerId, ['type' => $type, 'limit' => 20])->data as $method) {
                 $cards[] = ['id' => $method->id, 'card' => $this->cardLabel($method), 'default' => $method->id === $default];
             }
         }
         // A bank account saved before saved bank accounts was turned off still pays: it stays listed, so the client can remove it.
         if ($default !== '' && !in_array($default, array_column($cards, 'id'), true)) {
-            $method = $this->stripe->paymentMethods->retrieve($default, []);
+            $method = $this->stripe->v1->paymentMethods->retrieve($default, []);
             if ($method->customer === $customerId) {
                 $cards[] = ['id' => $method->id, 'card' => $this->cardLabel($method), 'default' => true];
             }
@@ -1363,14 +1363,14 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         ];
 
         try {
-            $intent = $this->stripe->setupIntents->create($params);
+            $intent = $this->stripe->v1->setupIntents->create($params);
         } catch (\Stripe\Exception\InvalidRequestException $e) {
             if ($params['payment_method_types'] === ['card']) {
                 throw $e;
             }
             // The bank debit is not turned on in the Stripe dashboard: cards only.
             $this->di['logger']->warning('Stripe: {method} is not available, saving cards only: {message}', ['method' => $params['payment_method_types'][1], 'message' => $e->getMessage()]);
-            $intent = $this->stripe->setupIntents->create(['payment_method_types' => ['card']] + $params);
+            $intent = $this->stripe->v1->setupIntents->create(['payment_method_types' => ['card']] + $params);
         }
 
         return ['client_secret' => $intent->client_secret, 'pub_key' => $this->testMode() ? $this->config['test_pub_key'] : $this->config['pub_key']];
@@ -1379,7 +1379,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     /** After the page confirmed a setup: keeps its card, the default one when the client has none. */
     public function cardAdded(int $clientId, string $setupIntentId): void
     {
-        $intent = $this->stripe->setupIntents->retrieve($setupIntentId, []);
+        $intent = $this->stripe->v1->setupIntents->retrieve($setupIntentId, []);
         $customerId = $this->ownedCustomer($clientId);
         if (!in_array($intent->status, ['succeeded', 'processing'], true) || $customerId === null || $intent->customer !== $customerId || empty($intent->payment_method)) {
             throw new \FOSSBilling\Core\Exception\InformationException('The payment method was not saved. Please try again.');
@@ -1398,7 +1398,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     public function cardRemove(int $clientId, string $paymentMethodId): void
     {
         $this->clientMethod($clientId, $paymentMethodId);
-        $this->stripe->paymentMethods->detach($paymentMethodId, []);
+        $this->stripe->v1->paymentMethods->detach($paymentMethodId, []);
         $row = $this->di['em']->getRepository(PayGatewayCustomer::class)->findOneByGatewayAndClient($this->gatewayId(), $clientId, $this->testMode());
         if ($row instanceof PayGatewayCustomer && $row->getDefaultPaymentMethod() === $paymentMethodId) {
             $row->setDefaultPaymentMethod(null);
@@ -1430,10 +1430,10 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             if ($customerId === null) {
                 continue;
             }
-            $customer = $this->stripe->customers->retrieve($customerId, []);
+            $customer = $this->stripe->v1->customers->retrieve($customerId, []);
             $default = $customer->invoice_settings->default_payment_method ?? null;
             $method = is_string($default) ? $default : ($default->id ?? null);
-            $method ??= $this->stripe->customers->allPaymentMethods($customerId, ['type' => 'card', 'limit' => 1])->data[0]->id ?? null;
+            $method ??= $this->stripe->v1->customers->allPaymentMethods($customerId, ['type' => 'card', 'limit' => 1])->data[0]->id ?? null;
             if ($method !== null) {
                 ++$found;
             }
@@ -1445,7 +1445,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     /** The client's "Save this card" choice (and "Use this card for automatic payments") on invoice $invoiceId's card form, set on the payment before it is confirmed. */
     public function cardSaveChoice(int $clientId, int $invoiceId, string $paymentIntentId, bool $save, bool $makeDefault): void
     {
-        $intent = $this->stripe->paymentIntents->retrieve($paymentIntentId, []);
+        $intent = $this->stripe->v1->paymentIntents->retrieve($paymentIntentId, []);
         $customerId = $this->ownedCustomer($clientId);
         if (($intent->metadata['invoice_id'] ?? null) !== (string) $invoiceId || ($intent->metadata['gateway_id'] ?? null) !== (string) $this->gatewayId()
             || $customerId === null || $intent->customer !== $customerId
@@ -1453,7 +1453,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             throw new \FOSSBilling\Core\Exception\InformationException('This payment cannot be changed. Reload the page and try again.');
         }
         // The metadata only the server sets tells rememberPaidCard() to make the paid card the automatic one.
-        $this->stripe->paymentIntents->update($paymentIntentId, ['payment_method_options' => ['card' => ['setup_future_usage' => $save ? 'off_session' : '']], 'metadata' => ['make_default' => $makeDefault ? '1' : '']]);
+        $this->stripe->v1->paymentIntents->update($paymentIntentId, ['payment_method_options' => ['card' => ['setup_future_usage' => $save ? 'off_session' : '']], 'metadata' => ['make_default' => $makeDefault ? '1' : '']]);
     }
 
     /** A successful payment the client chose to save the card with: keeps the card (default when none, or when the client chose it). */
@@ -1485,7 +1485,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     /** Keeps a card as the client's default: always with $makeDefault, else only when there is none. */
     private function rememberCard(int $clientId, string $paymentMethodId, bool $makeDefault): void
     {
-        $method = $this->stripe->paymentMethods->retrieve($paymentMethodId, []);
+        $method = $this->stripe->v1->paymentMethods->retrieve($paymentMethodId, []);
         // A method Stripe did not save (paid with another way than the card the client chose to save) cannot be charged later.
         if ($method->customer !== $this->ownedCustomer($clientId)) {
             return;
@@ -1508,7 +1508,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
     private function clientMethod(int $clientId, string $paymentMethodId): void
     {
         $customerId = $this->ownedCustomer($clientId);
-        $method = $customerId === null ? null : $this->stripe->paymentMethods->retrieve($paymentMethodId, []);
+        $method = $customerId === null ? null : $this->stripe->v1->paymentMethods->retrieve($paymentMethodId, []);
         if ($method === null || $method->customer !== $customerId) {
             throw new \FOSSBilling\Core\Exception\InformationException('Payment method not found.');
         }
@@ -1544,7 +1544,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         if (!$client instanceof Client) {
             throw new \FOSSBilling\Core\Exception\InformationException('Client not found');
         }
-        $customerId = $this->stripe->customers->create([
+        $customerId = $this->stripe->v1->customers->create([
             'email' => $client->getEmail(),
             'name' => trim($client->getFirstName() . ' ' . $client->getLastName()),
             'metadata' => ['client_id' => (string) $clientId],
@@ -1675,14 +1675,14 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
      */
     private function resolvePriceFromStripe(string $productName, int $amount, string $currency, array $recurring, Invoice $invoice): array
     {
-        $products = $this->stripe->products->search([
+        $products = $this->stripe->v1->products->search([
             'query' => "name:'" . $this->escapeStripeSearchValue($productName) . "'",
             'limit' => 1,
         ]);
 
         $product = count($products->data) > 0
             ? $products->data[0]
-            : $this->stripe->products->create([
+            : $this->stripe->v1->products->create([
                 'name' => $productName,
                 'description' => $this->getInvoiceTitle($invoice),
             ]);
@@ -1691,7 +1691,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
         // 'recurring', so the match below must also compare interval_count explicitly -
         // otherwise a monthly price could be reused for a quarterly/yearly one with the
         // same unit_amount.
-        $prices = $this->stripe->prices->all([
+        $prices = $this->stripe->v1->prices->all([
             'product' => $product->id,
             'recurring' => ['interval' => $recurring['interval']],
             'currency' => $currency,
@@ -1704,7 +1704,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             }
         }
 
-        $price = $this->stripe->prices->create([
+        $price = $this->stripe->v1->prices->create([
             'product' => $product->id,
             'unit_amount' => $amount,
             'currency' => $currency,
@@ -1777,7 +1777,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             try {
                 $customerId = $this->clientCustomer((int) $invoice->getClientId());
                 $autoCard = $this->savedCard((int) $invoice->getClientId());
-                $customerSession = $this->stripe->customerSessions->create([
+                $customerSession = $this->stripe->v1->customerSessions->create([
                     'customer' => $customerId,
                     'components' => ['payment_element' => ['enabled' => true, 'features' => [
                         'payment_method_redisplay' => 'enabled',
@@ -1802,7 +1802,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             $this->config['gateway_id'],
             hash('sha256', json_encode($intentParams, JSON_THROW_ON_ERROR))
         );
-        $intent = $this->stripe->paymentIntents->create($intentParams, ['idempotency_key' => $idempotencyKey]);
+        $intent = $this->stripe->v1->paymentIntents->create($intentParams, ['idempotency_key' => $idempotencyKey]);
 
         $pubKey = ($this->config['test_mode']) ? $this->config['test_pub_key'] : $this->config['pub_key'];
 
@@ -1974,7 +1974,7 @@ class Stripe implements \FOSSBilling\Core\Container\InjectionAwareInterface, \FO
             $this->config['gateway_id'],
             hash('sha256', json_encode($setupIntentParams, JSON_THROW_ON_ERROR))
         );
-        $setupIntent = $this->stripe->setupIntents->create($setupIntentParams, ['idempotency_key' => $idempotencyKey]);
+        $setupIntent = $this->stripe->v1->setupIntents->create($setupIntentParams, ['idempotency_key' => $idempotencyKey]);
 
         $pubKey = ($this->config['test_mode']) ? $this->config['test_pub_key'] : $this->config['pub_key'];
 

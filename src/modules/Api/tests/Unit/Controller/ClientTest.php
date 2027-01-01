@@ -458,19 +458,19 @@ test('authenticated internal errors keep their details for debugging', function 
 test('tryCall only reports unexpected failures to Sentry', function (Throwable $error, bool $shouldReport): void {
     [$controller] = createFailingController($error, 'admin');
 
-    $previousHub = Sentry\SentrySdk::getCurrentHub();
-    $hub = Mockery::mock(Sentry\State\HubInterface::class);
+    $previousClient = Sentry\SentrySdk::getGlobalScope()->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
     if ($shouldReport) {
-        $hub->shouldReceive('captureException')->once()->with($error, null)->andReturn(null);
+        $client->shouldReceive('captureException')->once()->with($error, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
     } else {
-        $hub->shouldNotReceive('captureException');
+        $client->shouldNotReceive('captureException');
     }
-    Sentry\SentrySdk::setCurrentHub($hub);
+    Sentry\SentrySdk::getGlobalScope()->setClient($client);
 
     try {
         invokeTryCall($controller, 'admin', 'email', 'template_update', []);
     } finally {
-        Sentry\SentrySdk::setCurrentHub($previousHub);
+        Sentry\SentrySdk::getGlobalScope()->setClient($previousClient);
     }
 
     expect($controller->renderedException)->toBe($error);

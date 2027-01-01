@@ -65,7 +65,7 @@ class Guest extends \FOSSBilling\Core\Api\AbstractApi
         $slug = $data['slug'] ?? null;
 
         $service = $this->getService();
-        if ($id) {
+        if ($id !== null && $id !== '') {
             $model = $service->findOneActiveById((int) $id);
         } else {
             $model = $service->findOneActiveBySlug($slug);

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension\Registrar\Internetbs;
 
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 class Internetbs extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
@@ -340,14 +340,13 @@ class Internetbs extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterA
             $response = $client->request('POST', $this->_getApiUrl() . $command, [
                 'body' => $params,
             ]);
-        } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Core\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
-            $this->getLog()->error($e->getMessage());
+            $data = $response->getContent();
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $this->redactSecrets($error->getMessage()));
+            $placeholders = [':action:' => $command, ':type:' => 'Internetbs'];
 
-            throw $e;
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
-
-        $data = $response->getContent();
 
         return $this->_parseResult($data);
     }

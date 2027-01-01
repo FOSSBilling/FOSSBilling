@@ -18,8 +18,10 @@ declare(strict_types=1);
  */
 
 use Box\Mod\Client\Entity\Client;
+use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\Transaction;
+use Box\Mod\Invoice\Exception\RetryableCallbackException;
 use FOSSBilling\Core\Doctrine\NamedLock;
 
 class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\InjectionAwareInterface, FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards
@@ -77,6 +79,11 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
                 'balance' => ['radio', ['label' => __trans('PayPal balance on the dashboard:'), 'multiOptions' => $onOff]],
             ],
         ];
+    }
+
+    public static function getReconciledPaymentReceiptType(?string $providerStatus): ?string
+    {
+        return $providerStatus === 'Completed' ? 'PayPal' : null;
     }
 
     public function gatewayId(): int
@@ -424,6 +431,23 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
     /** A payment as PayPal reports it: recorded on transaction $id and applied to its invoice once. */
     private function recordPayment($api_admin, int $id, string $txnId): void
     {
+        $em = $this->di['em'];
+        $receipts = $em->getRepository(ClientBalance::class);
+        $receipt = $receipts->findOneBy(['gatewayReceiptKey' => hash('sha256', $this->gatewayId() . ':' . $txnId)]);
+        $ownerId = $receipt?->getGatewayTransactionId();
+        if ($ownerId !== null && $ownerId !== $id) {
+            if ($receipts->findOneBy(['gatewayTransactionId' => $id]) instanceof ClientBalance) {
+                throw new Payment_Exception('PayPal receipt is already linked to a different payment');
+            }
+            $duplicate = $em->find(Transaction::class, $id);
+            if ($duplicate instanceof Transaction) {
+                $em->remove($duplicate);
+                $em->flush();
+            }
+
+            return;
+        }
+
         $payment = $this->call('GetTransactionDetails', ['TRANSACTIONID' => $txnId]);
         if (!$this->ok($payment)) {
             throw new Payment_Exception('PayPal payment :id was not found: :error', [':id' => $txnId, ':error' => $this->error($payment)]);
@@ -443,8 +467,14 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
         $asked = isset($match[2]) && hash_equals($this->askedSignature((int) $match[1], $match[2], $this->moneyFormat($amount, $currency), $currency), $match[3]) ? $match[2] : '';
         $row = ['invoice_id' => $invoice->getId(), 'txn_id' => $txnId, 'type' => 'paypal_nvp', 'amount' => $amount, 'currency' => $currency, 'updated_at' => date('Y-m-d H:i:s')];
         if (in_array($status, ['Pending', 'In-Progress'], true)) {
-            // No other charge or reminder until PayPal settles the payment.
-            $api_admin->invoice_transaction_update($row + ['id' => $id, 'txn_status' => 'processing', 'status' => Transaction::STATUS_RECEIVED, 'error' => 'PayPal is holding the payment: ' . ($payment['PENDINGREASON'] ?? 'pending')]);
+            $this->di['em']->wrapInTransaction(function () use ($api_admin, $row, $id, $payment, $invoice): void {
+                $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
+                if ($this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
+                    throw new RetryableCallbackException('PayPal payment cannot be recorded while an order deletion is in progress for this invoice');
+                }
+                // No other charge or reminder until PayPal settles the payment.
+                $api_admin->invoice_transaction_update($row + ['id' => $id, 'txn_status' => 'processing', 'status' => Transaction::STATUS_RECEIVED, 'error' => 'PayPal is holding the payment: ' . ($payment['PENDINGREASON'] ?? 'pending')]);
+            });
 
             return;
         }
@@ -481,8 +511,6 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
 
             return;
         }
-        $service = $this->di['mod_service']('Invoice');
-        $due = $service->getBalanceDue($invoice);
         if (strtoupper($currency) !== strtoupper((string) $invoice->getCurrency())) {
             if (strtoupper($currency) !== $this->convertTo()) {
                 throw new Payment_Exception('PayPal payment :id is in :currency, the invoice in :invoice', [':id' => $txnId, ':currency' => $currency, ':invoice' => $invoice->getCurrency()]);
@@ -492,13 +520,12 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
             $amount = $asked !== '' ? (float) $asked : round($this->convert($amount, $currency, (string) $invoice->getCurrency()), 2);
             $row = ['amount' => $amount, 'currency' => (string) $invoice->getCurrency(), 'note' => 'PayPal: ' . $paid . ' ' . $currency . '.'] + $row;
         }
-        $service->validatePaymentAmount($amount, $due);
         $api_admin->invoice_transaction_update($row + ['id' => $id, 'txn_status' => 'processing']);
         $payment = $this->di['em']->getRepository(Transaction::class)->find($id);
         if (!$payment instanceof Transaction) {
             throw new Payment_Exception('Transaction not found');
         }
-        $service->settleClearingPayment($invoice, $payment, $payment, 'PayPal');
+        $this->di['mod_service']('Invoice')->settleClearingPayment($invoice, $payment, $payment, 'PayPal');
     }
 
     /**

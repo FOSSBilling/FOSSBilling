@@ -16,7 +16,7 @@ namespace FOSSBilling\Extension\Registrar\Resellerclub;
  */
 
 use Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface;
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 class Resellerclub extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
@@ -78,6 +78,11 @@ class Resellerclub extends \FOSSBilling\Core\Extension\Contract\Registrar\Adapte
         ];
     }
 
+    protected function getRegistrarName(): string
+    {
+        return 'ResellerClub';
+    }
+
     public function isDomainAvailable(\FOSSBilling\Core\Extension\Contract\Registrar\Domain $domain): bool
     {
         $sld = strtolower((string) $domain->getSld());
@@ -94,7 +99,7 @@ class Resellerclub extends \FOSSBilling\Core\Extension\Contract\Registrar\Adapte
         // the response is keyed by domain name, but the casing of that key isn't guaranteed to match what we sent
         $result = array_change_key_case((array) $result, CASE_LOWER);
         if (!isset($result[$domainName]['status'])) {
-            $placeholders = [':action:' => 'domains/available', ':type:' => 'ResellerClub'];
+            $placeholders = [':action:' => 'domains/available', ':type:' => $this->getRegistrarName()];
 
             throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
@@ -411,7 +416,7 @@ class Resellerclub extends \FOSSBilling\Core\Extension\Contract\Registrar\Adapte
         ];
         $data = $this->_makeRequest('domains/details', $params);
         if (!isset($data['domsecret'])) {
-            $placeholders = [':action:' => __trans('get the transfer code'), ':type:' => 'ResellerClub'];
+            $placeholders = [':action:' => __trans('get the transfer code'), ':type:' => $this->getRegistrarName()];
 
             throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
@@ -632,11 +637,11 @@ class Resellerclub extends \FOSSBilling\Core\Extension\Contract\Registrar\Adapte
                 $this->getLog()->debug('API REQUEST: ' . $callUrl . '?' . $this->_formatParams($this->_redactAuthParams($params)));
             }
             $this->getLog()->info('API RESULT: ' . $result->getContent(false));
-        } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Core\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
-            $this->getLog()->error($e->getMessage());
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $this->redactSecrets($error->getMessage()));
+            $placeholders = [':action:' => $url, ':type:' => $this->getRegistrarName()];
 
-            throw $e;
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         $content = $result->getContent(false);
@@ -662,29 +667,29 @@ class Resellerclub extends \FOSSBilling\Core\Extension\Contract\Registrar\Adapte
             // A 2xx response with a non-JSON body (e.g. an HTML error/rate-limit/WAF page) - see #4220 for the same class of issue.
             // Symfony's exception message embeds the full request URL, which for a GET request includes
             // auth-userid/api-key in the query string - never log or surface that, log a fixed message instead.
-            $this->getLog()->error("ResellerClub API response for {$url} could not be decoded as JSON.");
-            $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
+            $this->getLog()->error($this->getRegistrarName() . " API response for {$url} could not be decoded as JSON.");
+            $placeholders = [':action:' => $url, ':type:' => $this->getRegistrarName()];
 
             throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         if (isset($json['status']) && $json['status'] == 'ERROR') {
-            $this->getLog()->error('ResellerClub error: ' . $json['message']);
-            $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
+            $this->getLog()->error($this->getRegistrarName() . ' error: ' . $json['message']);
+            $placeholders = [':action:' => $url, ':type:' => $this->getRegistrarName()];
 
             throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         if (isset($json['status']) && $json['status'] == 'error') {
-            $this->getLog()->error('ResellerClub error: ' . $json['error']);
-            $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
+            $this->getLog()->error($this->getRegistrarName() . ' error: ' . $json['error']);
+            $placeholders = [':action:' => $url, ':type:' => $this->getRegistrarName()];
 
             throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
 
         if (isset($json['status']) && $json['status'] == 'Failed') {
-            $this->getLog()->error('ResellerClub error: ' . $json['actionstatusdesc']);
-            $placeholders = [':action:' => $url, ':type:' => 'ResellerClub'];
+            $this->getLog()->error($this->getRegistrarName() . ' error: ' . $json['actionstatusdesc']);
+            $placeholders = [':action:' => $url, ':type:' => $this->getRegistrarName()];
 
             throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }

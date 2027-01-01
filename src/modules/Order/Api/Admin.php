@@ -18,6 +18,7 @@ namespace Box\Mod\Order\Api;
 use Box\Mod\Client\Entity\Client as ClientEntity;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Repository\OrderRepository;
+use Box\Mod\Staff\Entity\Admin as StaffAdmin;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Exception\InformationException;
 use FOSSBilling\Core\Pagination\Options;
@@ -26,13 +27,13 @@ use Symfony\Component\HttpFoundation\Response;
 
 class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
-    private ?OrderRepository $orderRepository = null;
-
     protected function getOrderRepository(): OrderRepository
     {
-        $this->orderRepository ??= $this->getDi()['em']->getRepository(Order::class);
-
-        return $this->orderRepository;
+        // Fetch through the current manager on every call: a deletion in
+        // this request can replace the manager, and a cached repository
+        // would keep loading targets through the closed one. Doctrine
+        // caches repositories within each manager.
+        return $this->getDi()['em']->getRepository(Order::class);
     }
 
     /**
@@ -312,14 +313,15 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
         $delete_addons = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['delete_addons'] ?? false);
         $forceDelete = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['force_delete'] ?? false);
 
-        if ($delete_addons) {
-            $list = $this->getService()->getOrderAddonsList($order);
-            foreach ($list as $addon) {
-                $this->getService()->deleteFromOrder($addon, $forceDelete);
-            }
+        $addons = $delete_addons ? $this->getService()->getOrderAddonsList($order) : [];
+
+        $staffActor = $this->identity instanceof StaffAdmin ? $this->identity : true;
+
+        if ($addons !== []) {
+            return $this->getService()->deleteFromOrderSet([...$addons, $order], $forceDelete, $staffActor);
         }
 
-        return $this->getService()->deleteFromOrder($order, $forceDelete);
+        return $this->getService()->deleteFromOrder($order, $forceDelete, $staffActor);
     }
 
     /**
@@ -369,7 +371,7 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     {
         $this->checkPermissions('order', 'manage');
 
-        return $this->getService()->batchCancelUnpaid();
+        return $this->getService()->batchCancelUnpaid($this->identity instanceof StaffAdmin ? $this->identity : null);
     }
 
     /**

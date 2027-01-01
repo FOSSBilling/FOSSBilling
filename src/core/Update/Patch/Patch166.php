@@ -18,14 +18,13 @@ class Patch166 implements PatchInterface
 {
     public function apply(Patcher $patcher): void
     {
-        // Paying from account credit is core functionality now
-        // (client/invoice/pay_with_credit), not a payment gateway. Delete any
-        // pay_gateway row left behind by installs that had the pseudo-gateway
-        // enabled, and remove its obsolete bundle directory if one exists.
-        // Both operations are idempotent on rerun.
-        $patcher->executeSql('DELETE FROM pay_gateway WHERE gateway = :gateway', ['gateway' => 'ClientBalance']);
+        // The Stripe and PayPalEmail adapters moved to self-contained bundles
+        // under src/extensions/gateways. Updates extract archives over the
+        // existing installation, so the superseded PSR-0 adapter files need
+        // explicit cleanup while user-owned data remains untouched.
         $patcher->executeFileActions([
-            Path::join(PATH_EXTENSIONS, 'gateways', 'ClientBalance') => 'unlink',
+            Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'Stripe.php') => 'unlink',
+            Path::join(PATH_LIBRARY, 'Payment', 'Adapter', 'PayPalEmail.php') => 'unlink',
         ]);
     }
 }

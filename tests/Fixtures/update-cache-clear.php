@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use FOSSBilling\Core\Update\Updater;
+use Symfony\Component\Filesystem\Exception\IOException;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -25,6 +26,13 @@ $filesystem->dumpFile(PATH_CONFIG, '<?php return [];');
 $content = $scenario === 'extraction_failure' ? 'invalid zip' : Tests\Helpers\zipArchive(['updated.txt' => 'updated']);
 if ($scenario === 'protected_runtime') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/.update-runtime.lock' => 'must not replace']);
+}
+if (in_array($scenario, ['uploads_creation_failure', 'uploads_write_failure', 'uploads_rename_failure'], true)) {
+    $filesystem->remove(PATH_DATA . '/uploads');
+    if ($scenario === 'uploads_creation_failure') {
+        $filesystem->dumpFile(PATH_DATA . '/uploads', 'blocks directory creation');
+    }
+    $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'data/uploads/index.html' => 'uploads']);
 }
 if ($scenario === 'partial_extraction') {
     $content = Tests\Helpers\zipArchive(['updated.txt' => 'updated', 'blocked.txt' => 'cannot replace symlink']);
@@ -68,7 +76,29 @@ $finalization = new class {
     }
 };
 $di = new Pimple\Container();
-$di['filesystem'] = $filesystem;
+$di['filesystem'] = new class($scenario) extends Filesystem {
+    public function __construct(private readonly string $scenario)
+    {
+    }
+
+    public function tempnam(string $dir, string $prefix, string $suffix = ''): string
+    {
+        if ($this->scenario === 'uploads_write_failure' && $dir === PATH_ROOT . '/data/uploads' && is_dir($dir)) {
+            throw new IOException('Cannot create files in the uploads directory.');
+        }
+
+        return parent::tempnam($dir, $prefix, $suffix);
+    }
+
+    public function rename(string $origin, string $target, bool $overwrite = false): void
+    {
+        if ($this->scenario === 'uploads_rename_failure' && $target === PATH_ROOT . '/data/uploads/index.html') {
+            throw new IOException('Cannot install the uploads index.');
+        }
+
+        parent::rename($origin, $target, $overwrite);
+    }
+};
 $di['update_finalization'] = $finalization;
 $di['update_readiness'] = new class {
     public function check(): array

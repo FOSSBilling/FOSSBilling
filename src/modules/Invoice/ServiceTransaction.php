@@ -25,6 +25,7 @@ use Box\Mod\Invoice\Event\BeforeAdminTransactionUpdateEvent;
 use Box\Mod\Invoice\Repository\TransactionRepository;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
 use FOSSBilling\Core\Doctrine\NamedLock;
 use FOSSBilling\Core\Doctrine\RowLock;
 use FOSSBilling\Core\Exception\InformationException;
@@ -39,6 +40,11 @@ use FOSSBilling\Core\Payment\ProcessingFence;
 class ServiceTransaction implements InjectionAwareInterface
 {
     private const int PROCESSING_RECOVERY_TIMEOUT = 300;
+
+    private const string COMPLETION_READY = '(gateway_completion_state IN ('
+        . Transaction::GATEWAY_COMPLETION_PENDING . ', ' . Transaction::GATEWAY_SETTLEMENT_PENDING . ')'
+        . ' OR (gateway_completion_state IN (' . Transaction::GATEWAY_COMPLETION_RUNNING . ', ' . Transaction::GATEWAY_SETTLEMENT_RUNNING . ')'
+        . ' AND (updated_at IS NULL OR updated_at <= ?)))';
 
     /** @var list<string> */
     private const array CREATE_EVENT_INPUT_FIELDS = [
@@ -61,6 +67,18 @@ class ServiceTransaction implements InjectionAwareInterface
         // Another service can replace a closed entity manager during recovery.
         // Repositories belong to their manager and must not outlive it.
         return $this->di['em']->getRepository(Transaction::class);
+    }
+
+    protected function resetEntityManager(): void
+    {
+        $connection = $this->di['em']->getConnection();
+        unset($this->di['em']);
+        $this->di['em'] = $this->createEntityManager($connection);
+    }
+
+    protected function createEntityManager(?\Doctrine\DBAL\Connection $connection = null): \Doctrine\ORM\EntityManagerInterface
+    {
+        return EntityManagerFactory::create($connection);
     }
 
     public function getDi(): ?\Pimple\Container
@@ -91,9 +109,22 @@ class ServiceTransaction implements InjectionAwareInterface
             try {
                 $this->preProcessTransaction($model);
             } catch (\Throwable $exception) {
-                // A displaced worker must stop, and a closed manager cannot
-                // safely claim more work for this batch.
-                if ($exception instanceof OwnershipLost || !$this->di['em']->isOpen()) {
+                if ($exception instanceof OwnershipLost) {
+                    break;
+                }
+                if ($exception instanceof Exception\RetryableCallbackException) {
+                    // Expected temporary refusal (e.g. a deletion hold): the
+                    // transaction was restored to RECEIVED for a later run.
+                    // Rebuild the manager if the guard closed it and move on,
+                    // so this row cannot starve older rows in this run.
+                    if (!$this->di['em']->isOpen()) {
+                        $this->resetEntityManager();
+                    }
+
+                    continue;
+                }
+                // A closed manager cannot safely claim more work for this batch.
+                if (!$this->di['em']->isOpen()) {
                     break;
                 }
             }
@@ -122,26 +153,42 @@ class ServiceTransaction implements InjectionAwareInterface
                 && array_diff(array_keys($data), ['id', 'note', 'error', 'error_code']) !== []) {
                 throw new InformationException('Release the interrupted transaction before editing payment fields.');
             }
-            if ($status === Transaction::STATUS_PROCESSED || $status !== $model->getStatus()) {
+            $receiptBacked = $this->hasGatewayReceipt($model);
+            if ($status === Transaction::STATUS_PROCESSED || $status !== $model->getStatus() || $receiptBacked) {
                 $em->refresh($model);
             }
 
-            return $this->applyUpdate($model, $data);
+            return $this->applyUpdate($model, $data, $receiptBacked);
         });
         $this->di['event_dispatcher']->dispatch(new AfterAdminTransactionUpdateEvent((int) $model->getId()));
 
         return $updated;
     }
 
-    private function applyUpdate(Transaction $model, array $data): bool
+    private function hasGatewayReceipt(Transaction $model): bool
+    {
+        $id = (int) $model->getId();
+        if ($id <= 0) {
+            return false;
+        }
+
+        return $this->di['em']->getConnection()->fetchOne(
+            'SELECT 1 FROM client_balance WHERE gateway_transaction_id = ? AND gateway_receipt_key IS NOT NULL LIMIT 1',
+            [$id],
+        ) !== false;
+    }
+
+    private function applyUpdate(Transaction $model, array $data, bool $receiptBacked = false): bool
     {
         $transactionId = (int) $model->getId();
         $this->di['event_dispatcher']->dispatch(new BeforeAdminTransactionUpdateEvent($transactionId));
 
-        // A processed transaction records money that already moved. Its
-        // history fields are frozen; only operational annotations (note,
-        // error, error code) may still be edited.
-        if ($model->getStatus() === Transaction::STATUS_PROCESSED) {
+        // A processed transaction, or one with a linked verified gateway
+        // receipt, records money that already moved. Its history fields are
+        // frozen; only operational annotations (note, error, error code) may
+        // still be edited, so a deferred receipt stays bound to its invoice
+        // and amount until settlement completes.
+        if ($model->getStatus() === Transaction::STATUS_PROCESSED || $receiptBacked) {
             $this->assertNoProcessedHistoryChange($model, $data);
         }
 
@@ -752,16 +799,16 @@ class ServiceTransaction implements InjectionAwareInterface
     {
         // `transaction` is a reserved word (bare use is a syntax error on SQLite): quote it.
         $table = $this->di['em']->getConnection()->quoteSingleIdentifier('transaction');
-        $sql = "SELECT m.*
-                FROM {$table} as m
-                WHERE m.status = :received_status
-                    OR (m.status = :processed_status AND (m.gateway_completion_state = 1 OR (m.gateway_completion_state = 2 AND (m.updated_at IS NULL OR m.updated_at <= :completion_retry_after))))
-                ORDER BY m.id DESC";
+        $ready = self::COMPLETION_READY;
+        $sql = "SELECT *
+                FROM {$table}
+                WHERE status = ? OR (status = ? AND {$ready})
+                ORDER BY id DESC";
 
         return $this->di['em']->getConnection()->fetchAllAssociative($sql, [
-            'received_status' => Transaction::STATUS_RECEIVED,
-            'processed_status' => Transaction::STATUS_PROCESSED,
-            'completion_retry_after' => $this->getProcessingRecoveryThreshold(),
+            Transaction::STATUS_RECEIVED,
+            Transaction::STATUS_PROCESSED,
+            $this->getProcessingRecoveryThreshold(),
         ]);
     }
 
@@ -776,8 +823,20 @@ class ServiceTransaction implements InjectionAwareInterface
         $connection = $this->di['em']->getConnection();
         $table = $connection->quoteSingleIdentifier('transaction');
         $token = bin2hex(random_bytes(16));
+        $ready = self::COMPLETION_READY;
+        $settlementPending = Transaction::GATEWAY_SETTLEMENT_PENDING;
+        $settlementRunning = Transaction::GATEWAY_SETTLEMENT_RUNNING;
+        $completionRunning = Transaction::GATEWAY_COMPLETION_RUNNING;
         $affectedRows = $connection->executeStatement(
-            "UPDATE {$table} SET gateway_completion_state = CASE WHEN status = 'processed' THEN 2 ELSE gateway_completion_state END, status = CASE WHEN status = 'processed' THEN status ELSE ? END, updated_at = ?, processing_token = ? WHERE id = ? AND (status IN (?, ?, ?) OR (status = 'processed' AND (gateway_completion_state = 1 OR (gateway_completion_state = 2 AND (updated_at IS NULL OR updated_at <= ?)))))",
+            "UPDATE {$table}
+             SET gateway_completion_state = CASE
+                 WHEN status <> 'processed' THEN gateway_completion_state
+                 WHEN gateway_completion_state IN ({$settlementPending}, {$settlementRunning}) THEN {$settlementRunning}
+                 ELSE {$completionRunning}
+             END,
+                 status = CASE WHEN status = 'processed' THEN status ELSE ? END,
+                 updated_at = ?, processing_token = ?
+             WHERE id = ? AND (status IN (?, ?, ?) OR (status = 'processed' AND {$ready}))",
             [Transaction::STATUS_PROCESSING, date('Y-m-d H:i:s'), $token, $id, Transaction::STATUS_RECEIVED, Transaction::STATUS_ERROR, Transaction::STATUS_APPROVED, $this->getProcessingRecoveryThreshold()]
         );
 
@@ -842,7 +901,8 @@ class ServiceTransaction implements InjectionAwareInterface
                     || $model->getAmount() === null || (float) $credit['amount'] <= 0 || round((float) $credit['amount'], 2) !== round((float) $model->getAmount(), 2) || $credit['type'] !== $type) {
                     throw new InformationException('The wallet credit must match this invoice client, payment amount and gateway credit type.');
                 }
-                if ($model->getGateway()->getGateway() !== 'Custom' && str_starts_with(PaymentCredit::reference($model, []), 'transaction:')) {
+                $reference = PaymentCredit::reference($model, []);
+                if ($model->getGateway()->getGateway() !== 'Custom' && ($reference === '' || str_starts_with($reference, 'transaction:'))) {
                     throw new InformationException('Record the verified gateway payment reference in the transaction details before linking a wallet credit.');
                 }
                 $key = PaymentCredit::forTransaction($model, ['type' => $type]);
@@ -854,7 +914,6 @@ class ServiceTransaction implements InjectionAwareInterface
                 }
                 $receiptFields = ['payment_key' => $key];
                 if ($model->getGateway()->getGateway() !== 'Custom') {
-                    $reference = PaymentCredit::reference($model, []);
                     $receiptFields['gateway_receipt_key'] = hash('sha256', $model->getGateway()->getId() . ':' . $reference);
                     $receiptFields['gateway_transaction_id'] = $id;
                     if ($credit['gateway_receipt_key'] !== null && !hash_equals($credit['gateway_receipt_key'], $receiptFields['gateway_receipt_key'])) {
@@ -863,7 +922,21 @@ class ServiceTransaction implements InjectionAwareInterface
                 }
                 $db->update('client_balance', $receiptFields, ['id' => $creditId]);
             }
-            $model->setProcessingToken(null)->setCreditRecoveryState($noCredit ? 1 : 2)->setStatus(Transaction::STATUS_ERROR);
+            $model->setProcessingToken(null)->setCreditRecoveryState($noCredit ? 1 : Transaction::WALLET_CREDIT_LINKED);
+            if (ServicePayGateway::getReconciledPaymentReceiptType($model) !== null) {
+                $invoice = $model->getInvoice();
+                $client = $em->find(Client::class, (int) $invoice?->getClientId());
+                $currency = (string) $model->getCurrency();
+                if (!$client instanceof Client || $currency === ''
+                    || strcasecmp($currency, (string) $client->getCurrency()) !== 0
+                    || strcasecmp($currency, (string) $invoice?->getCurrency()) !== 0) {
+                    throw new InformationException('The wallet credit currency must match the transaction and invoice.');
+                }
+                // Reserve the already received funds as soon as staff links them.
+                $model->setStatus(Transaction::STATUS_PROCESSED)->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+            } else {
+                $model->setStatus(Transaction::STATUS_ERROR);
+            }
             $model->setNote(trim($model->getNote() . "\nStaff #{$staffId} reconciled wallet credit " . ($noCredit ? 'absence' : '#' . $creditId) . ': ' . mb_substr($note, 0, 1000)));
             $model->setError('Wallet history reconciled. Process the existing gateway payment to finish settlement.');
             $model->setUpdatedAt(new \DateTimeImmutable());
@@ -907,8 +980,16 @@ class ServiceTransaction implements InjectionAwareInterface
         $db = $this->di['em']->getConnection();
         $table = $db->quoteSingleIdentifier('transaction');
         $retryable = $e instanceof Exception\RetryableCallbackException;
+        $settlementPending = Transaction::GATEWAY_SETTLEMENT_PENDING;
+        $settlementRunning = Transaction::GATEWAY_SETTLEMENT_RUNNING;
+        $completionPending = Transaction::GATEWAY_COMPLETION_PENDING;
         $updated = $db->executeStatement(
-            "UPDATE {$table} SET gateway_completion_state = CASE WHEN status = 'processed' THEN 1 ELSE gateway_completion_state END,"
+            "UPDATE {$table}
+             SET gateway_completion_state = CASE
+                 WHEN status <> 'processed' THEN gateway_completion_state
+                 WHEN gateway_completion_state IN ({$settlementPending}, {$settlementRunning}) THEN {$settlementPending}
+                 ELSE {$completionPending}
+             END,"
             . ($retryable
                 ? " status = CASE WHEN status = 'processing' THEN 'received' ELSE status END,"
                 : " status = CASE WHEN status = 'processed' THEN status ELSE 'error' END,")
@@ -971,6 +1052,13 @@ class ServiceTransaction implements InjectionAwareInterface
                 if ($tx->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
                     $this->di['mod_service']('Invoice')->completeGatewayPayment($tx);
                 }
+
+                return true;
+            }
+
+            if ($tx->getStatus() === Transaction::STATUS_PROCESSING && ServicePayGateway::getReconciledPaymentReceiptType($tx) !== null) {
+                // Older reconciliations linked the credit but left the row unprocessed.
+                $this->di['mod_service']('Invoice')->completeGatewayPayment($tx);
 
                 return true;
             }

@@ -339,11 +339,18 @@ class Service implements InjectionAwareInterface
     {
         $service = $this->getProductModuleService($product);
 
-        // Strip client-supplied keys the product-type service hasn't declared
-        // as client-settable, preventing mass-assignment of admin-controlled
-        // fields (e.g. hosting_plan_id, server_id) via the cart/add_item endpoint.
+        // Strip client-supplied keys the product-type service hasn't declared as
+        // client-settable and that aren't order-form fields, preventing
+        // mass-assignment of admin-controlled fields (e.g. hosting_plan_id,
+        // server_id) via the cart/add_item endpoint. Order-form fields also
+        // cannot reopen admin-controlled product config keys, including
+        // service-read keys that are absent from the stored product config.
         if (method_exists($service, 'clientSettableConfigKeys')) {
-            $config = $this->stripUnauthorizedConfigKeys($config, $service->clientSettableConfigKeys());
+            $allowedKeys = array_merge(
+                $service->clientSettableConfigKeys(),
+                array_diff($this->getOrderFormFieldNames($product), $this->getAdminControlledConfigKeys($product, $service))
+            );
+            $config = $this->stripUnauthorizedConfigKeys($config, $allowedKeys);
         }
 
         if (method_exists($service, 'attachOrderConfig')) {
@@ -359,6 +366,113 @@ class Service implements InjectionAwareInterface
         }
 
         return $config;
+    }
+
+    /**
+     * Names of the fields of the order form attached to the product. Clients fill
+     * these in when ordering, so they are client-settable for any product type.
+     *
+     * @return list<string>
+     */
+    private function getOrderFormFieldNames(Product $product): array
+    {
+        return $this->getFormFieldNames($product->getFormId());
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getFormFieldNames(?int $formId): array
+    {
+        if (!$formId) {
+            return [];
+        }
+
+        try {
+            $form = $this->di['mod_service']('formbuilder')->getForm($formId);
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
+            return [];
+        }
+
+        return array_values(array_filter(array_map(
+            fn (array $field): mixed => $field['name'] ?? null,
+            $form['fields'] ?? []
+        ), is_string(...)));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getAdminControlledConfigKeys(Product $product, object $service): array
+    {
+        $keys = array_map(strval(...), array_keys($product->getConfig() ?? []));
+        if (method_exists($service, 'adminControlledConfigKeys')) {
+            $keys = array_merge($keys, $service->adminControlledConfigKeys());
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * Reject an attached order form whose fields collide with admin-controlled
+     * product config keys, since those answers would be stripped at cart time.
+     *
+     * @throws \FOSSBilling\Core\Exception\InformationException
+     */
+    public function assertOrderFormFieldsCompatible(Product $product): void
+    {
+        $formId = $product->getFormId();
+        if (!$formId) {
+            return;
+        }
+
+        $conflicts = $this->findConflictingFormFieldNames($product, $this->getFormFieldNames((int) $formId));
+        if ($conflicts !== []) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Order form fields conflict with product configuration keys: :fields', [':fields' => implode(', ', $conflicts)]);
+        }
+    }
+
+    /**
+     * Reject a form field name that collides with an admin-controlled config
+     * key of any product currently using the form.
+     *
+     * @throws \FOSSBilling\Core\Exception\InformationException
+     */
+    public function assertFormFieldNameCompatible(int $formId, string $fieldName): void
+    {
+        $products = $this->getProductRepository()->findBy(['formId' => $formId]);
+
+        foreach ($products as $product) {
+            if (!$product instanceof Product) {
+                continue;
+            }
+
+            if ($this->findConflictingFormFieldNames($product, [$fieldName]) === []) {
+                continue;
+            }
+
+            throw new \FOSSBilling\Core\Exception\InformationException('Field name ":field" conflicts with a configuration key of product ":product".', [':field' => $fieldName, ':product' => (string) $product->getTitle()]);
+        }
+    }
+
+    /**
+     * @param list<string> $fieldNames
+     *
+     * @return list<string>
+     */
+    private function findConflictingFormFieldNames(Product $product, array $fieldNames, ?object $service = null): array
+    {
+        $type = $product->getType();
+        if ($type === null || $type === '') {
+            return [];
+        }
+
+        $service ??= $this->getProductModuleService($product);
+        if (!method_exists($service, 'clientSettableConfigKeys')) {
+            return [];
+        }
+
+        return array_values(array_intersect($fieldNames, $this->getAdminControlledConfigKeys($product, $service)));
     }
 
     /**
@@ -545,6 +659,8 @@ class Service implements InjectionAwareInterface
         $model->setPlugin($data['plugin'] ?? $model->getPlugin());
         $model->setUpdatedAt(new \DateTimeImmutable());
 
+        $this->assertOrderFormFieldsCompatible($model);
+
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated product #{model_id} configuration', ['model_id' => $model->getId()]);
@@ -595,6 +711,7 @@ class Service implements InjectionAwareInterface
 
         $model->setConfig($config);
         $model->setUpdatedAt(new \DateTimeImmutable());
+        $this->assertOrderFormFieldsCompatible($model);
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated product #{model_id} configuration', ['model_id' => $model->getId()]);
@@ -2231,6 +2348,9 @@ class Service implements InjectionAwareInterface
         string $status = PromoRedemption::STATUS_COMMITTED,
     ): int {
         $redemption = $this->newPromoRedemption($promo, $client, $order, $invoice, $phase, $discountAmount, $currency, $createdAt, $status);
+        // Callers of this method add a price discount only; they never
+        // waive a setup fee, so the snapshot must not claim one.
+        $redemption->setFreeSetup(false);
         $this->di['em']->persist($redemption);
         $this->di['em']->flush();
 
@@ -2537,10 +2657,12 @@ class Service implements InjectionAwareInterface
 
     private function generateUniqueProductSlug(string $title): string
     {
-        $slug = \FOSSBilling\Core\Utils\Str::slug($title);
+        $baseSlug = \FOSSBilling\Core\Utils\Str::slug($title);
+        $slug = $baseSlug;
 
         while ($this->getProductRepository()->findOneBy(['slug' => $slug]) instanceof Product) {
-            $slug = \FOSSBilling\Core\Utils\Str::slug($title) . '-' . random_int(1, 9999);
+            $suffix = '-' . random_int(1, 9999);
+            $slug = rtrim(substr($baseSlug, 0, 255 - strlen($suffix)), '-') . $suffix;
         }
 
         return $slug;
@@ -2822,9 +2944,11 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Release the selected reservations and decrement their checkout usage counts.
+     *
      * @param list<PromoRedemption> $redemptions
      */
-    private function releasePromoRedemptions(array $redemptions, string $reason): void
+    public function releasePromoRedemptions(array $redemptions, string $reason): void
     {
         if ($redemptions === []) {
             return;
@@ -2856,6 +2980,26 @@ class Service implements InjectionAwareInterface
         $this->di['em']->flush();
     }
 
+    /**
+     * Whether the promotion's free-setup benefit applies to this order at
+     * checkout time, based on product and period applicability rather than
+     * the promotion's global flag alone.
+     */
+    private function isFreeSetupApplicableToOrder(Promo $promo, ?Order $order): bool
+    {
+        if (!$promo->isFreeSetup()) {
+            return false;
+        }
+
+        if ($order === null || $order->getProductId() === null) {
+            return $promo->isFreeSetup();
+        }
+
+        $product = $this->findProductById($order->getProductId());
+
+        return $this->isPromoApplicableToProduct($promo, $product, $order->getConfig() ?? []);
+    }
+
     private function newPromoRedemption(
         Promo $promo,
         Client $client,
@@ -2880,7 +3024,9 @@ class Service implements InjectionAwareInterface
             ->setPhase($phase)
             ->setStatus($status)
             ->setDiscountAmount($discountAmount)
-            ->setCurrency($currency);
+            ->setCurrency($currency)
+            ->setRequiredProductIds($this->getPromoRequiredProducts($promo))
+            ->setFreeSetup($this->isFreeSetupApplicableToOrder($promo, $order));
         $redemption->setCreatedAt($dateTime);
         $redemption->setUpdatedAt(clone $dateTime);
         if ($status === PromoRedemption::STATUS_COMMITTED) {
@@ -3378,6 +3524,69 @@ class Service implements InjectionAwareInterface
     public function hasFreeDomainRenewal(int $orderId): bool
     {
         return $this->freeDomainRenewalUntil($orderId) !== null;
+    }
+
+    /**
+     * Whether the hosting order supplied the free-domain offer behind the
+     * domain order's initial discount: same checkout group and matching
+     * domain config. Offer settings are deliberately not re-checked,
+     * because the discount was granted under the settings in effect at
+     * checkout; later edits to the offer must not orphan it. Unlike the
+     * renewal check this also does not require a paid hosting term,
+     * because at checkout both orders are still pending on their invoice.
+     */
+    public function isFreeDomainDiscountSource(Order $domainOrder, Order $hostingOrder): bool
+    {
+        $domainConfig = $domainOrder->getConfig() ?? [];
+        $action = $domainConfig['action'] ?? null;
+        if (!in_array($action, ['register', 'transfer'], true)) {
+            return false;
+        }
+
+        $groupId = $domainOrder->getGroupId();
+        $hostingGroupId = $hostingOrder->getGroupId();
+        if ($groupId === null || $groupId === '' || $hostingGroupId === null || $hostingGroupId === '') {
+            return false;
+        }
+
+        if ($groupId !== $hostingGroupId) {
+            // Pre-stamping carts gave bundled rows separate groups (see
+            // Cart's resolveFamilyGroupId); they still share the cart id
+            // prefix, unlike unrelated families from different carts.
+            // Per-order creation seconds are not compared: checkout
+            // persists each order separately, so a valid pair can cross
+            // a second boundary.
+            if ((int) $domainOrder->getClientId() !== (int) $hostingOrder->getClientId()) {
+                return false;
+            }
+
+            if (!preg_match('/^(\d+)_\d+$/', $groupId, $domainMatch) || !preg_match('/^(\d+)_\d+$/', $hostingGroupId, $hostingMatch) || $domainMatch[1] !== $hostingMatch[1]) {
+                return false;
+            }
+        }
+
+        $sld = (string) ($domainConfig[$action . '_sld'] ?? '');
+        $tld = (string) ($domainConfig[$action . '_tld'] ?? '');
+        if ($sld === '' || $tld === '') {
+            return false;
+        }
+
+        $domainProduct = $domainOrder->getProductId() !== null ? $this->getProductRepository()->find($domainOrder->getProductId()) : null;
+        if (!$domainProduct instanceof Product || $domainProduct->getType() !== self::DOMAIN) {
+            return false;
+        }
+
+        $hostingProduct = $hostingOrder->getProductId() !== null ? $this->getProductRepository()->find($hostingOrder->getProductId()) : null;
+        if (!$hostingProduct instanceof Product || $hostingProduct->getType() !== self::HOSTING) {
+            return false;
+        }
+
+        $hostingConfig = $hostingOrder->getConfig() ?? [];
+        $domain = $hostingConfig['domain'] ?? null;
+
+        return is_array($domain) && ($domain['action'] ?? null) === $action
+            && (string) ($domain[$action . '_sld'] ?? '') === $sld
+            && (string) ($domain[$action . '_tld'] ?? '') === $tld;
     }
 
     private function isDomainActionNameSet(array $item, string $actionName): bool

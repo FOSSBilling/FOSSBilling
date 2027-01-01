@@ -803,6 +803,22 @@ class ServicePayGateway implements InjectionAwareInterface
         }
     }
 
+    /** Receipt type when the adapter can settle a staff-linked wallet credit locally. */
+    public static function getReconciledPaymentReceiptType(Transaction $transaction): ?string
+    {
+        $code = $transaction->getGateway()?->getGateway();
+        if ($transaction->getCreditRecoveryState() !== Transaction::WALLET_CREDIT_LINKED || $code === null || $code === '') {
+            return null;
+        }
+        // This decision needs saved payment history only, even if gateway credentials are missing.
+        $class = "Payment_Adapter_{$code}";
+        if (!class_exists($class) || !is_callable([$class, 'getReconciledPaymentReceiptType'])) {
+            return null;
+        }
+
+        return $class::getReconciledPaymentReceiptType($transaction->getTxnStatus());
+    }
+
     public function getPaymentAdapter(PayGateway $pg, ?Invoice $model = null, $optional = []): object
     {
         $config = $this->secretCodec()->reveal($pg->getConfig() ?? []);

@@ -459,7 +459,7 @@ describe('PayPal subscription IPN handling', function (): void {
             $updates[] = $data;
             foreach (['type' => 'setType', 'txn_id' => 'setTxnId', 'txn_status' => 'setTxnStatus', 'amount' => 'setAmount', 'currency' => 'setCurrency', 'status' => 'setStatus'] as $key => $setter) {
                 if (isset($data[$key])) {
-                    $receipt->$setter((string) $data[$key]);
+                    $receipt->{$setter}((string) $data[$key]);
                 }
             }
 

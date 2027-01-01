@@ -1432,6 +1432,69 @@ test('setConfig sets extension config', function (): void {
         ->and($events[1][1])->toBeTrue();
 });
 
+test('setConfig rejects mod_email configuration with a local custom DSN', function (string $ext): void {
+    $data = [
+        'ext' => $ext,
+        'mailer' => 'custom',
+        'custom_dsn' => 'sendmail://default?command=/bin/sh%20-t',
+    ];
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('hasManagePermission')
+        ->with($ext)
+        ->once()
+        ->andReturn(null);
+
+    $em = extensionBuildEm();
+    $em->shouldNotReceive('persist');
+    $em->shouldNotReceive('flush');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(static fn (string $module): object => $module === 'email'
+        ? new Box\Mod\Email\Service()
+        : Mockery::mock()->shouldIgnoreMissing());
+    $serviceMock->setDi($di);
+
+    expect(fn () => $serviceMock->setConfig($data))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'the custom DSN must use one of the following schemes');
+})->with(['mod_email', 'MOD_email']);
+
+test('setConfig stores mod_email configuration after module validation passes', function (): void {
+    $data = [
+        'ext' => 'mod_email',
+        'mailer' => 'custom',
+        'custom_dsn' => 'null://null',
+    ];
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('hasManagePermission')
+        ->with('mod_email')
+        ->once()
+        ->andReturn(null);
+
+    $metaRepo = Mockery::mock(ExtensionMetaRepository::class);
+    $metaRepo->shouldReceive('findOneByExtensionAndScope')
+        ->once()
+        ->with('mod_email', 'config')
+        ->andReturn(null);
+
+    $em = extensionBuildEm(null, $metaRepo);
+    $em->shouldReceive('persist')->once();
+    $em->shouldReceive('flush')->once();
+
+    $di = container();
+    $di['em'] = $em;
+    $di['crypt'] = Tests\Helpers\cryptMock();
+    $di['cache'] = new Symfony\Component\Cache\Adapter\ArrayAdapter();
+    $di['mod_service'] = $di->protect(static fn (string $module): object => $module === 'email'
+        ? new Box\Mod\Email\Service()
+        : Mockery::mock()->shouldIgnoreMissing());
+    $serviceMock->setDi($di);
+
+    expect($serviceMock->setConfig($data))->toBeTrue();
+});
+
 test('hasManagePermission denies access when module does not declare manage_settings', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldAllowMockingProtectedMethods();

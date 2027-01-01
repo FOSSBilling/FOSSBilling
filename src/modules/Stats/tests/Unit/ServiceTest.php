@@ -575,8 +575,8 @@ test('stats date filters fall back to defaults on unparsable input', function ()
 
     $service->setDi($di);
 
-    $expectedFrom = date('Y-m-d', strtotime('-1 month'));
-    $expectedTo = date('Y-m-d', strtotime('+1 day'));
+    $expectedFrom = date('Y-m-d 00:00:00', strtotime('-1 month'));
+    $expectedTo = date('Y-m-d 00:00:00', strtotime('+1 day'));
 
     foreach ([
         ['date_from' => 'garbage!!!', 'date_to' => ['2026-01-15']],

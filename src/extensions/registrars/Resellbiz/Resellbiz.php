@@ -23,6 +23,11 @@ class Resellbiz extends \FOSSBilling\Extension\Registrar\Resellerclub\Resellercl
         }
     }
 
+    protected function getRegistrarName(): string
+    {
+        return 'Resell.biz';
+    }
+
     #[\Override]
     public static function getConfig(): array
     {

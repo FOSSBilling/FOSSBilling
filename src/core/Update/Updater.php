@@ -456,13 +456,13 @@ class Updater implements InjectionAwareInterface
 
                     // Extract latest version archive on top of the current version.
                     try {
-                        (new ZipExtractor())->extract($archiveFile, PATH_ROOT, static function (string $entryName): void {
+                        (new ZipExtractor($this->filesystem))->extract($archiveFile, PATH_ROOT, static function (string $entryName): void {
                             if (!self::isSafeArchiveEntry($entryName)) {
                                 throw new BaseException('The update archive contains an unsafe file path and cannot be extracted.');
                             }
                         }, beforeWrite: function (): void {
                             $this->filesystem->dumpFile(PATH_ROOT . '/' . RuntimeLock::EXTRACTION_MARKER_FILENAME, 'Core update extraction has started. Remove only after restoring a complete verified release.');
-                        });
+                        }, prepareFile: 'data/uploads/index.html');
                     } catch (\RuntimeException $e) {
                         $this->di['logger']->withChannel('update')->error($e->getMessage());
 
@@ -546,10 +546,17 @@ class Updater implements InjectionAwareInterface
 
         // A release must never replace live lock inodes, finalization state,
         // or an installation's configuration and encryption key.
-        return !in_array($canonical, [
+        foreach ([
             '.update-lock', RuntimeLock::FILENAME, RuntimeLock::EXTRACTION_MARKER_FILENAME,
+            RuntimeLock::ROOT_FILENAME, RuntimeLock::LOCATION_MARKER,
             'data/update-finalization.lock', 'data/update-finalization.json',
             'config.php', 'config.old.php',
-        ], true);
+        ] as $protectedPath) {
+            if ($canonical === $protectedPath || str_starts_with($canonical, $protectedPath . '/')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

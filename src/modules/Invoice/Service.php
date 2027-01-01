@@ -46,6 +46,7 @@ use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendReminderEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendRemindersEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceUpdateEvent;
 use Box\Mod\Invoice\Event\BeforeInvoiceIsDueEvent;
+use Box\Mod\Invoice\Event\BeforeInvoicePdfRenderEvent;
 use Box\Mod\Invoice\Repository\InvoiceCreditRepository;
 use Box\Mod\Invoice\Repository\InvoiceEventRepository;
 use Box\Mod\Invoice\Repository\InvoiceItemRepository;
@@ -53,6 +54,8 @@ use Box\Mod\Invoice\Repository\InvoiceRepository;
 use Box\Mod\Invoice\Repository\TransactionRepository;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Repository\OrderRepository;
+use Box\Mod\Product\Entity\PromoRedemption;
+use Box\Mod\Staff\Entity\Admin;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Dompdf\Dompdf;
@@ -616,7 +619,7 @@ class Service implements InjectionAwareInterface
         $redemptions = $productService->getPromoRedemptionRepository()->findBy(
             [
                 'invoiceId' => (int) $invoice->getId(),
-                'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                'phase' => PromoRedemption::PHASE_CHECKOUT,
             ],
             ['id' => 'ASC']
         );
@@ -643,7 +646,7 @@ class Service implements InjectionAwareInterface
                 'removable' => false,
             ];
             $grouped[$key]['discount_amount'] += (float) ($redemption->getDiscountAmount() ?? 0);
-            if ($redemption->getStatus() === \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED) {
+            if ($redemption->getStatus() === PromoRedemption::STATUS_RESERVED) {
                 $grouped[$key]['removable'] = true;
             }
         }
@@ -691,6 +694,9 @@ class Service implements InjectionAwareInterface
             if (!$invoiceModel instanceof Invoice) {
                 return;
             }
+            if ($event->suppressCreatedEmail) {
+                return;
+            }
 
             // Deferred delivery records its email checkpoint in the same
             // transaction as the queued message. A later listener failure can
@@ -699,14 +705,50 @@ class Service implements InjectionAwareInterface
                 if ($event->retryOnFailure && ($invoiceModel->getIssueNotificationState() & 4) !== 0) {
                     return;
                 }
+                $notBefore = $invoiceModel->getIssueNotificationNotBefore();
+                if (!$event->ignoreNotBefore && $notBefore !== null && $notBefore > new \DateTimeImmutable()) {
+                    return;
+                }
                 $invoice = $this->toApiArray($invoiceModel, true, null, true);
                 if (($invoice['total'] ?? 0) > 0
                     && ($invoice['status'] ?? null) === Invoice::STATUS_UNPAID
                     && isset($invoice['client']['id'])
                 ) {
-                    $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id']);
+                    $originalHash = $invoiceModel->getHash();
+                    $originalExpiry = $invoiceModel->getHashExpiresAt();
+                    $rotated = false;
+                    if ($this->isHashExpired($invoiceModel)) {
+                        // Throw on policy read failure so the notice stays
+                        // pending and can be retried instead of being
+                        // acknowledged with an unusable link.
+                        $expiration = $this->computeHashExpiration();
+                        $invoiceModel->setHash(bin2hex(random_bytes(random_int(15, 30))));
+                        $invoiceModel->setHashExpiresAt($expiration);
+                        $invoice['hash'] = $invoiceModel->getHash();
+                        $invoice['hash_expires_at'] = DateTimeFormat::format($expiration);
+                        $rotated = true;
+                    }
+                    $extraVars = [
+                        'invoice_url' => $this->di['url']->link('invoice'),
+                    ];
+                    $sent = false;
+
+                    try {
+                        $sent = $this->sendInvoiceEmail($invoiceModel, $invoice, 'mod_invoice_created', (int) $invoice['client']['id'], $extraVars);
+                    } finally {
+                        if ($rotated && !$sent) {
+                            $invoiceModel->setHash($originalHash);
+                            $invoiceModel->setHashExpiresAt($originalExpiry);
+                            if ($this->di['em']->isOpen()) {
+                                $this->di['em']->flush();
+                            }
+                        }
+                    }
+                    if ($rotated && $sent && !$event->retryOnFailure) {
+                        $this->di['em']->persist($invoiceModel);
+                        $this->di['em']->flush();
+                    }
                 }
-                $this->extendInvoiceHashLifetime($invoiceModel);
                 if ($event->retryOnFailure) {
                     $invoiceModel->setIssueNotificationState($invoiceModel->getIssueNotificationState() | 4);
                     $this->di['em']->flush();
@@ -760,7 +802,7 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    private function sendInvoiceEmail(Invoice $invoice, array $invoiceData, string $templateCode, ?int $clientId = null, array $extraVars = []): void
+    private function sendInvoiceEmail(Invoice $invoice, array $invoiceData, string $templateCode, ?int $clientId = null, array $extraVars = []): bool
     {
         $email = [
             'to_client' => $clientId ?? $invoice->getClientId(),
@@ -774,7 +816,7 @@ class Service implements InjectionAwareInterface
             $email['attachment'] = $attachment;
         }
 
-        $this->di['mod_service']('email')->sendTemplate($email);
+        return $this->di['mod_service']('email')->sendTemplate($email) !== false;
     }
 
     /**
@@ -1520,7 +1562,15 @@ class Service implements InjectionAwareInterface
     {
         $gatewayId = isset($data['gateway_id']) && !empty($data['gateway_id']) ? (int) $data['gateway_id'] : $invoice?->getGateway()?->getId() ?? 0;
         if ($gatewayId <= 0) {
-            throw new InformationException('Payment gateway is required when marking an invoice as paid.');
+            // Neither the request nor the invoice names a gateway. When
+            // exactly one gateway is enabled there is nothing to choose
+            // between, so use it instead of failing the request; with zero
+            // or several enabled gateways the choice stays explicit.
+            $enabledGateways = $this->di['em']->getRepository(PayGateway::class)->findEnabledOrderedByIdDesc();
+            if (count($enabledGateways) !== 1) {
+                throw new InformationException('Payment gateway is required when marking an invoice as paid.');
+            }
+            $gatewayId = (int) $enabledGateways[0]->getId();
         }
 
         $payGateway = $this->di['em']->getRepository(PayGateway::class)->find($gatewayId);
@@ -1961,7 +2011,8 @@ class Service implements InjectionAwareInterface
         $renewalBlocked = false;
         $subscriptionHold = null;
         $quoteChanged = false;
-        $issued = $this->di['em']->wrapInTransaction(function () use ($invoice, $data, $renewalOrderIds, $subscriptionOrderId, &$renewalBlocked, &$quoteChanged, &$subscriptionHold): bool {
+        $freshlyIssued = false;
+        $issued = $this->di['em']->wrapInTransaction(function () use ($invoice, $data, $renewalOrderIds, $subscriptionOrderId, &$renewalBlocked, &$quoteChanged, &$subscriptionHold, &$freshlyIssued): bool {
             $this->lockAndRefreshInvoice($invoice);
             if ($subscriptionOrderId !== null && !$this->isSingleOrderRenewal($invoice, $subscriptionOrderId)) {
                 $subscriptionHold = 'The linked invoice is not a single-order subscription renewal.';
@@ -2012,14 +2063,35 @@ class Service implements InjectionAwareInterface
 
             if (!$invoice->isIssued()) {
                 $invoice->setIssueNotificationState(!empty($data['deferred_issue_use_credits']) && !$invoice->isSubscriptionPaymentDraft() ? 1 : 2);
+                if (!empty($data['defer_renewal_notification'])) {
+                    try {
+                        $notBefore = $this->getRenewalInvoiceNotificationNotBefore();
+                        if ($notBefore instanceof \DateTimeImmutable) {
+                            $invoice->setIssueNotificationNotBefore($notBefore);
+                        }
+                    } catch (\Throwable) {
+                        // Keep the policy unresolved rather than treating a read
+                        // failure as an empty setting. The anchor lets a later
+                        // successful read compute the deadline from issuance time.
+                        $invoice->setIssueNotificationNotBefore(new \DateTimeImmutable());
+                        $invoice->setIssueNotificationState($invoice->getIssueNotificationState() | 16);
+                    }
+                } elseif (($data['issue_notification_not_before'] ?? null) instanceof \DateTimeImmutable) {
+                    $invoice->setIssueNotificationNotBefore($data['issue_notification_not_before']);
+                }
+                $freshlyIssued = true;
             }
             $invoice->setIssued(true);
             $this->di['em']->persist($invoice);
             $this->di['em']->flush();
 
             // Commits atomically with the issuance above: a crash can no
-            // longer leave an issued invoice without its journal entry.
+            // longer leave an issued invoice without its journal entry or
+            // with the draft's stale guest-link expiration.
             $this->recordJournalEvent($invoice, InvoiceEvent::TYPE_ISSUED);
+            if ($freshlyIssued) {
+                $this->extendInvoiceHashLifetime($invoice, true, true);
+            }
 
             return true;
         });
@@ -2050,7 +2122,38 @@ class Service implements InjectionAwareInterface
             }
         }
 
-        if (empty($data['defer_issue_event'])) {
+        $notBefore = $invoice->getIssueNotificationNotBefore();
+        $dispatched = false;
+        if ($notBefore !== null) {
+            $state = $invoice->getIssueNotificationState();
+            $alreadyDispatched = ($state & 8) !== 0;
+            if (($state & 16) !== 0) {
+                if (!$alreadyDispatched) {
+                    $this->dispatchScheduledInvoiceIssuance($invoice);
+                }
+                $dispatched = true;
+            } elseif ($notBefore > new \DateTimeImmutable()) {
+                if ($alreadyDispatched) {
+                    $dispatched = true;
+                } else {
+                    $invoiceData = $this->toApiArray($invoice, true, null, true);
+                    $qualifies = ($invoiceData['total'] ?? 0) > 0
+                        && ($invoiceData['status'] ?? null) === Invoice::STATUS_UNPAID
+                        && isset($invoiceData['client']['id']);
+                    if ($qualifies || !$freshlyIssued) {
+                        $this->dispatchScheduledInvoiceIssuance($invoice);
+                        $dispatched = true;
+                    } else {
+                        $invoice->setIssueNotificationNotBefore(null);
+                        $this->di['em']->flush();
+                    }
+                }
+            } elseif ($alreadyDispatched) {
+                $dispatched = true;
+            }
+        }
+
+        if (!$dispatched && empty($data['defer_issue_event'])) {
             $this->notifyDeferredInvoiceIssued($invoice);
         }
 
@@ -2162,7 +2265,7 @@ class Service implements InjectionAwareInterface
     }
 
     /** Deliver deferred checkout events at least once, serialized per invoice. */
-    public function notifyDeferredInvoiceIssued(Invoice $invoice, bool $retryCredit = false): void
+    public function notifyDeferredInvoiceIssued(Invoice $invoice, bool $retryCredit = false, bool $ignoreNotBefore = false): void
     {
         $connection = $this->di['em']->getConnection();
         $name = 'fb:invoice-issued:' . $invoice->getId();
@@ -2172,27 +2275,90 @@ class Service implements InjectionAwareInterface
 
         try {
             $this->di['em']->refresh($invoice);
-            if ($invoice->getIssueNotificationState() === 0) {
+            $state = $invoice->getIssueNotificationState();
+            if ($state === 0) {
                 return;
+            }
+            $emailOnly = ($state & 8) !== 0;
+            $notBefore = $invoice->getIssueNotificationNotBefore();
+            if (($state & 16) !== 0) {
+                try {
+                    $configured = $this->readRenewalInvoiceSendTimeFromDatabase();
+                } catch (\Throwable) {
+                    return;
+                }
+                $deadline = $this->calculateRenewalNotificationNotBefore($configured, $notBefore ?? new \DateTimeImmutable());
+                if ($deadline !== null && $deadline > new \DateTimeImmutable()) {
+                    $state &= ~16;
+                    $invoice->setIssueNotificationState($state);
+                    $invoice->setIssueNotificationNotBefore($deadline);
+                    $this->di['em']->flush();
+                    $notBefore = $deadline;
+                } else {
+                    // Do not persist a temporary release before the notice is
+                    // queued: a failed attempt must recheck the restored policy.
+                    $notBefore = $deadline;
+                }
+            }
+            if ($notBefore !== null && $notBefore > new \DateTimeImmutable()) {
+                // Recheck the release decision under the invoice lock using a
+                // fresh read so a cached setting cannot override a restored hold.
+                if ($ignoreNotBefore && !$this->isRenewalInvoiceSendTimeReleasedFresh()) {
+                    $ignoreNotBefore = false;
+                }
+                if (!$ignoreNotBefore) {
+                    return;
+                }
             }
             if ($retryCredit && !$invoice->isSubscriptionPaymentDraft() && ($invoice->getIssueNotificationState() & 3) === 1 && $invoice->getStatus() === Invoice::STATUS_UNPAID) {
                 $this->tryPayWithCredits($invoice);
             }
             // A deferred event is acknowledged only after its built-in
             // notification listener has successfully queued the email.
-            $this->notifyInvoiceIssued($invoice, true);
+            $event = new AfterAdminInvoiceIssueEvent((int) $invoice->getId(), true, $emailOnly, false, $ignoreNotBefore);
+            if ($emailOnly) {
+                $this->sendIssuedInvoiceEmail($event);
+            } else {
+                $this->di['event_dispatcher']->dispatch($event);
+            }
             $invoice->setIssueNotificationState(0);
+            $invoice->setIssueNotificationNotBefore(null);
             $this->di['em']->flush();
         } finally {
             NamedLock::release($connection, $name);
         }
     }
 
-    /** Retry checkout issue events left pending by interruption or listener failure. */
+    private function dispatchScheduledInvoiceIssuance(Invoice $invoice): void
+    {
+        $em = $this->di['em'];
+        $connection = $em->getConnection();
+        $name = 'fb:invoice-issued:' . $invoice->getId();
+        if (!NamedLock::acquire($connection, $name, 30)) {
+            throw new InformationException('Invoice issuance notification is already being processed.');
+        }
+
+        try {
+            $em->refresh($invoice);
+            $state = $invoice->getIssueNotificationState();
+            if ($state === 0 || ($state & 8) !== 0) {
+                return;
+            }
+            $this->di['event_dispatcher']->dispatch(new AfterAdminInvoiceIssueEvent((int) $invoice->getId(), false, false, true));
+            $invoice->setIssueNotificationState($invoice->getIssueNotificationState() | 8);
+            $em->flush();
+        } finally {
+            NamedLock::release($connection, $name);
+        }
+    }
+
+    /** Retry deferred invoice issue notifications left pending by interruption, listener failure, or the renewal send time. */
     public function doBatchDeliverIssuedNotifications(): bool
     {
-        $invoices = $this->getInvoiceRepository()->findBy(['issueNotificationState' => [1, 2, 5, 6]]);
-        $invoiceIds = array_map(static fn (Invoice $invoice): int => (int) $invoice->getId(), $invoices);
+        $invoiceIds = $this->getInvoiceRepository()->findIdsByIssueNotificationState([1, 2, 5, 6, 9, 10, 13, 14, 17, 18, 21, 22, 25, 26, 29, 30]);
+        $now = new \DateTimeImmutable();
+        $holdScheduledNotifications = $invoiceIds !== []
+            && !$this->isRenewalInvoiceSendTimeReleased();
         foreach ($invoiceIds as $invoiceId) {
             try {
                 // A prior failure may have replaced the manager and detached the selection.
@@ -2200,7 +2366,34 @@ class Service implements InjectionAwareInterface
                 if (!$invoice instanceof Invoice) {
                     continue;
                 }
-                $this->notifyDeferredInvoiceIssued($invoice, true);
+                if (($invoice->getIssueNotificationState() & 16) !== 0) {
+                    if (($invoice->getIssueNotificationState() & 8) === 0) {
+                        $this->dispatchScheduledInvoiceIssuance($invoice);
+                    }
+                    $this->recoverDeferredRenewalCredit($invoice);
+                    $this->notifyDeferredInvoiceIssued($invoice, true);
+
+                    continue;
+                }
+                $notBefore = $invoice->getIssueNotificationNotBefore();
+                if ($notBefore === null) {
+                    $this->notifyDeferredInvoiceIssued($invoice, true);
+
+                    continue;
+                }
+                $held = $holdScheduledNotifications && $notBefore > $now;
+                $dispatchComplete = ($invoice->getIssueNotificationState() & 8) !== 0;
+                if ($held) {
+                    if (($invoice->getIssueNotificationState() & 3) === 1) {
+                        $this->recoverDeferredRenewalCredit($invoice);
+                    }
+                    if (!$dispatchComplete) {
+                        $this->dispatchScheduledInvoiceIssuance($invoice);
+                    }
+
+                    continue;
+                }
+                $this->notifyDeferredInvoiceIssued($invoice, true, $notBefore > $now);
             } catch (\Throwable $e) {
                 $this->di['logger']->warning('Could not deliver deferred invoice issuance #{id}: {error}', ['id' => $invoiceId, 'error' => $e->getMessage()]);
                 if (!$this->di['em']->isOpen()) {
@@ -2212,6 +2405,33 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
+    private function recoverDeferredRenewalCredit(Invoice $invoice): void
+    {
+        $em = $this->di['em'];
+        $connection = $em->getConnection();
+        $name = 'fb:invoice-issued:' . $invoice->getId();
+        if (!NamedLock::acquire($connection, $name, 0)) {
+            return;
+        }
+
+        try {
+            $em->refresh($invoice);
+            if (($invoice->getIssueNotificationState() & 3) !== 1
+                || $invoice->isSubscriptionPaymentDraft()
+                || $invoice->getStatus() !== Invoice::STATUS_UNPAID) {
+                return;
+            }
+
+            if (!$this->tryPayWithCredits($invoice)) {
+                return;
+            }
+            $invoice->setIssueNotificationState(($invoice->getIssueNotificationState() & ~1) | 2);
+            $em->flush();
+        } finally {
+            NamedLock::release($connection, $name);
+        }
+    }
+
     public function validatePaymentAmount(float $received, float $expected): void
     {
         $epsilon = 0.01;
@@ -2219,6 +2439,11 @@ class Service implements InjectionAwareInterface
             throw new \FOSSBilling\Core\Exception\BaseException('Payment amount does not match the expected invoice total. Expected :expected, received :received.', [':expected' => number_format($expected, 2, '.', ''), ':received' => number_format($received, 2, '.', '')]);
         }
 
+        $this->warnOnPaymentOverage($received, $expected);
+    }
+
+    private function warnOnPaymentOverage(float $received, float $expected): void
+    {
         // Warn on significant overpayments — this can indicate a misdirected
         // payment applied to the wrong invoice.
         $overpaymentTolerance = 1.00;
@@ -2289,7 +2514,9 @@ class Service implements InjectionAwareInterface
                     throw new InformationException('The invoice cannot accept this payment.');
                 }
                 if ($state['status'] === Invoice::STATUS_UNPAID) {
-                    $this->validatePaymentAmount((float) $payment->getAmount(), $this->getBalanceDue($invoice));
+                    // The provider already collected these funds. A higher current
+                    // total leaves a partial payment for local settlement.
+                    $this->warnOnPaymentOverage((float) $payment->getAmount(), $this->getBalanceDue($invoice));
                 }
                 if ($gatewayName === 'PayPal' && $state['status'] === Invoice::STATUS_UNPAID && !$invoice->isIssued() && !$this->isInvoiceTypeDeposit($invoice)) {
                     $this->issueInvoice($invoice, ['use_credits' => false, 'defer_events' => true]);
@@ -2460,9 +2687,9 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * Record a verified provider payment and settle its invoice atomically.
-     * Returns false only for a separate duplicate transaction. The canonical
-     * receipt owner is retained and resumes post-commit completion on retry.
+     * Commit a verified payment and settle its invoice if it has no deletion hold.
+     * A held invoice resumes settlement through the receipt's completion state.
+     * Returns false for a separate duplicate of an existing receipt.
      */
     public function recordGatewayPayment(Transaction $transaction, Client $client, string $providerObjectId, string $description, string $legacyType, ?string $legacyRelId = null, ?callable $prepareSettlement = null): bool
     {
@@ -2513,10 +2740,14 @@ class Service implements InjectionAwareInterface
                     $this->di['em']->refresh($transaction);
                     $invoice = $transaction->getInvoice();
                     $complete = $transaction->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE || !empty($transaction->getError());
+                    if ($transaction->isGatewaySettlementPending()) {
+                        return true;
+                    }
                     $resume = true;
                 }
 
                 return $this->di['em']->wrapInTransaction(function () use ($transaction, $client, $invoice, $key, $amount, $description, $legacyType, $legacyRelId, $providerObjectId, &$paid, $resume, &$complete, $prepareSettlement, $db, $attempt): bool {
+                    $heldForDeletion = $invoice instanceof Invoice && !$this->prepareGatewayInvoiceSettlement($transaction, $invoice);
                     if (!$resume && $prepareSettlement !== null) {
                         $prepareSettlement();
                     }
@@ -2534,8 +2765,12 @@ class Service implements InjectionAwareInterface
                         ->setGatewayTransactionId($transaction->getId());
                         $this->di['em']->persist($receipt);
                     }
+                    // Verified money is processed as soon as its receipt commits.
+                    // A deletion hold leaves only local settlement pending.
                     $transaction->setStatus(Transaction::STATUS_PROCESSED);
-                    if ($complete) {
+                    if ($heldForDeletion) {
+                        $complete = false;
+                    } elseif ($complete) {
                         $transaction->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
                     }
                     $transaction->setError(null);
@@ -2546,7 +2781,7 @@ class Service implements InjectionAwareInterface
                     // invoice before any other credit operation can spend it.
                     $this->di['em']->flush();
 
-                    if ($invoice instanceof Invoice && $invoice->getStatus() !== Invoice::STATUS_PAID) {
+                    if ($invoice instanceof Invoice && $invoice->getStatus() !== Invoice::STATUS_PAID && !$heldForDeletion) {
                         $this->settleGatewayInvoiceInTransaction($invoice, $client, $paid);
                         if ($paid && !$complete) {
                             $complete = true;
@@ -2610,10 +2845,12 @@ class Service implements InjectionAwareInterface
             $em = $this->di['em'];
             $connection = $em->getConnection();
             $em->refresh($transaction);
-            if ($transaction->getStatus() !== Transaction::STATUS_PROCESSED) {
+            $reconciledReceiptType = $offline ? null : ServicePayGateway::getReconciledPaymentReceiptType($transaction);
+            $finishOlderReconciliation = $reconciledReceiptType !== null && $transaction->getStatus() === Transaction::STATUS_PROCESSING;
+            if (!$finishOlderReconciliation && $transaction->getStatus() !== Transaction::STATUS_PROCESSED) {
                 throw new InformationException('Gateway payment has not been committed.');
             }
-            if ($transaction->getGatewayCompletionState() === Transaction::GATEWAY_COMPLETION_DONE) {
+            if (!$finishOlderReconciliation && $transaction->getGatewayCompletionState() === Transaction::GATEWAY_COMPLETION_DONE) {
                 return;
             }
             $invoice = $transaction->getInvoice();
@@ -2628,6 +2865,9 @@ class Service implements InjectionAwareInterface
                 }
             } else {
                 $receipt = $em->getRepository(ClientBalance::class)->findOneBy(['gatewayTransactionId' => $transaction->getId()]);
+                if ($reconciledReceiptType !== null && $receipt instanceof ClientBalance) {
+                    $em->refresh($receipt);
+                }
                 $client = $receipt?->getClient();
                 $amount = (float) $transaction->getAmount();
                 $currency = (string) $transaction->getCurrency();
@@ -2637,6 +2877,23 @@ class Service implements InjectionAwareInterface
                     || ($invoice instanceof Invoice && ((int) $invoice->getClientId() !== (int) $client->getId()
                         || strcasecmp($currency, (string) $invoice->getCurrency()) !== 0))) {
                     throw new InformationException('Gateway payment completion does not match its committed receipt.');
+                }
+                if ($reconciledReceiptType !== null) {
+                    $reference = PaymentCredit::reference($transaction, []);
+                    if ($reference === '' || str_starts_with($reference, 'transaction:') || $receipt->getType() !== $reconciledReceiptType
+                        || $receipt->getGatewayTransactionId() !== $transaction->getId()
+                        || !hash_equals($receipt->getGatewayReceiptKey(), hash('sha256', $transaction->getGateway()?->getId() . ':' . $reference))) {
+                        throw new InformationException('Gateway payment completion does not match its committed receipt.');
+                    }
+                }
+                if ($finishOlderReconciliation) {
+                    $transaction->setStatus(Transaction::STATUS_PROCESSED)->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_RUNNING);
+                    $em->flush();
+                }
+                if ($invoice instanceof Invoice
+                    && $transaction->isGatewaySettlementPending()
+                    && !$this->resumeGatewaySettlement($transaction, $invoice, $client)) {
+                    return;
                 }
             }
             if ($invoice instanceof Invoice && $invoice->getStatus() === Invoice::STATUS_PAID) {
@@ -2650,6 +2907,46 @@ class Service implements InjectionAwareInterface
                 [date('Y-m-d H:i:s'), $transaction->getId(), Transaction::STATUS_PROCESSED]);
             $em->refresh($transaction);
         });
+    }
+
+    private function resumeGatewaySettlement(Transaction $transaction, Invoice $invoice, Client $client): bool
+    {
+        $em = $this->di['em'];
+        if ($invoice->getStatus() === Invoice::STATUS_UNPAID && !$invoice->isIssued() && !$this->isInvoiceTypeDeposit($invoice)
+            && !$this->issueInvoice($invoice, ['use_credits' => false])) {
+            $transaction->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+            $em->flush();
+
+            return false;
+        }
+
+        return $this->withCreditLock((int) $client->getId(), fn (): bool => $em->wrapInTransaction(function () use ($transaction, $invoice, $client): bool {
+            if (!$this->prepareGatewayInvoiceSettlement($transaction, $invoice)) {
+                return false;
+            }
+
+            $paid = false;
+            $this->settleGatewayInvoiceInTransaction($invoice, $client, $paid);
+            $transaction->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_RUNNING);
+
+            return true;
+        }));
+    }
+
+    private function prepareGatewayInvoiceSettlement(Transaction $transaction, Invoice $invoice): bool
+    {
+        $state = $this->lockAndRefreshInvoice($invoice, true);
+        if ($this->invoiceHasDeletionHold($invoice)) {
+            $transaction->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+
+            return false;
+        }
+
+        if ($state['status'] === Invoice::STATUS_UNPAID) {
+            $this->getInvoiceItemRepository()->refreshForSettlement((int) $invoice->getId());
+        }
+
+        return true;
     }
 
     /** Caller holds the client lock and payment transaction. */
@@ -2798,7 +3095,10 @@ class Service implements InjectionAwareInterface
                         $tx->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_PENDING);
                     }
                     $this->di['em']->flush();
-                    if ($invoice instanceof Invoice && $invoice->getStatus() === Invoice::STATUS_UNPAID) {
+                    if ($invoice instanceof Invoice) {
+                        if (!$this->prepareGatewayInvoiceSettlement($tx, $invoice)) {
+                            return;
+                        }
                         $this->settleGatewayInvoiceInTransaction($invoice, $client, $paid);
                     }
                     if ($paid || $tx->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
@@ -2865,10 +3165,7 @@ class Service implements InjectionAwareInterface
         return (float) $total;
     }
 
-    /**
-     * What an invoice has received: processed payments plus applied account
-     * credit. Either waits on the invoice until it is paid.
-     */
+    /** What an invoice has received in processed payments and applied credit. */
     public function getAmountPaid(Invoice $invoice): float
     {
         $id = (int) $invoice->getId();
@@ -3799,16 +4096,17 @@ class Service implements InjectionAwareInterface
      */
     private function consumeInvoiceWalletFunds(Invoice $invoice): void
     {
-        $applied = $this->getInvoiceCreditRepository()->getSumByInvoiceId((int) $invoice->getId());
+        $invoiceId = (int) $invoice->getId();
+        $applied = $this->getInvoiceCreditRepository()->getSumByInvoiceId($invoiceId);
         $receipts = $this->di['em']->getRepository(ClientBalance::class);
-        $receipts->reconcileHistoricalGatewayReceiptsForInvoice((int) $invoice->getId());
-        $receiptBacked = $receipts->getGatewayReceiptSumForInvoice((int) $invoice->getId());
+        $receipts->reconcileHistoricalGatewayReceiptsForInvoice($invoiceId);
+        $receiptBacked = $receipts->getGatewayReceiptSumForInvoice($invoiceId);
         $applied += $receiptBacked;
         if ($applied <= 0.0) {
             return;
         }
-        $processed = $this->getTransactionRepository()->getProcessedSumsByInvoiceIds([(int) $invoice->getId()]);
-        $manualPayment = max(0.0, ($processed[$invoice->getId()] ?? 0.0) - $receiptBacked);
+        $processed = $this->getTransactionRepository()->getProcessedSumsByInvoiceIds([$invoiceId]);
+        $manualPayment = max(0.0, ($processed[$invoiceId] ?? 0.0) - $receiptBacked);
         $required = max(0.0, round($this->getTotalWithTax($invoice) - $manualPayment, 2));
         $applied = min($applied, $required);
         if ($applied <= 0) {
@@ -4505,6 +4803,28 @@ class Service implements InjectionAwareInterface
         });
     }
 
+    /**
+     * Point a moved order's recorded setup line at its exact copy on the
+     * replacement invoice. The order was loaded without a locking read,
+     * so refresh it under the row lock first: rewriting the whole JSON
+     * config from the stale in-memory array would lose fields another
+     * request saved through updateOrderConfig() in the meantime.
+     *
+     * @param array<int, InvoiceItem> $copiedItemsByOriginalId
+     */
+    private function remapMovedSetupLine(Order $movedOrder, array $copiedItemsByOriginalId): void
+    {
+        $entityManager = $this->di['em'];
+        $entityManager->refresh($movedOrder, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        $movedConfig = $movedOrder->getConfig() ?? [];
+        $recordedSetupItemId = $movedConfig['setup_invoice_item_id'] ?? null;
+        if ($recordedSetupItemId !== null && isset($copiedItemsByOriginalId[(int) $recordedSetupItemId])) {
+            $movedConfig['setup_invoice_item_id'] = (int) $copiedItemsByOriginalId[(int) $recordedSetupItemId]->getId();
+            $movedOrder->setConfig($movedConfig);
+            $entityManager->persist($movedOrder);
+        }
+    }
+
     private function reissueInvoiceLocked(Invoice $original, array $data, array $orderIds): int
     {
         $attachPayload = (!empty($data['order_id']) || !empty($data['product_id']))
@@ -4591,6 +4911,8 @@ class Service implements InjectionAwareInterface
             $orderService = $this->di['mod_service']('Order');
             $entityManager = $this->di['em'];
             $movedOrderIds = [];
+            $movedOrders = [];
+            $copiedItemsByOriginalId = [];
             $discountOrderIds = [];
             foreach ($this->getInvoiceItemRepository()->findByInvoiceId((int) $original->getId()) as $item) {
                 $orderToLink = null;
@@ -4622,8 +4944,10 @@ class Service implements InjectionAwareInterface
                 $copy->setPrice($item->getPrice() ?? 0);
                 $copy->setTaxed($item->getTaxed());
                 $entityManager->persist($copy);
+                $copiedItemsByOriginalId[(int) $item->getId()] = $copy;
 
                 if ($orderToLink instanceof Order) {
+                    $movedOrders[(int) $orderToLink->getId()] = $orderToLink;
                     // Keep the replacement's legacy reference aligned with its validated order.
                     $copy->setRelId((string) $orderToLink->getId());
                     $copy->setOrderId((int) $orderToLink->getId());
@@ -4638,6 +4962,14 @@ class Service implements InjectionAwareInterface
                     }
                     $movedOrderIds[] = (int) $orderToLink->getId();
                 }
+            }
+            $entityManager->flush();
+
+            // Point each moved order's recorded setup line at its exact copy
+            // on the replacement invoice, so a later waiver restoration still
+            // targets the line that carries the waived fee.
+            foreach ($movedOrders as $movedOrder) {
+                $this->remapMovedSetupLine($movedOrder, $copiedItemsByOriginalId);
             }
             $entityManager->flush();
 
@@ -5000,7 +5332,13 @@ class Service implements InjectionAwareInterface
     protected function resendUpdatedInvoice(Invoice $model): void
     {
         $invoiceData = $this->toApiArray($model);
-        if (($invoiceData['total'] ?? 0) > 0
+        $state = $model->getIssueNotificationState();
+        // A pending first Created notice has not queued an email yet. Let it
+        // deliver later with the updated invoice content instead of bypassing
+        // its hold and leaving a second copy scheduled.
+        $firstNoticePending = $state !== 0 && ($state & 4) === 0;
+        if (!$firstNoticePending
+            && ($invoiceData['total'] ?? 0) > 0
             && $model->getStatus() !== Invoice::STATUS_PAID
             && $model->getClientId() !== null
         ) {
@@ -5156,11 +5494,11 @@ class Service implements InjectionAwareInterface
                 $client,
                 $order,
                 $invoice,
-                \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                PromoRedemption::PHASE_CHECKOUT,
                 $amount,
                 $order->getCurrency(),
                 $order->getCreatedAt()?->format('Y-m-d H:i:s'),
-                \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
+                PromoRedemption::STATUS_RESERVED,
             );
 
             $this->di['em']->flush();
@@ -5211,8 +5549,8 @@ class Service implements InjectionAwareInterface
             $redemptions = $productService->getPromoRedemptionRepository()->findBy([
                 'clientOrderId' => (int) $order->getId(),
                 'promo' => $promo,
-                'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
-                'status' => \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
+                'phase' => PromoRedemption::PHASE_CHECKOUT,
+                'status' => PromoRedemption::STATUS_RESERVED,
             ]);
 
             if ($redemptions === []) {
@@ -5242,10 +5580,10 @@ class Service implements InjectionAwareInterface
             $remaining = $productService->getPromoRedemptionRepository()->findBy(
                 [
                     'clientOrderId' => (int) $order->getId(),
-                    'phase' => \Box\Mod\Product\Entity\PromoRedemption::PHASE_CHECKOUT,
+                    'phase' => PromoRedemption::PHASE_CHECKOUT,
                     'status' => [
-                        \Box\Mod\Product\Entity\PromoRedemption::STATUS_RESERVED,
-                        \Box\Mod\Product\Entity\PromoRedemption::STATUS_COMMITTED,
+                        PromoRedemption::STATUS_RESERVED,
+                        PromoRedemption::STATUS_COMMITTED,
                     ],
                 ],
                 ['id' => 'ASC']
@@ -5296,6 +5634,481 @@ class Service implements InjectionAwareInterface
         $this->di['logger']->info('Removed promo {promo_code} from invoice #{invoice_id}', ['promo_code' => $promo->getCode(), 'invoice_id' => $invoice->getId()]);
 
         return $amount;
+    }
+
+    /**
+     * Gate an order deletion on the invoice it is currently linked to: when
+     * the actor is staff and a sibling discount may need reconciling, the
+     * invoice and promotion grants are required, and a processing payment
+     * on the invoice refuses the deletion before any claim is recorded.
+     * Runs in its own (possibly nested) transaction, locking the invoice
+     * before the order row and revalidating the linkage under the lock.
+     * When a reissue committed after the caller loaded the order moved it
+     * to a replacement invoice, the order row lock is already held here,
+     * so locking the replacement invoice would reverse settlement's
+     * invoice-before-order lock order and can deadlock. Throw instead:
+     * this transaction rolls back and releases the order lock, and the
+     * caller restarts against the current linkage.
+     */
+    public function assertDeletionEligible(Order $order, Admin|bool $staffActor, array $earlierOrderIds = []): void
+    {
+        $em = $this->di['em'];
+        $em->wrapInTransaction(function () use ($em, $order, $staffActor, $earlierOrderIds): void {
+            /** @var InvoiceRepository $invoiceRepository */
+            $invoiceRepository = $em->getRepository(Invoice::class);
+
+            $invoiceId = $order->getUnpaidInvoiceId();
+            if ($invoiceId === null) {
+                return;
+            }
+
+            $status = $invoiceRepository->lockAndGetStatus($invoiceId);
+            $em->refresh($order, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            $currentInvoiceId = $order->getUnpaidInvoiceId();
+            if ($currentInvoiceId === null || $currentInvoiceId !== $invoiceId) {
+                if ($currentInvoiceId !== null) {
+                    throw new \Box\Mod\Order\DeletionLinkageChangedException();
+                }
+
+                return;
+            }
+            if ($status !== Invoice::STATUS_UNPAID) {
+                return;
+            }
+
+            if ($staffActor && $this->invoiceHasSiblingDiscount($invoiceId, (int) $order->getId(), $earlierOrderIds)) {
+                $this->assertDiscountReconciliationPermissions($staffActor);
+            }
+
+            $this->throwIfProcessingPendingPayment($invoiceId);
+        });
+    }
+
+    /**
+     * Whether deleting the order would change a sibling's dependent
+     * benefit on this invoice, mirroring the reconciliation in
+     * removeDependentDiscountsForDeletedOrder(): a reserved checkout
+     * promotion whose required products would no longer all remain, or
+     * the remaining share of a checkout discount that came from the free
+     * domain offer behind the deleted hosting order. An unconditional
+     * promotion (or one whose requirements the remaining orders still
+     * satisfy) is left unchanged, so it needs no reconciliation.
+     */
+    public function invoiceHasSiblingDiscount(int $invoiceId, int $deletedId, array $earlierOrderIds = []): bool
+    {
+        $em = $this->di['em'];
+        $deletedOrder = $em->getRepository(Order::class)->find($deletedId);
+        if (!$deletedOrder instanceof Order) {
+            return false;
+        }
+
+        // Earlier targets are already gone at this step. Later targets
+        // remain siblings because a failed deletion can leave them in place.
+        $excludedIds = [$deletedId, ...$earlierOrderIds];
+        $siblings = [];
+        foreach ($em->createQueryBuilder()->select('o')->from(Order::class, 'o')
+            ->where('o.unpaidInvoiceId = :invoiceId AND o.id NOT IN (:excludedIds)')
+            ->setParameter('invoiceId', $invoiceId)
+            ->setParameter('excludedIds', $excludedIds, \Doctrine\DBAL\ArrayParameterType::INTEGER)
+            ->getQuery()
+            ->getResult() as $sibling) {
+            $siblings[(int) $sibling->getId()] = $sibling;
+        }
+
+        $invoice = $em->getRepository(Invoice::class)->find($invoiceId);
+        $checkoutLineOrderIds = [];
+        if ($invoice instanceof Invoice) {
+            foreach ($this->getInvoiceItemRepository()->findByInvoiceId($invoiceId) as $item) {
+                $linkedId = $item->getType() === InvoiceItem::TYPE_ORDER
+                    ? $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId())
+                    : null;
+                if ($linkedId === null || in_array($linkedId, $excludedIds, true)) {
+                    continue;
+                }
+                $checkoutLineOrderIds[$linkedId] ??= $item->getTask() === InvoiceItem::TASK_ACTIVATE;
+                if (!isset($siblings[$linkedId])) {
+                    $linked = $em->getRepository(Order::class)->find($linkedId);
+                    if ($linked instanceof Order) {
+                        $siblings[$linkedId] = $linked;
+                    }
+                }
+            }
+        }
+
+        if ($siblings === []) {
+            return false;
+        }
+
+        $remainingProductIds = [];
+        foreach ($siblings as $sibling) {
+            if ($sibling->getProductId() !== null) {
+                $remainingProductIds[] = (int) $sibling->getProductId();
+            }
+        }
+
+        $invoiceHistoryIds = $invoice instanceof Invoice ? $this->discountInvoiceHistoryIds($invoice) : [$invoiceId];
+        foreach ($siblings as $siblingId => $sibling) {
+            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceHistoryIds, $remainingProductIds, $checkoutLineOrderIds[$siblingId] ?? false, false);
+            if ($change['amount'] > 0 || $change['redemptions'] !== []) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return non-empty-list<int> The current invoice followed by its predecessors. */
+    private function discountInvoiceHistoryIds(Invoice $invoice): array
+    {
+        // Reissue moves reserved shares and leaves released rows on the invoice
+        // that recorded the release. Follow that history for the rounding allowance.
+        $invoiceIds = [(int) $invoice->getId() => true];
+        $repository = $this->getInvoiceRepository();
+        while (($previousId = $invoice?->getReplacesInvoiceId()) !== null && !isset($invoiceIds[$previousId])) {
+            $invoiceIds[$previousId] = true;
+            $invoice = $repository->find($previousId);
+        }
+
+        return array_keys($invoiceIds);
+    }
+
+    /**
+     * @param non-empty-list<int> $invoiceHistoryIds
+     * @param list<int>           $remainingProductIds
+     *
+     * @return array{amount: float, redemptions: list<PromoRedemption>, freeSetup: bool}
+     */
+    private function dependentDiscountChange(Order $sibling, Order $deletedOrder, array $invoiceHistoryIds, array $remainingProductIds, bool $isCheckoutLine, bool $lockRedemptions): array
+    {
+        $productService = $this->di['mod_service']('Product');
+        $deletedProductId = $deletedOrder->getProductId();
+        $discount = (float) ($sibling->getDiscount() ?? 0);
+        $removed = 0.0;
+        $promoDiscount = 0.0;
+        $monetaryShares = 0;
+        $releasedRedemptions = [];
+        $releasedFreeSetup = false;
+        foreach ($this->checkoutRedemptionsForDeletion($sibling, $invoiceHistoryIds, $lockRedemptions) as $redemption) {
+            $share = (float) $redemption->getDiscountAmount();
+            $previouslyReleased = $redemption->getStatus() === PromoRedemption::STATUS_RELEASED;
+            $promo = $redemption->getPromo();
+            if ($share > 0.0 && ($previouslyReleased || $promo !== null)) {
+                ++$monetaryShares;
+            }
+            if ($previouslyReleased || $promo === null) {
+                continue;
+            }
+            $promoDiscount += $share;
+            $required = $redemption->getRequiredProductIds() ?? $productService->getPromoRequiredProducts($promo);
+            if (in_array($deletedProductId, array_diff($required, $remainingProductIds), true)) {
+                $releasedRedemptions[] = $redemption;
+                $removed += $share;
+                $releasedFreeSetup = $releasedFreeSetup || ($redemption->getFreeSetup() ?? $promo->isFreeSetup());
+            }
+        }
+
+        $relatedPortion = max(0.0, round($discount - $promoDiscount, 2));
+        // Older checkouts rounded each converted share separately. Keep counting
+        // earlier deletions in the original rounding bound until the final share is released.
+        $roundingDrift = $monetaryShares > 1 && $relatedPortion <= 0.005 * ($monetaryShares + 1);
+        if ($roundingDrift) {
+            if ($removed > 0 && round($removed, 2) === round($promoDiscount, 2)) {
+                $removed += $relatedPortion;
+            }
+        } elseif ($relatedPortion > 0 && $isCheckoutLine && $productService->isFreeDomainDiscountSource($sibling, $deletedOrder)) {
+            $removed += $relatedPortion;
+        }
+
+        return [
+            'amount' => round(min($removed, $discount), 2),
+            'redemptions' => $releasedRedemptions,
+            'freeSetup' => $releasedFreeSetup,
+        ];
+    }
+
+    /**
+     * @param non-empty-list<int> $invoiceHistoryIds
+     *
+     * @return list<PromoRedemption>
+     */
+    private function checkoutRedemptionsForDeletion(Order $sibling, array $invoiceHistoryIds, bool $lockRedemptions): array
+    {
+        $em = $this->di['em'];
+        $query = $em->createQueryBuilder()->select('r')->from(PromoRedemption::class, 'r')
+            ->where('r.clientOrderId = :siblingId AND r.phase = :phase')
+            ->andWhere('(r.invoiceId = :invoiceId AND r.status = :reserved) OR (r.invoiceId IN (:invoiceHistoryIds) AND r.status = :released AND r.releaseReason = :deletionReason)')
+            ->setParameter('siblingId', (int) $sibling->getId())
+            ->setParameter('invoiceId', $invoiceHistoryIds[0])
+            ->setParameter('invoiceHistoryIds', $invoiceHistoryIds, \Doctrine\DBAL\ArrayParameterType::INTEGER)
+            ->setParameter('phase', PromoRedemption::PHASE_CHECKOUT)
+            ->setParameter('reserved', PromoRedemption::STATUS_RESERVED)
+            ->setParameter('released', PromoRedemption::STATUS_RELEASED)
+            ->setParameter('deletionReason', 'required_product_deleted')
+            ->getQuery();
+        if ($lockRedemptions) {
+            $query->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        }
+
+        $redemptions = $query->getResult();
+        if ($lockRedemptions) {
+            foreach ($redemptions as $redemption) {
+                $em->refresh($redemption, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            }
+        }
+
+        return $redemptions;
+    }
+
+    private function assertDiscountReconciliationPermissions(Admin|bool $staffActor): void
+    {
+        $staff = $this->di['mod_service']('Staff');
+        $member = $staffActor instanceof Admin ? $staffActor : null;
+        $staff->checkPermissionsAndThrowException('invoice', 'manage_invoices', member: $member);
+        $staff->checkPermissionsAndThrowException('product', 'manage_promos', member: $member);
+    }
+
+    private function throwIfProcessingPendingPayment(int $invoiceId): void
+    {
+        if (PendingPayments::forInvoice($this->di['em']->getConnection(), $invoiceId) !== null) {
+            throw new InformationException('This order cannot be deleted while a payment for its invoice is being processed.');
+        }
+    }
+
+    /**
+     * Remove discounts on siblings sharing the deleted order's unpaid invoice
+     * whose condition depended on the deleted order, so the discount line
+     * cannot settle a sibling for free. This is the Invoice-owned counterpart
+     * to order deletion removing the deleted order's own lines: it only ever
+     * removes a dependent discount share, under the invoice row lock, in the
+     * caller's transaction. Linkage to the invoice is revalidated under the
+     * lock; when a reissue moved the deleted order to a replacement
+     * invoice, DeletionLinkageChangedException is thrown before any
+     * write so the caller's transaction rolls back, releases the order
+     * lock, and retries against the replacement invoice (locking it
+     * here while holding the order lock would reverse settlement's
+     * invoice-before-order lock order and can deadlock). The sibling,
+     * line, and redemption reads are locking reads taken after the lock
+     * so concurrent deletions cannot act on a stale snapshot.
+     * Throws when a gateway payment is still processing for the invoice,
+     * matching the PendingPayments contract that such invoices' orders are
+     * not removed.
+     */
+    public function removeDependentDiscountsForDeletedOrder(Order $deletedOrder, Admin|bool $staffActor = false): void
+    {
+        $em = $this->di['em'];
+
+        /** @var InvoiceRepository $invoiceRepository */
+        $invoiceRepository = $em->getRepository(Invoice::class);
+
+        $deletedId = (int) $deletedOrder->getId();
+        $invoiceId = $deletedOrder->getUnpaidInvoiceId();
+        if ($invoiceId === null) {
+            return;
+        }
+
+        $status = $invoiceRepository->lockAndGetStatus($invoiceId);
+        if ($status === Invoice::STATUS_PAID) {
+            return;
+        }
+
+        // Locking refresh: current read of the linkage, taken after the
+        // invoice lock so a reissue committed while waiting is seen, and
+        // with the same invoice-before-order lock order as attachment.
+        $em->refresh($deletedOrder, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        $currentInvoiceId = $deletedOrder->getUnpaidInvoiceId();
+        if ($currentInvoiceId === null) {
+            return;
+        }
+        if ($currentInvoiceId !== $invoiceId) {
+            throw new \Box\Mod\Order\DeletionLinkageChangedException();
+        }
+        if ($status !== Invoice::STATUS_UNPAID) {
+            return;
+        }
+
+        $invoice = $invoiceRepository->find($invoiceId);
+        if (!$invoice instanceof Invoice) {
+            return;
+        }
+
+        $this->throwIfProcessingPendingPayment($invoiceId);
+
+        $siblings = [];
+        $siblingQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
+            ->where('o.unpaidInvoiceId = :invoiceId')->setParameter('invoiceId', $invoiceId);
+        $siblingQueryLockingQuery = $siblingQuery->getQuery();
+        $siblingQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        foreach ($siblingQueryLockingQuery->getResult() as $sibling) {
+            $siblingId = (int) $sibling->getId();
+            if ($siblingId !== $deletedId) {
+                $siblings[$siblingId] = $sibling;
+            }
+        }
+
+        $itemQuery = $em->createQueryBuilder()->select('i')->from(InvoiceItem::class, 'i')
+            ->where('i.invoice = :invoice')->setParameter('invoice', $invoice)->orderBy('i.id', 'ASC');
+        $itemQueryLockingQuery = $itemQuery->getQuery();
+        $itemQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        $items = $itemQueryLockingQuery->getResult();
+        foreach ($items as $item) {
+            $em->refresh($item, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+        }
+
+        $linkedIds = [];
+        $discountLines = [];
+        $checkoutLines = [];
+        foreach ($items as $item) {
+            $linkedId = $item->getOrderId() ?? ServiceInvoiceItem::resolveOrderReference($item->getType(), $item->getUnit(), $item->getRelId());
+            if ($linkedId === null || $linkedId === $deletedId) {
+                continue;
+            }
+            if ($item->getUnit() === 'discount') {
+                $discountLines[$linkedId] ??= $item;
+            }
+            if ($item->getType() === InvoiceItem::TYPE_ORDER) {
+                $checkoutLines[$linkedId] ??= $item->getTask() === InvoiceItem::TASK_ACTIVATE;
+                if (!isset($siblings[$linkedId])) {
+                    $linkedIds[$linkedId] = $linkedId;
+                }
+            }
+        }
+        if ($linkedIds !== []) {
+            $linkedQuery = $em->createQueryBuilder()->select('o')->from(Order::class, 'o')
+                ->where('o.id IN (:ids)')->setParameter('ids', array_values($linkedIds), \Doctrine\DBAL\ArrayParameterType::INTEGER);
+            $linkedQueryLockingQuery = $linkedQuery->getQuery();
+            $linkedQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            foreach ($linkedQueryLockingQuery->getResult() as $linked) {
+                $siblings[(int) $linked->getId()] = $linked;
+            }
+        }
+
+        if ($siblings === []) {
+            return;
+        }
+
+        $remainingProductIds = [];
+        foreach ($siblings as $sibling) {
+            // The locking query does not refresh already-managed entities.
+            $em->refresh($sibling, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+            if ($sibling->getProductId() !== null) {
+                $remainingProductIds[] = (int) $sibling->getProductId();
+            }
+        }
+
+        $productService = $this->di['mod_service']('Product');
+        $checkBillingGrants = (bool) $staffActor;
+        $invoiceHistoryIds = $this->discountInvoiceHistoryIds($invoice);
+
+        foreach ($siblings as $siblingId => $sibling) {
+            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceHistoryIds, $remainingProductIds, $checkoutLines[$siblingId] ?? false, true);
+            $removed = $change['amount'];
+            $promoRemoved = $change['redemptions'] !== [];
+            // Billing may have changed while backend deletion was running.
+            if ($checkBillingGrants && ($promoRemoved || $removed > 0)) {
+                $this->assertDiscountReconciliationPermissions($staffActor);
+                $checkBillingGrants = false;
+            }
+
+            $remainingFreeSetup = false;
+            if ($promoRemoved) {
+                $productService->releasePromoRedemptions($change['redemptions'], 'required_product_deleted');
+
+                $remainingQuery = $em->createQueryBuilder()->select('r')->from(PromoRedemption::class, 'r')
+                    ->where('r.clientOrderId = :siblingId AND r.phase = :phase AND r.status IN (:statuses)')
+                    ->setParameter('siblingId', $siblingId)
+                    ->setParameter('phase', PromoRedemption::PHASE_CHECKOUT)
+                    ->setParameter('statuses', [PromoRedemption::STATUS_RESERVED, PromoRedemption::STATUS_COMMITTED], \Doctrine\DBAL\ArrayParameterType::STRING)
+                    ->orderBy('r.id', 'ASC');
+                $remainingQueryLockingQuery = $remainingQuery->getQuery();
+                $remainingQueryLockingQuery->setLockMode(\Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+                $remainingRedemptions = $remainingQueryLockingQuery->getResult();
+                $remainingPromos = [];
+                foreach ($remainingRedemptions as $remainingRedemption) {
+                    $em->refresh($remainingRedemption, \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
+                    $remainingPromo = $remainingRedemption->getPromo();
+                    if ($remainingPromo instanceof \Box\Mod\Product\Entity\Promo) {
+                        $remainingPromos[(int) $remainingPromo->getId()] = $remainingPromo;
+                        $remainingFreeSetup = $remainingFreeSetup || ($remainingRedemption->getFreeSetup() ?? $remainingPromo->isFreeSetup());
+                    }
+                }
+
+                if ($remainingPromos === []) {
+                    $sibling->setPromoId(null);
+                    $sibling->setPromoRecurring(false);
+                    $sibling->setPromoUsed(0);
+                } else {
+                    $primaryId = (int) $sibling->getPromoId();
+                    if (!isset($remainingPromos[$primaryId])) {
+                        $primaryId = array_key_first($remainingPromos);
+                    }
+                    $sibling->setPromoId($primaryId);
+                    $sibling->setPromoRecurring($remainingPromos[$primaryId]->isRecurring());
+                    $sibling->setPromoUsed(1);
+                }
+            }
+
+            // A released free-setup promotion also granted the setup waiver on
+            // the separate service line. Restore it when no remaining
+            // promotion still grants free setup, so releasing the reservation
+            // does not leave its benefit behind.
+            if ($change['freeSetup'] && !$remainingFreeSetup) {
+                $config = $sibling->getConfig() ?? [];
+                // Restore only from the waiver amount and setup price persisted
+                // in invoice currency at checkout, and only onto the exact
+                // setup line recorded then. Orders recorded before those
+                // snapshots existed keep their waived fee rather than risk
+                // adding a reconverted amount to an arbitrary service line.
+                $storedWaiver = $config['discount_setup_invoice'] ?? null;
+                $setupItemId = $config['setup_invoice_item_id'] ?? null;
+                if (isset($storedWaiver, $config['setup_price_invoice'], $setupItemId)) {
+                    $waiver = round((float) $storedWaiver, 2);
+                    $expectedWaivedPrice = round((float) $config['setup_price_invoice'] - $waiver, 2);
+                    if ($waiver > 0) {
+                        foreach ($items as $item) {
+                            if ((int) $item->getId() !== (int) $setupItemId || $item->getUnit() !== 'service' || $item->getStatus() !== InvoiceItem::STATUS_PENDING_PAYMENT) {
+                                continue;
+                            }
+                            // Only restore onto the untouched waived price; a
+                            // staff-repriced setup line keeps its new price.
+                            if (round((float) ($item->getPrice() ?? 0), 2) === $expectedWaivedPrice) {
+                                $item->setPrice(round((float) ($item->getPrice() ?? 0) + $waiver, 2));
+                                $item->setOrderId($siblingId);
+                                $item->setRelId((string) $siblingId);
+                                $em->persist($item);
+                            }
+
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if ($removed <= 0) {
+                if ($promoRemoved) {
+                    $em->persist($sibling);
+                }
+
+                continue;
+            }
+
+            $sibling->setDiscount(max(0.0, round((float) $sibling->getDiscount() - $removed, 2)));
+            $em->persist($sibling);
+
+            $line = $discountLines[$siblingId] ?? null;
+            if ($line instanceof InvoiceItem && $line->getStatus() === InvoiceItem::STATUS_PENDING_PAYMENT) {
+                $lineTotal = (float) ($line->getPrice() ?? 0) * ($line->getQuantity() ?? 1);
+                $adjustedTotal = round($lineTotal + $removed, 2);
+                if ($adjustedTotal >= 0) {
+                    $em->remove($line);
+                } else {
+                    // A quantity of one preserves cents that would be lost in a rounded unit price.
+                    $line->setPrice($adjustedTotal)->setQuantity(1);
+                    $em->persist($line);
+                }
+            }
+        }
+
+        $em->flush();
     }
 
     private function findPromoTargetOrder(Invoice $invoice, ?Order $order): Order
@@ -5374,7 +6187,7 @@ class Service implements InjectionAwareInterface
      * A guarded removal returns null if the selected order is no longer stale.
      * A false result means the invoice itself must be kept.
      *
-     * @param array{id: int, cutoff: \DateTimeImmutable}|null $staleOrder the order that qualified the invoice for automatic removal
+     * @param array{id: int, cutoff: \DateTimeImmutable, staffActor?: Admin|true}|null $staleOrder the order that qualified the invoice for automatic removal
      *
      * @param-out list<int>|null $detachedOrderIds IDs detached by a successful guarded removal
      *
@@ -5437,6 +6250,20 @@ class Service implements InjectionAwareInterface
                 }
             }
 
+            $staffActor = $staleOrder['staffActor'] ?? false;
+            if ($staleOrder !== null && $staffActor && (
+                $entityManager->getRepository(PromoRedemption::class)->count(['invoiceId' => $model->getId(), 'status' => PromoRedemption::STATUS_RESERVED]) > 0
+                || $this->invoiceHasSiblingDiscount((int) $model->getId(), $staleOrder['id'])
+            )) {
+                try {
+                    $this->assertDiscountReconciliationPermissions($staffActor);
+                } catch (InformationException $e) {
+                    $this->di['logger']->info($e->getMessage());
+
+                    return false;
+                }
+            }
+
             $productService = $this->di['mod_service']('Product');
             $productService->releaseReservedPromoRedemptionsForInvoice($model, 'invoice_deleted');
             $productService->releaseReservedStockForInvoice($model, 'invoice_deleted');
@@ -5494,7 +6321,7 @@ class Service implements InjectionAwareInterface
      * Returns false for an invoice-wide cleanup refusal, or null if only the
      * selected order failed the stale-order guard.
      *
-     * @param array{id: int, cutoff: \DateTimeImmutable}|null $staleOrder the order that qualified the invoice for automatic removal
+     * @param array{id: int, cutoff: \DateTimeImmutable, staffActor?: Admin|true}|null $staleOrder the order that qualified the invoice for automatic removal
      *
      * @param-out list<int>|null $detachedOrderIds IDs detached by a successful guarded removal
      *
@@ -6119,7 +6946,11 @@ class Service implements InjectionAwareInterface
             try {
                 $invoice = $this->getInvoiceRepository()->find((int) $id);
                 if ($invoice instanceof Invoice) {
-                    $this->issueInvoice($invoice, ['use_credits' => true, 'deferred_issue_use_credits' => true]);
+                    $this->issueInvoice($invoice, [
+                        'use_credits' => true,
+                        'deferred_issue_use_credits' => true,
+                        'defer_renewal_notification' => !empty($this->di['is_cron']),
+                    ]);
                 }
             } catch (\Throwable $e) {
                 $this->di['logger']->warning('Could not issue renewal draft #{id}: {message}', ['id' => $id, 'message' => $e->getMessage()]);
@@ -6132,6 +6963,8 @@ class Service implements InjectionAwareInterface
 
     public function generateInvoicesForExpiringOrders(): bool
     {
+        // Issue renewals on schedule so orders keep their payment path; only
+        // the automatic invoice-created notification waits for the send time.
         $this->retryUnissuedRenewalInvoices();
         $orderService = $this->di['mod_service']('Order');
         $orders = $orderService->getSoonExpiringActiveOrders();
@@ -6176,7 +7009,12 @@ class Service implements InjectionAwareInterface
             if (!$mergeable) {
                 try {
                     $invoice = $this->generateForOrder($model, expectedMergeKey: $mergeKey);
-                    $this->issueInvoice($invoice, ['id' => $invoice->getId(), 'use_credits' => true, 'deferred_issue_use_credits' => true]);
+                    $this->issueInvoice($invoice, [
+                        'id' => $invoice->getId(),
+                        'use_credits' => true,
+                        'deferred_issue_use_credits' => true,
+                        'defer_renewal_notification' => !empty($this->di['is_cron']),
+                    ]);
                 } catch (\Exception $e) {
                     $this->di['logger']->warning($e->getMessage());
                 }
@@ -6239,7 +7077,12 @@ class Service implements InjectionAwareInterface
                     if (!$invoice instanceof Invoice) {
                         continue;
                     }
-                    $this->issueInvoice($invoice, ['id' => $invoice->getId(), 'use_credits' => true, 'deferred_issue_use_credits' => true]);
+                    $this->issueInvoice($invoice, [
+                        'id' => $invoice->getId(),
+                        'use_credits' => true,
+                        'deferred_issue_use_credits' => true,
+                        'defer_renewal_notification' => !empty($this->di['is_cron']),
+                    ]);
                 } catch (\Exception $e) {
                     $this->di['logger']->warning($e->getMessage());
                 }
@@ -6797,9 +7640,10 @@ class Service implements InjectionAwareInterface
         $this->checkInvoiceAuth($invoiceModel, InvoiceOperation::READ);
 
         $invoice = $this->toApiArray($invoiceModel, false, $identity);
-        $content = $this->renderInvoicePdfContent($invoiceModel, $invoice);
+        $content = $this->resolveInvoicePdfContent($invoiceModel, $invoice);
+        $fileName = $this->buildInvoicePdfBaseName((string) $invoice['serie_nr'], $invoiceModel->getId());
 
-        return $this->createPdfResponse($content, $invoice['serie_nr']);
+        return $this->createPdfResponse($content, $fileName);
     }
 
     /**
@@ -6818,11 +7662,11 @@ class Service implements InjectionAwareInterface
 
         try {
             $invoice = $this->toApiArray($invoiceModel, false);
-            $content = $this->renderInvoicePdfContent($invoiceModel, $invoice);
+            $content = $this->resolveInvoicePdfContent($invoiceModel, $invoice);
 
             return [
                 'content' => $content,
-                'name' => $this->sanitizePdfFileName((string) $invoice['serie_nr']) . '.pdf',
+                'name' => $this->buildInvoicePdfAttachmentName((string) $invoice['serie_nr'], $invoiceModel->getId()),
                 'mime' => 'application/pdf',
             ];
         } catch (\Exception $e) {
@@ -6830,6 +7674,14 @@ class Service implements InjectionAwareInterface
 
             return null;
         }
+    }
+
+    private function resolveInvoicePdfContent(Invoice $invoiceModel, array $invoice): string
+    {
+        $event = new BeforeInvoicePdfRenderEvent((int) $invoiceModel->getId());
+        $this->di['event_dispatcher']->dispatch($event);
+
+        return $event->getContent() ?? $this->renderInvoicePdfContent($invoiceModel, $invoice);
     }
 
     protected function renderInvoicePdfContent(Invoice $invoiceModel, array $invoice): string
@@ -6991,36 +7843,137 @@ class Service implements InjectionAwareInterface
     /**
      * Whether automatic reminders may be sent yet today. An empty or invalid
      * `invoice_reminder_send_time` means disabled (legacy behavior); otherwise
-     * true once local time reaches `HH:MM`, so the first cron at/after the
-     * configured time sends.
+     * true once local time reaches `HH:MM`.
      */
     public function isReminderSendTimeReached(?\DateTimeImmutable $now = null): bool
     {
+        return $this->isSendTimeReached('invoice_reminder_send_time', $now, true);
+    }
+
+    /**
+     * Whether the configured renewal invoice email send time has been reached.
+     * An empty or invalid `invoice_renewal_send_time` imposes no restriction.
+     */
+    public function isRenewalInvoiceSendTimeReached(?\DateTimeImmutable $now = null): bool
+    {
+        return $this->isSendTimeReached('invoice_renewal_send_time', $now, false);
+    }
+
+    /**
+     * The next renewal notification send time for a newly issued invoice, or
+     * null when delivery should happen immediately. Persisting this on the
+     * invoice keeps later delivery independent of Cron completion timestamps.
+     *
+     * @throws \Throwable when the setting cannot be read
+     */
+    public function getRenewalInvoiceNotificationNotBefore(?\DateTimeImmutable $now = null): ?\DateTimeImmutable
+    {
+        return $this->calculateRenewalNotificationNotBefore($this->readRenewalInvoiceSendTimeFromDatabase(), $now);
+    }
+
+    /** @param array{int, int}|null $configured */
+    private function calculateRenewalNotificationNotBefore(?array $configured, ?\DateTimeImmutable $now = null): ?\DateTimeImmutable
+    {
+        if ($configured === null) {
+            return null;
+        }
+
+        [$hour, $minute] = $configured;
+        $now ??= new \DateTimeImmutable();
+        $nowMinutes = ((int) $now->format('H')) * 60 + ((int) $now->format('i'));
+        if ($nowMinutes >= $hour * 60 + $minute) {
+            return null;
+        }
+
+        return $now->setTime($hour, $minute);
+    }
+
+    /**
+     * Whether a held renewal notification may be released early.
+     * Only a successfully read empty/invalid setting releases a hold; a
+     * lookup failure keeps existing deadlines in force.
+     */
+    private function isRenewalInvoiceSendTimeReleased(): bool
+    {
         try {
-            $systemService = $this->di['mod_service']('system');
-            $configured = $systemService->getParamValue('invoice_reminder_send_time', '');
+            return $this->readConfiguredSendTime('invoice_renewal_send_time') === null;
         } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /** Same release policy, read straight from the database under the invoice lock. */
+    private function isRenewalInvoiceSendTimeReleasedFresh(): bool
+    {
+        try {
+            return $this->readRenewalInvoiceSendTimeFromDatabase() === null;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function isSendTimeReached(string $param, ?\DateTimeImmutable $now, bool $failOpen): bool
+    {
+        try {
+            $configured = $this->readConfiguredSendTime($param);
+        } catch (\Throwable) {
+            return $failOpen;
+        }
+        if ($configured === null) {
             return true;
         }
 
+        [$hour, $minute] = $configured;
+        $now ??= new \DateTimeImmutable();
+
+        return ((int) $now->format('H')) * 60 + ((int) $now->format('i')) >= $hour * 60 + $minute;
+    }
+
+    /**
+     * @return array{int, int}|null
+     *
+     * @throws \Throwable when the setting cannot be read
+     */
+    private function readConfiguredSendTime(string $param): ?array
+    {
+        $systemService = $this->di['mod_service']('system');
+
+        return $this->parseConfiguredSendTime($systemService->getParamValue($param, ''));
+    }
+
+    /**
+     * Bypass the System module's request-scoped setting cache.
+     *
+     * @return array{int, int}|null
+     *
+     * @throws \Throwable when the setting cannot be read
+     */
+    private function readRenewalInvoiceSendTimeFromDatabase(): ?array
+    {
+        $connection = $this->di['em']->getConnection();
+        $configured = $connection->fetchOne(
+            'SELECT value FROM setting WHERE param = ?' . RowLock::suffix($connection),
+            ['invoice_renewal_send_time']
+        );
+
+        return $this->parseConfiguredSendTime($configured);
+    }
+
+    /** @return array{int, int}|null */
+    private function parseConfiguredSendTime(mixed $configured): ?array
+    {
         $configured = trim((string) ($configured ?? ''));
-        if ($configured === '') {
-            return true;
-        }
-
-        if (!preg_match('/^(\d{1,2}):(\d{2})$/', $configured, $matches)) {
-            return true;
+        if ($configured === '' || !preg_match('/^(\d{1,2}):(\d{2})$/', $configured, $matches)) {
+            return null;
         }
 
         $hour = (int) $matches[1];
         $minute = (int) $matches[2];
         if ($hour > 23 || $minute > 59) {
-            return true;
+            return null;
         }
 
-        $now ??= new \DateTimeImmutable();
-
-        return ((int) $now->format('H')) * 60 + ((int) $now->format('i')) >= $hour * 60 + $minute;
+        return [$hour, $minute];
     }
 
     private function _isAutoIssued(): bool
@@ -7448,14 +8401,35 @@ class Service implements InjectionAwareInterface
      * hash is empty or in a legacy format by generating a fresh modern
      * hash. Called when an admin re-sends an invoice or payment reminder.
      */
-    public function extendInvoiceHashLifetime(Invoice $invoice): void
+    public function extendInvoiceHashLifetime(Invoice $invoice, bool $skipOnReadFailure = false, bool $replaceExtendedCredential = false): void
     {
+        try {
+            $expiration = $this->computeHashExpiration();
+        } catch (\Throwable $e) {
+            if (!$skipOnReadFailure) {
+                throw $e;
+            }
+            $this->di['logger']->warning(
+                'Could not read invoice link lifetime for invoice #{id}; keeping its existing link expiry: {error}',
+                ['id' => $invoice->getId(), 'error' => $e->getMessage()]
+            );
+
+            return;
+        }
+
         $hash = $invoice->getHash();
         $isModern = is_string($hash) && preg_match('/^[a-f0-9]{30,60}$/', $hash) === 1;
-        if (!$isModern) {
+        $currentExpiry = $invoice->getHashExpiresAt();
+        $extendsCredential = $replaceExtendedCredential
+            && $currentExpiry !== null
+            && ($expiration === null || $expiration > $currentExpiry);
+        if (!$isModern
+            || ($replaceExtendedCredential && $this->isHashExpired($invoice))
+            || $extendsCredential
+        ) {
             $invoice->setHash(bin2hex(random_bytes(random_int(15, 30))));
         }
-        $invoice->setHashExpiresAt($this->computeHashExpiration());
+        $invoice->setHashExpiresAt($expiration);
         $this->di['em']->persist($invoice);
         $this->di['em']->flush();
     }
@@ -7500,6 +8474,33 @@ class Service implements InjectionAwareInterface
         $options->setChroot(PATH_ROOT);
 
         return new Dompdf($options);
+    }
+
+    private function buildInvoicePdfBaseName(string $serieNr, ?int $invoiceId): string
+    {
+        $baseName = trim($serieNr);
+        if ($baseName === '' || $this->sanitizePdfFileName($baseName) === 'invoice') {
+            $baseName = 'invoice';
+        }
+
+        return $invoiceId !== null ? $baseName . '-' . $invoiceId : $baseName;
+    }
+
+    /**
+     * Fit the attachment name within the email queue's VARCHAR(255)
+     * attachment_name column while keeping the invoice ID suffix and extension.
+     */
+    private function buildInvoicePdfAttachmentName(string $serieNr, ?int $invoiceId): string
+    {
+        $baseName = $this->sanitizePdfFileName($this->buildInvoicePdfBaseName($serieNr, $invoiceId));
+        $maxBaseLength = 255 - strlen('.pdf');
+        if (strlen($baseName) > $maxBaseLength) {
+            $suffix = $invoiceId !== null ? '-' . $invoiceId : '';
+            $prefix = rtrim(substr($baseName, 0, $maxBaseLength - strlen($suffix)), '.-');
+            $baseName = ($prefix !== '' ? $prefix : 'invoice') . $suffix;
+        }
+
+        return $baseName . '.pdf';
     }
 
     protected function createPdfResponse(string $content, string $fileName): Response

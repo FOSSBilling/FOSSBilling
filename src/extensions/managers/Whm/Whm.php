@@ -12,7 +12,7 @@ declare(strict_types=1);
 namespace FOSSBilling\Extension\Manager\Whm;
 
 use Random\RandomException;
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 /**
  * cPanel API.
@@ -686,15 +686,16 @@ class Whm extends \FOSSBilling\Core\Extension\Contract\Server\Manager
                 'headers' => ['Authorization' => $authHeader],
                 'body' => ['api.version' => 1] + $params,
             ]);
-        } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Core\Extension\Contract\Server\Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
-            $this->getLog()->error($e->getMessage());
+            // Responses are lazy: read inside the try so transport and status errors are caught here.
+            $body = $response->getContent();
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $error->getMessage());
+            $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
 
-            throw $e;
+            throw new \FOSSBilling\Core\Extension\Contract\Server\Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         // Decode the response from JSON into a PHP variable
-        $body = $response->getContent();
         $json = json_decode($body);
 
         // Check the response for errors and throw a \FOSSBilling\Core\Extension\Contract\Server\Exception if any are found

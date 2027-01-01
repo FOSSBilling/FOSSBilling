@@ -388,6 +388,7 @@ function paypalRestFailureContext(string $status = 'DECLINED', ?string $currentS
         Invoice::class, PayGateway::class, Transaction::class,
         Box\Mod\Invoice\Entity\GatewayChargeAttempt::class, Box\Mod\Invoice\Entity\InvoiceItem::class,
     ]));
+    $db->executeStatement('CREATE TABLE client_balance (id INTEGER PRIMARY KEY, gateway_transaction_id INTEGER, gateway_receipt_key TEXT)');
     $gateway = (new PayGateway())->setGateway('PayPalEmail');
     $invoice = (new Invoice())->setStatus('unpaid')->setIssued(true)->setClientId(9)->setCurrency('USD')->setHash('capture-retry');
     $em->persist($gateway);

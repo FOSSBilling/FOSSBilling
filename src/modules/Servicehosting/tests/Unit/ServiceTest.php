@@ -127,7 +127,7 @@ test('validate order data', function (string $field, string $exceptionMessage, i
 
     try {
         $service->validateOrderData($data);
-        expect(true)->toBeFalse('Expected FOSSBilling\Core\Exception\BaseException was not thrown.');
+        expect(true)->toBeFalse('Expected ' . FOSSBilling\Core\Exception\BaseException::class . ' was not thrown.');
     } catch (FOSSBilling\Core\Exception\BaseException $e) {
         expect($e->getMessage())->toBe($exceptionMessage);
         expect($e->getCode())->toBe($excCode);
@@ -1962,6 +1962,22 @@ test('clientSettableConfigKeys returns the hosting allowlist', function (): void
     expect($allowed)->not->toContain('reseller');
 });
 
+test('adminControlledConfigKeys returns the hosting admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain(
+        'server_id',
+        'hosting_plan_id',
+        'reseller',
+        'subdomain_base_domain',
+        'free_domain',
+        'free_tlds',
+        'import',
+        'username',
+        'password',
+    );
+});
+
 test('validateOrderData rejects admin-controlled values differing from product config', function (string $field, mixed $injectedValue): void {
     $service = new Service();
     $product = createEntity(Product::class, [
@@ -1979,7 +1995,7 @@ test('validateOrderData rejects admin-controlled values differing from product c
 
     try {
         $service->validateOrderData($data, $product);
-        expect(true)->toBeFalse('Expected FOSSBilling\Core\Exception\InformationException was not thrown.');
+        expect(true)->toBeFalse('Expected ' . FOSSBilling\Core\Exception\InformationException::class . ' was not thrown.');
     } catch (FOSSBilling\Core\Exception\InformationException $e) {
         expect($e->getMessage())->toBe('The requested configuration does not match the selected product.');
         expect($e->getCode())->toBe(705);
@@ -2360,7 +2376,7 @@ test('hosting provisioning retries failed steps without saving passwords', funct
     $provision = fn () => $uncancel ? $orderService->uncancelFromOrder($order) : $orderService->createFromOrder($order);
 
     for ($attempt = 0; $attempt < $failureAttempts; ++$attempt) {
-        expect($provision)->toThrow($timedOut ? Symfony\Component\HttpClient\Exception\TransportException::class : ($failedStep === 'createacct' ? FOSSBilling\Core\Extension\Contract\Server\Exception::class : FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException::class));
+        expect($provision)->toThrow($timedOut || $failedStep === 'createacct' ? FOSSBilling\Core\Extension\Contract\Server\Exception::class : FOSSBilling\Core\Extension\Contract\Server\PartialProvisioningException::class);
         expect($order->getStatus())->toBe($uncancel ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP)
             ->and($snapshot->getUsername())->toBe('example')
             ->and($snapshot->getProvisioningStep())->toBe(match ($failedStep) {

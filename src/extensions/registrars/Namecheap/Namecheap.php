@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace FOSSBilling\Extension\Registrar\Namecheap;
 
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 class Namecheap extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAbstract
 {
@@ -132,19 +132,19 @@ class Namecheap extends \FOSSBilling\Core\Extension\Contract\Registrar\AdapterAb
                 $response = $client->request('POST', $callUrl, [
                     'body' => $this->_formatParams($params),
                 ]);
-                $this->getLog()->debug('API REQUEST: ' . $callUrl . '?' . $this->_formatParams($params));
+                $this->getLog()->debug('API REQUEST: ' . $this->redactSecrets($callUrl . '?' . $this->_formatParams($params)));
             } else {
                 $response = $client->request('GET', $callUrl . '?' . $this->_formatParams($params));
-                $this->getLog()->debug('API REQUEST: ' . $callUrl . '?' . $this->_formatParams($params));
+                $this->getLog()->debug('API REQUEST: ' . $this->redactSecrets($callUrl . '?' . $this->_formatParams($params)));
             }
-        } catch (HttpExceptionInterface $error) {
-            $e = new \FOSSBilling\Core\Extension\Contract\Registrar\Exception("HttpClientException: {$error->getMessage()}.");
-            $this->getLog()->error($e->getMessage());
+            // Responses are lazy: read inside the try so transport and status errors are caught here.
+            $data = $response->getContent();
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $this->redactSecrets($error->getMessage()));
+            $placeholders = [':action:' => $params['Command'], ':type:' => 'Namecheap'];
 
-            throw $e;
+            throw new \FOSSBilling\Core\Extension\Contract\Registrar\Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
-
-        $data = $response->getContent();
 
         $this->getLog()->info('API RESULT: ' . $data);
 

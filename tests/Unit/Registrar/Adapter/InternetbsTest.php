@@ -23,6 +23,51 @@ function createInternetbsAdapter(HttpClientInterface $httpClient): FOSSBilling\E
     };
 }
 
+test('Internetbs wraps client failures in a registrar exception without logging credentials', function (array $responseInfo): void {
+    $adapter = createInternetbsAdapter(new MockHttpClient(
+        function (string $method, string $url) use ($responseInfo): MockResponse {
+            if (isset($responseInfo['error'])) {
+                return new MockResponse('', ['error' => $responseInfo['error'] . ' for "' . $url . '?apikey=test-key".']);
+            }
+
+            return new MockResponse('', $responseInfo);
+        }
+    ));
+
+    $logger = new class extends Psr\Log\AbstractLogger {
+        /** @var list<string> */
+        public array $lines = [];
+
+        public function log($level, string|Stringable $message, array $context = []): void
+        {
+            $this->lines[] = (string) $message;
+        }
+    };
+    $adapter->setLog($logger);
+
+    $domain = (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com');
+
+    try {
+        $adapter->isDomainAvailable($domain);
+        $this->fail('Expected a registrar exception');
+    } catch (FOSSBilling\Core\Extension\Contract\Registrar\Exception $e) {
+        expect($e->getMessage())->toBe('Failed to /Domain/Check with the Internetbs registrar, check the error logs for further details');
+    }
+
+    $logged = implode("\n", $logger->lines);
+    expect($logger->lines)->not->toBeEmpty()
+        ->and($logged)
+            ->not->toContain('test-key')
+            ->not->toContain('test-password');
+
+    if (isset($responseInfo['error'])) {
+        expect($logged)->toContain('apikey=***REDACTED***');
+    }
+})->with([
+    'network error' => [['error' => 'Could not connect to server']],
+    'HTTP error' => [['http_code' => 500]],
+]);
+
 test('Internetbs reads French registrant names with and without leading TLD dots', function (string $tld, ?string $entityName, string $expectedName): void {
     $fields = ['status=SUCCESS', 'expirationdate=2030-10-06', 'contacts_registrant_firstname=Test', 'contacts_registrant_lastname=Registrant'];
     if ($entityName !== null) {

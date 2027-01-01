@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
-      - uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7
+      - uses: release-drafter/release-drafter@a8c0645c9a394340fc4c35b945a4c5d227fd82da # v8
         with:
           config-name: release-drafter.yml
         env:
@@ -186,7 +186,7 @@ jobs:
         run: |
           GITHUB_SHORT_SHA="$(echo "${GITHUB_SHA}" | cut -c1-7)"
           echo "GITHUB_SHORT_SHA=${GITHUB_SHORT_SHA}" >> "$GITHUB_ENV"
-          zip -qr ../FOSSBilling-preview-${GITHUB_SHORT_SHA}.zip . -x '.update-lock' '.update-extraction-pending' 'data/uploads/.update-runtime.lock' 'data/update-finalization.*' 'config.php' 'config.old.php'
+          zip -qr "../FOSSBilling-preview-${GITHUB_SHORT_SHA}.zip" . -x '.update-lock' '.update-extraction-pending' '.update-runtime.lock' '.update-lock-location' 'data/uploads/.update-runtime.lock' 'data/update-finalization.*' 'config.php' 'config.old.php'
           echo "FOSSBILLING_PREVIEW_DIGEST=sha256:$(sha256sum ../FOSSBilling-preview-${GITHUB_SHORT_SHA}.zip | awk '{print $1}')" >> "$GITHUB_ENV"
         working-directory: ./src/
 

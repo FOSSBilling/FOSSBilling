@@ -73,7 +73,7 @@ test('a bare "null" response is not silently treated as a scalar', function (): 
         ->toThrow(FOSSBilling\Core\Extension\Contract\Registrar\Exception::class);
 });
 
-test('a non-JSON response (e.g. an HTML error/rate-limit page) throws a \FOSSBilling\Core\Extension\Contract\Registrar\Exception instead of leaking a JsonException', function (): void {
+test('a non-JSON response (e.g. an HTML error/rate-limit page) throws a \\' . \FOSSBilling\Core\Extension\Contract\Registrar\Exception::class . ' instead of leaking a JsonException', function (): void {
     // A 2xx response whose body isn't valid JSON at all (an HTML error page,
     // a WAF block page, a truncated response) made toArray() throw Symfony's
     // raw JsonException uncaught - only the 4xx/5xx and bare-scalar cases were
@@ -115,7 +115,7 @@ test('a non-JSON response never logs the request URL, since it carries auth-user
         ->and($logged)->not->toContain('api-key');
 });
 
-test('an error-object response still throws a \FOSSBilling\Core\Extension\Contract\Registrar\Exception', function (): void {
+test('an error-object response still throws a \\' . \FOSSBilling\Core\Extension\Contract\Registrar\Exception::class, function (): void {
     $httpClient = new MockHttpClient(fn (): MockResponse => new MockResponse(json_encode([
         'status' => 'ERROR',
         'message' => 'Invalid API key',
@@ -430,3 +430,38 @@ test('getDomainDetails tolerates a details response missing optional keys', func
         ->and($domain->getEpp())->toBeNull()
         ->and($domain->getPrivacyEnabled())->toBeFalse();
 });
+
+test('error messages and logs use the concrete registrar name', function (string $class, string $expectedName): void {
+    $adapter = Mockery::mock($class . '[getHttpClient]', [['userid' => '12345', 'api-key' => 'secret']]);
+    $adapter->shouldReceive('getHttpClient')->andReturn(new MockHttpClient(
+        fn (): MockResponse => new MockResponse(json_encode([
+            'status' => 'ERROR',
+            'message' => 'Invalid reseller',
+        ]))
+    ));
+
+    $logger = new class extends Psr\Log\AbstractLogger {
+        /** @var list<string> */
+        public array $lines = [];
+
+        public function log($level, string|Stringable $message, array $context = []): void
+        {
+            $this->lines[] = (string) $message;
+        }
+    };
+    $adapter->setLog($logger);
+
+    try {
+        $adapter->isDomaincanBeTransferred(createResellerclubDomain());
+        $this->fail('Expected a registrar exception');
+    } catch (FOSSBilling\Core\Extension\Contract\Registrar\Exception $e) {
+        expect($e->getMessage())->toBe("Failed to domains/validate-transfer with the {$expectedName} registrar, check the error logs for further details");
+    }
+
+    expect(implode("\n", $logger->lines))->toContain("{$expectedName} error: Invalid reseller");
+})->with([
+    'ResellerClub' => [FOSSBilling\Extension\Registrar\Resellerclub\Resellerclub::class, 'ResellerClub'],
+    'NetEarthOne' => [FOSSBilling\Extension\Registrar\Netearthone\Netearthone::class, 'NetEarthOne'],
+    'Resell.biz' => [FOSSBilling\Extension\Registrar\Resellbiz\Resellbiz::class, 'Resell.biz'],
+    'ResellerID' => [FOSSBilling\Extension\Registrar\Resellerid\Resellerid::class, 'ResellerID'],
+]);

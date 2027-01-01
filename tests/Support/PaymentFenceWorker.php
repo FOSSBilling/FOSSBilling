@@ -55,7 +55,9 @@ if (in_array($action, ['stripe_initial', 'stripe_initial_unpaid', 'stripe_invoic
         $subscriptions = Mockery::mock();
         $subscriptions->shouldReceive('retrieve')->andReturn($remoteSubscription);
         $sdk = Mockery::mock(Stripe\StripeClient::class);
-        $sdk->subscriptions = $subscriptions;
+        $sdkV1 = Mockery::mock();
+        $sdk->v1 = $sdkV1;
+        $sdkV1->subscriptions = $subscriptions;
     } else {
         $sdk = Mockery::mock(Stripe\StripeClient::class);
     }

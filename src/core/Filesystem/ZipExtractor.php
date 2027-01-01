@@ -14,16 +14,21 @@ namespace FOSSBilling\Core\Filesystem;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 
-final class ZipExtractor
+final readonly class ZipExtractor
 {
+    public function __construct(private Filesystem $filesystem = new Filesystem())
+    {
+    }
+
     /**
      * Validate the entire archive before writing, then restore its Unix modes.
      * The caller supplies the path/type policy for core or extension packages.
      *
      * @param callable(string, int): void $validateEntry
-     * @param (callable(): void)|null     $beforeWrite   Called once after validation and before changing any destination path
+     * @param (callable(): void)|null     $beforeWrite   Called after validation and preparation, before extracting the remaining archive entries
+     * @param string|null                 $prepareFile   Trusted destination-relative file safe to install before the write callback if missing
      */
-    public function extract(string $archive, string $destination, callable $validateEntry, int $maxEntries = PHP_INT_MAX, int $maxBytes = PHP_INT_MAX, ?callable $beforeWrite = null): void
+    public function extract(string $archive, string $destination, callable $validateEntry, int $maxEntries = PHP_INT_MAX, int $maxBytes = PHP_INT_MAX, ?callable $beforeWrite = null, ?string $prepareFile = null): void
     {
         if (!class_exists(\ZipArchive::class)) {
             throw new \RuntimeException('The PHP ZIP extension must be installed and enabled to extract archives.');
@@ -35,7 +40,7 @@ final class ZipExtractor
             throw new \RuntimeException(sprintf('Unable to open ZIP archive (error %s).', $result));
         }
 
-        $filesystem = new Filesystem();
+        $filesystem = $this->filesystem;
 
         try {
             if ($zip->numFiles > $maxEntries) {
@@ -74,13 +79,43 @@ final class ZipExtractor
                 throw new \RuntimeException('The ZIP extraction destination must be a writable directory.');
             }
 
-            // Core updates publish a durable recovery marker only after archive
-            // validation succeeds, but before any application path is changed.
-            if ($beforeWrite !== null && $entries !== []) {
+            $directories = [];
+            $hasEntries = $entries !== [];
+            if ($prepareFile !== null && $hasEntries) {
+                $path = $destination . '/' . $prepareFile;
+                $directory = Path::getDirectory($path);
+                $this->createDirectory($directory, rtrim($destination, '/'), $filesystem, $directories);
+
+                if (!$filesystem->exists($path) && !is_link($path)) {
+                    foreach ($entries as $index => $entry) {
+                        if (!$entry['directory'] && ($entry['mode'] & 0o170000) !== 0o120000
+                            && str_replace('\\', '/', $entry['name']) === $prepareFile) {
+                            $this->extractFile($zip, $entry, $path, $filesystem, overwrite: false);
+                            unset($entries[$index]);
+
+                            break;
+                        }
+                    }
+                }
+
+                if (isset($directories[$directory]) && !$filesystem->exists($path)) {
+                    // The archive may omit the prepared file.
+                    // A suffix keeps Symfony from falling back to the system temp directory.
+                    $probe = $filesystem->tempnam($directory, '.fossbilling-zip-', '.tmp');
+
+                    try {
+                        $filesystem->appendToFile($probe, 'probe');
+                    } finally {
+                        $filesystem->remove($probe);
+                    }
+                }
+            }
+
+            // Core updates publish the recovery marker before writing the remaining entries.
+            if ($beforeWrite !== null && $hasEntries) {
                 $beforeWrite();
             }
 
-            $directories = [];
             foreach ($entries as $entry) {
                 // Core updates skip symlinks; extension validation rejects them.
                 if (($entry['mode'] & 0o170000) === 0o120000) {
@@ -118,7 +153,7 @@ final class ZipExtractor
     }
 
     /** @param array{index: int, size: int, crc: int, mode: int, mtime: int} $entry */
-    private function extractFile(\ZipArchive $zip, array $entry, string $path, Filesystem $filesystem): void
+    private function extractFile(\ZipArchive $zip, array $entry, string $path, Filesystem $filesystem, bool $overwrite = true): void
     {
         $temporary = $filesystem->tempnam(Path::getDirectory($path), '.fossbilling-zip-');
 
@@ -151,7 +186,7 @@ final class ZipExtractor
 
             $filesystem->chmod($temporary, $entry['mode'] & 0o7777);
             $filesystem->touch($temporary, $entry['mtime']);
-            $filesystem->rename($temporary, $path, true);
+            $filesystem->rename($temporary, $path, $overwrite);
         } finally {
             $filesystem->remove($temporary);
         }

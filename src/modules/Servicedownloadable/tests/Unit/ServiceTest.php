@@ -271,6 +271,12 @@ test('clientSettableConfigKeys returns the downloadable allowlist', function ():
     expect($allowed)->not->toContain('files');
 });
 
+test('adminControlledConfigKeys returns the downloadable admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain('files', 'update_orders');
+});
+
 test('attachOrderConfig merges admin config over client data (admin wins)', function (): void {
     $service = new Service();
 

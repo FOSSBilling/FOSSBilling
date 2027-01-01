@@ -23,6 +23,11 @@ class Resellerid extends \FOSSBilling\Extension\Registrar\Resellerclub\Resellerc
         }
     }
 
+    protected function getRegistrarName(): string
+    {
+        return 'ResellerID';
+    }
+
     #[\Override]
     public static function getConfig(): array
     {

@@ -198,6 +198,12 @@ test('clientSettableConfigKeys returns the apikey allowlist', function (): void 
     expect($allowed)->not->toContain('case');
 });
 
+test('adminControlledConfigKeys returns the apikey admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain('length', 'split', 'split_interval', 'case');
+});
+
 test('install creates the service_apikey table portably instead of via raw MySQL DDL', function (): void {
     // Regression test: install() used to run raw MySQL-only DDL (backticks, ENGINE=InnoDB)
     // directly, which fails outright on PostgreSQL/SQLite - confirmed here against a real

@@ -78,6 +78,24 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         ];
     }
 
+    /**
+     * Top-level cart-config keys controlled by the product configuration.
+     * Order-form field names colliding with these keys are never accepted
+     * from client input, even when absent from the stored product config.
+     *
+     * @return list<string>
+     */
+    public function adminControlledConfigKeys(): array
+    {
+        return [
+            'free_domain',
+            'free_transfer',
+            'free_tlds',
+            'free_domain_periods',
+            'free_domain_renewals',
+        ];
+    }
+
     public function getModulePermissions(): array
     {
         return [
@@ -322,6 +340,16 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
             ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
 
+        $this->copyRegistrantContact($model, $client);
+
+        $this->di['em']->persist($model);
+        $this->di['em']->flush();
+
+        return $model;
+    }
+
+    private function copyRegistrantContact(ServiceDomain $model, Client $client): void
+    {
         $model->setContactFirstName($client->getFirstName());
         $model->setContactLastName($client->getLastName());
         $model->setContactEmail($client->getEmail());
@@ -334,16 +362,19 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $model->setContactPostcode($client->getPostcode());
         $model->setContactPhoneCc($client->getPhoneCc());
         $model->setContactPhone($client->getPhone());
-
-        $this->di['em']->persist($model);
-        $this->di['em']->flush();
-
-        return $model;
     }
 
     public function action_activate(Order $order): ServiceDomain
     {
         $model = $this->_getOrderService($order);
+
+        if ($order->getStatus() === Order::STATUS_FAILED_SETUP && in_array($model->getAction(), ['register', 'transfer'], true)) {
+            $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
+                ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
+            $this->copyRegistrantContact($model, $client);
+            // Flush now so corrected details persist even if the registrar call below throws.
+            $this->di['em']->flush();
+        }
 
         // @adapterAction
         [$domain, $adapter] = $this->_getD($model);
@@ -1337,7 +1368,7 @@ class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
                     $currentValue = null;
                     foreach (['get' . $property, 'is' . $property] as $method) {
                         if (method_exists($model, $method)) {
-                            $currentValue = $model->$method();
+                            $currentValue = $model->{$method}();
 
                             break;
                         }

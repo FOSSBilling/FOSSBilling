@@ -198,6 +198,14 @@ abstract class AdapterAbstract
     abstract public function unlock(Domain $domain);
 
     /**
+     * HTTP client exception messages quote the request URL, credentials included.
+     */
+    protected function redactSecrets(string $text): string
+    {
+        return preg_replace('/\b(api-?key|auth-userid)=[^&"\s]*/i', '$1=***REDACTED***', $text) ?? 'Message redacted';
+    }
+
+    /**
      * Sets the logger to use for logging messages.
      */
     public function setLog(LoggerInterface $logger): static
