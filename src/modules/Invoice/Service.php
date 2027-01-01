@@ -5720,8 +5720,9 @@ class Service implements InjectionAwareInterface
             }
         }
 
+        $invoiceHistoryIds = $invoice instanceof Invoice ? $this->discountInvoiceHistoryIds($invoice) : [$invoiceId];
         foreach ($siblings as $siblingId => $sibling) {
-            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceId, $remainingProductIds, $checkoutLineOrderIds[$siblingId] ?? false, false);
+            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceHistoryIds, $remainingProductIds, $checkoutLineOrderIds[$siblingId] ?? false, false);
             if ($change['amount'] > 0 || $change['redemptions'] !== []) {
                 return true;
             }
@@ -5730,12 +5731,28 @@ class Service implements InjectionAwareInterface
         return false;
     }
 
+    /** @return non-empty-list<int> The current invoice followed by its predecessors. */
+    private function discountInvoiceHistoryIds(Invoice $invoice): array
+    {
+        // Reissue moves reserved shares and leaves released rows on the invoice
+        // that recorded the release. Follow that history for the rounding allowance.
+        $invoiceIds = [(int) $invoice->getId() => true];
+        $repository = $this->getInvoiceRepository();
+        while (($previousId = $invoice?->getReplacesInvoiceId()) !== null && !isset($invoiceIds[$previousId])) {
+            $invoiceIds[$previousId] = true;
+            $invoice = $repository->find($previousId);
+        }
+
+        return array_keys($invoiceIds);
+    }
+
     /**
-     * @param list<int> $remainingProductIds
+     * @param non-empty-list<int> $invoiceHistoryIds
+     * @param list<int>           $remainingProductIds
      *
      * @return array{amount: float, redemptions: list<PromoRedemption>, freeSetup: bool}
      */
-    private function dependentDiscountChange(Order $sibling, Order $deletedOrder, int $invoiceId, array $remainingProductIds, bool $isCheckoutLine, bool $lockRedemptions): array
+    private function dependentDiscountChange(Order $sibling, Order $deletedOrder, array $invoiceHistoryIds, array $remainingProductIds, bool $isCheckoutLine, bool $lockRedemptions): array
     {
         $productService = $this->di['mod_service']('Product');
         $deletedProductId = $deletedOrder->getProductId();
@@ -5745,7 +5762,7 @@ class Service implements InjectionAwareInterface
         $monetaryShares = 0;
         $releasedRedemptions = [];
         $releasedFreeSetup = false;
-        foreach ($this->checkoutRedemptionsForDeletion($sibling, $invoiceId, $lockRedemptions) as $redemption) {
+        foreach ($this->checkoutRedemptionsForDeletion($sibling, $invoiceHistoryIds, $lockRedemptions) as $redemption) {
             $share = (float) $redemption->getDiscountAmount();
             $previouslyReleased = $redemption->getStatus() === PromoRedemption::STATUS_RELEASED;
             $promo = $redemption->getPromo();
@@ -5783,15 +5800,20 @@ class Service implements InjectionAwareInterface
         ];
     }
 
-    /** @return list<PromoRedemption> */
-    private function checkoutRedemptionsForDeletion(Order $sibling, int $invoiceId, bool $lockRedemptions): array
+    /**
+     * @param non-empty-list<int> $invoiceHistoryIds
+     *
+     * @return list<PromoRedemption>
+     */
+    private function checkoutRedemptionsForDeletion(Order $sibling, array $invoiceHistoryIds, bool $lockRedemptions): array
     {
         $em = $this->di['em'];
         $query = $em->createQueryBuilder()->select('r')->from(PromoRedemption::class, 'r')
-            ->where('r.clientOrderId = :siblingId AND r.invoiceId = :invoiceId AND r.phase = :phase')
-            ->andWhere('r.status = :reserved OR (r.status = :released AND r.releaseReason = :deletionReason)')
+            ->where('r.clientOrderId = :siblingId AND r.phase = :phase')
+            ->andWhere('(r.invoiceId = :invoiceId AND r.status = :reserved) OR (r.invoiceId IN (:invoiceHistoryIds) AND r.status = :released AND r.releaseReason = :deletionReason)')
             ->setParameter('siblingId', (int) $sibling->getId())
-            ->setParameter('invoiceId', $invoiceId)
+            ->setParameter('invoiceId', $invoiceHistoryIds[0])
+            ->setParameter('invoiceHistoryIds', $invoiceHistoryIds, \Doctrine\DBAL\ArrayParameterType::INTEGER)
             ->setParameter('phase', PromoRedemption::PHASE_CHECKOUT)
             ->setParameter('reserved', PromoRedemption::STATUS_RESERVED)
             ->setParameter('released', PromoRedemption::STATUS_RELEASED)
@@ -5949,9 +5971,10 @@ class Service implements InjectionAwareInterface
 
         $productService = $this->di['mod_service']('Product');
         $checkBillingGrants = (bool) $staffActor;
+        $invoiceHistoryIds = $this->discountInvoiceHistoryIds($invoice);
 
         foreach ($siblings as $siblingId => $sibling) {
-            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceId, $remainingProductIds, $checkoutLines[$siblingId] ?? false, true);
+            $change = $this->dependentDiscountChange($sibling, $deletedOrder, $invoiceHistoryIds, $remainingProductIds, $checkoutLines[$siblingId] ?? false, true);
             $removed = $change['amount'];
             $promoRemoved = $change['redemptions'] !== [];
             // Billing may have changed while backend deletion was running.
