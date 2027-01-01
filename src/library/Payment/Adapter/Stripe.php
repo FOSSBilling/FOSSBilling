@@ -683,6 +683,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
 
         if ($charge->status === 'succeeded') {
+            // Outside any wrapper: receipt recording must still record
+            // verified funds while a deletion hold defers settlement.
             $tx->setStatus(Transaction::STATUS_PROCESSING);
             if (!$this->applyOneTimePayment($tx, $invoice, $charge)) {
                 $this->di['em']->remove($tx);
@@ -692,22 +694,33 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             return;
         }
 
-        $paymentStatus = match ($charge->status) {
-            'succeeded' => Transaction::STATUS_PROCESSED,
-            'requires_action' => Transaction::STATUS_RECEIVED,
-            'requires_confirmation' => Transaction::STATUS_RECEIVED,
-            'requires_capture' => Transaction::STATUS_RECEIVED,
-            'processing' => Transaction::STATUS_RECEIVED,
-            'pending' => Transaction::STATUS_RECEIVED,
-            'requires_payment_method' => Transaction::STATUS_ERROR,
-            'canceled' => Transaction::STATUS_ERROR,
-            'failed' => Transaction::STATUS_ERROR,
-            default => Transaction::STATUS_ERROR,
-        };
+        $this->di['em']->wrapInTransaction(function () use ($tx, $invoice, $charge): void {
+            if ($invoice instanceof Invoice) {
+                // Serialize admission of a not-yet-funded processing state
+                // with the deletion claim's invoice lock.
+                $this->di['em']->getRepository(Invoice::class)->lockAndGetStatus((int) $invoice->getId());
+                if ($this->di['mod_service']('Invoice')->invoiceHasDeletionHold($invoice)) {
+                    throw new RetryableCallbackException('Payment cannot be processed while an order deletion is in progress for this invoice.');
+                }
+            }
 
-        $tx->setStatus($paymentStatus);
-        $tx->setUpdatedAt(new DateTimeImmutable());
-        $this->di['em']->flush();
+            $paymentStatus = match ($charge->status) {
+                'succeeded' => Transaction::STATUS_PROCESSED,
+                'requires_action' => Transaction::STATUS_RECEIVED,
+                'requires_confirmation' => Transaction::STATUS_RECEIVED,
+                'requires_capture' => Transaction::STATUS_RECEIVED,
+                'processing' => Transaction::STATUS_RECEIVED,
+                'pending' => Transaction::STATUS_RECEIVED,
+                'requires_payment_method' => Transaction::STATUS_ERROR,
+                'canceled' => Transaction::STATUS_ERROR,
+                'failed' => Transaction::STATUS_ERROR,
+                default => Transaction::STATUS_ERROR,
+            };
+
+            $tx->setStatus($paymentStatus);
+            $tx->setUpdatedAt(new DateTimeImmutable());
+            $this->di['em']->flush();
+        });
     }
 
     private function processSetupIntent($api_admin, Transaction $tx, ?Invoice $invoice, array $data, int $gateway_id): void
@@ -725,11 +738,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         // completed setup intent would subscribe/charge the requester but
         // credit and mark paid whatever invoice_id was supplied.
         if ($setupIntent->status === 'succeeded' && $invoice instanceof Invoice && $this->setupIntentBelongsToInvoice($setupIntent, $invoice, $gateway_id)) {
-            $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-            $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
-
             try {
-                $subscription = $this->createStripeSubscription($customerId, $priceId, $setupIntent, $invoice, $tx);
+                $subscription = $this->createStripeSubscription($setupIntent, $invoice, $tx);
             } catch (Stripe\Exception\ApiErrorException $e) {
                 // Only handle the expected race where the setup_intent.succeeded
                 // webhook created the subscription concurrently with the same
@@ -765,7 +775,9 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                 return;
             }
             $tx->setAmount((string) $firstCharge);
-            $tx->setStatus(Transaction::STATUS_PROCESSED);
+            if ($tx->getStatus() === Transaction::STATUS_PROCESSING) {
+                $tx->setStatus(Transaction::STATUS_PROCESSED);
+            }
         } else {
             $tx->setStatus(Transaction::STATUS_ERROR);
         }
@@ -991,7 +1003,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
 
         if ($keepTransaction) {
-            if ($tx->getStatus() !== Transaction::STATUS_ERROR) {
+            if ($tx->getStatus() === Transaction::STATUS_PROCESSING) {
                 $tx->setStatus(Transaction::STATUS_PROCESSED);
             }
         } else {
@@ -1366,8 +1378,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
                 throw new FOSSBilling\Core\Exception\InformationException('Invoice not found for cleared payment.');
             }
             $this->di['mod_service']('Invoice')->settleClearingPayment($invoice, $clearing, $tx);
-        } else {
-            $this->applyOneTimePayment($tx, $invoice, $paymentIntent);
+        } elseif (!$this->applyOneTimePayment($tx, $invoice, $paymentIntent)) {
+            return false;
         }
 
         return true;
@@ -1555,15 +1567,12 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         $tx->setInvoice($invoice);
         $this->di['em']->flush();
 
-        $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
-        $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
-
         // createStripeSubscription uses an idempotency key based on the
         // invoice ID, so this is safe even if the redirect flow races.
         // If both fire simultaneously, Stripe returns the same subscription
         // to the first and a "concurrent request" error to the second.
         try {
-            $subscription = $this->createStripeSubscription($customerId, $priceId, $setupIntent, $invoice, $tx);
+            $subscription = $this->createStripeSubscription($setupIntent, $invoice, $tx);
         } catch (Stripe\Exception\ApiErrorException $e) {
             // Only treat idempotency conflicts as the expected race with the
             // redirect flow; rethrow all other API errors (card declined, auth
@@ -2390,7 +2399,7 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
         }
     }
 
-    private function createStripeSubscription(string $customerId, string $priceId, Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): Stripe\Subscription
+    private function createStripeSubscription(Stripe\SetupIntent $setupIntent, Invoice $invoice, ?Transaction $transaction = null): Stripe\Subscription
     {
         if ($transaction?->getSId()) {
             $subscription = $this->stripe->v1->subscriptions->retrieve($transaction->getSId(), []);
@@ -2405,6 +2414,8 @@ class Payment_Adapter_Stripe implements FOSSBilling\Core\Container\InjectionAwar
             throw new FOSSBilling\Core\Exception\InformationException('This transaction already credited a Stripe payment. Record its verified subscription ID before retrying.');
         }
 
+        $customerId = $this->resolveSubscriptionCustomerId($setupIntent, $invoice);
+        $priceId = $this->resolveSubscriptionPriceId($setupIntent, $invoice);
         $subscriptionParams = [
             'customer' => $customerId,
             'items' => [[

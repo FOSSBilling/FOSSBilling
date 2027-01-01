@@ -2348,6 +2348,9 @@ class Service implements InjectionAwareInterface
         string $status = PromoRedemption::STATUS_COMMITTED,
     ): int {
         $redemption = $this->newPromoRedemption($promo, $client, $order, $invoice, $phase, $discountAmount, $currency, $createdAt, $status);
+        // Callers of this method add a price discount only; they never
+        // waive a setup fee, so the snapshot must not claim one.
+        $redemption->setFreeSetup(false);
         $this->di['em']->persist($redemption);
         $this->di['em']->flush();
 
@@ -2941,9 +2944,11 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Release the selected reservations and decrement their checkout usage counts.
+     *
      * @param list<PromoRedemption> $redemptions
      */
-    private function releasePromoRedemptions(array $redemptions, string $reason): void
+    public function releasePromoRedemptions(array $redemptions, string $reason): void
     {
         if ($redemptions === []) {
             return;
@@ -2975,6 +2980,26 @@ class Service implements InjectionAwareInterface
         $this->di['em']->flush();
     }
 
+    /**
+     * Whether the promotion's free-setup benefit applies to this order at
+     * checkout time, based on product and period applicability rather than
+     * the promotion's global flag alone.
+     */
+    private function isFreeSetupApplicableToOrder(Promo $promo, ?Order $order): bool
+    {
+        if (!$promo->isFreeSetup()) {
+            return false;
+        }
+
+        if ($order === null || $order->getProductId() === null) {
+            return $promo->isFreeSetup();
+        }
+
+        $product = $this->findProductById($order->getProductId());
+
+        return $this->isPromoApplicableToProduct($promo, $product, $order->getConfig() ?? []);
+    }
+
     private function newPromoRedemption(
         Promo $promo,
         Client $client,
@@ -2999,7 +3024,9 @@ class Service implements InjectionAwareInterface
             ->setPhase($phase)
             ->setStatus($status)
             ->setDiscountAmount($discountAmount)
-            ->setCurrency($currency);
+            ->setCurrency($currency)
+            ->setRequiredProductIds($this->getPromoRequiredProducts($promo))
+            ->setFreeSetup($this->isFreeSetupApplicableToOrder($promo, $order));
         $redemption->setCreatedAt($dateTime);
         $redemption->setUpdatedAt(clone $dateTime);
         if ($status === PromoRedemption::STATUS_COMMITTED) {
@@ -3497,6 +3524,69 @@ class Service implements InjectionAwareInterface
     public function hasFreeDomainRenewal(int $orderId): bool
     {
         return $this->freeDomainRenewalUntil($orderId) !== null;
+    }
+
+    /**
+     * Whether the hosting order supplied the free-domain offer behind the
+     * domain order's initial discount: same checkout group and matching
+     * domain config. Offer settings are deliberately not re-checked,
+     * because the discount was granted under the settings in effect at
+     * checkout; later edits to the offer must not orphan it. Unlike the
+     * renewal check this also does not require a paid hosting term,
+     * because at checkout both orders are still pending on their invoice.
+     */
+    public function isFreeDomainDiscountSource(Order $domainOrder, Order $hostingOrder): bool
+    {
+        $domainConfig = $domainOrder->getConfig() ?? [];
+        $action = $domainConfig['action'] ?? null;
+        if (!in_array($action, ['register', 'transfer'], true)) {
+            return false;
+        }
+
+        $groupId = $domainOrder->getGroupId();
+        $hostingGroupId = $hostingOrder->getGroupId();
+        if ($groupId === null || $groupId === '' || $hostingGroupId === null || $hostingGroupId === '') {
+            return false;
+        }
+
+        if ($groupId !== $hostingGroupId) {
+            // Pre-stamping carts gave bundled rows separate groups (see
+            // Cart's resolveFamilyGroupId); they still share the cart id
+            // prefix, unlike unrelated families from different carts.
+            // Per-order creation seconds are not compared: checkout
+            // persists each order separately, so a valid pair can cross
+            // a second boundary.
+            if ((int) $domainOrder->getClientId() !== (int) $hostingOrder->getClientId()) {
+                return false;
+            }
+
+            if (!preg_match('/^(\d+)_\d+$/', $groupId, $domainMatch) || !preg_match('/^(\d+)_\d+$/', $hostingGroupId, $hostingMatch) || $domainMatch[1] !== $hostingMatch[1]) {
+                return false;
+            }
+        }
+
+        $sld = (string) ($domainConfig[$action . '_sld'] ?? '');
+        $tld = (string) ($domainConfig[$action . '_tld'] ?? '');
+        if ($sld === '' || $tld === '') {
+            return false;
+        }
+
+        $domainProduct = $domainOrder->getProductId() !== null ? $this->getProductRepository()->find($domainOrder->getProductId()) : null;
+        if (!$domainProduct instanceof Product || $domainProduct->getType() !== self::DOMAIN) {
+            return false;
+        }
+
+        $hostingProduct = $hostingOrder->getProductId() !== null ? $this->getProductRepository()->find($hostingOrder->getProductId()) : null;
+        if (!$hostingProduct instanceof Product || $hostingProduct->getType() !== self::HOSTING) {
+            return false;
+        }
+
+        $hostingConfig = $hostingOrder->getConfig() ?? [];
+        $domain = $hostingConfig['domain'] ?? null;
+
+        return is_array($domain) && ($domain['action'] ?? null) === $action
+            && (string) ($domain[$action . '_sld'] ?? '') === $sld
+            && (string) ($domain[$action . '_tld'] ?? '') === $tld;
     }
 
     private function isDomainActionNameSet(array $item, string $actionName): bool
