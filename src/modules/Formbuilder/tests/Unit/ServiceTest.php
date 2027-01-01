@@ -537,14 +537,7 @@ test('updates form settings', function (): void {
 });
 
 test('copying forms keeps structured options and false-like scalar defaults without double encoding', function (): void {
-    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
-    (new Doctrine\ORM\Tools\SchemaTool($em))->createSchema([
-        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\Form::class),
-        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\FormField::class),
-    ]);
-    $service = new Service();
-    $service->setDi(new Pimple\Container(['em' => $em, 'logger' => new Tests\Helpers\TestLogger()]));
+    [$service] = sqliteFormbuilder();
     $form = $service->addNewForm(['name' => 'Original']);
     $service->addNewField(['form_id' => $form, 'type' => 'select', 'name' => 'selection', 'options' => ['Custom label' => '0'], 'default_value' => '0']);
     $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
@@ -599,4 +592,13 @@ test('copying a form keeps its layout settings', function (): void {
     $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
 
     expect($service->getForm($copy)['style'])->toBe(['type' => 'default', 'show_title' => '1']);
+});
+
+test('copying a form with an unknown id fails without creating a form', function (): void {
+    [$service, $connection] = sqliteFormbuilder();
+
+    expect(fn () => $service->duplicateForm(['form_id' => 999, 'name' => 'Copy']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Form was not found');
+
+    expect((int) $connection->fetchOne('SELECT COUNT(*) FROM form'))->toBe(0);
 });
