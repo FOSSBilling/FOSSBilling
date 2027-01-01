@@ -96,6 +96,19 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
     }
 
     /**
+     * Get what clients owe on issued unpaid invoices, per currency and client,
+     * split by days past the due date.
+     *
+     * @return array
+     */
+    public function get_aged_receivables()
+    {
+        $this->checkPermissions('invoice', 'view');
+
+        return $this->getService()->getAgedReceivables();
+    }
+
+    /**
      * Get the audit journal of an invoice: one entry per lifecycle
      * transition with a trimmed snapshot of the invoice at that time.
      *

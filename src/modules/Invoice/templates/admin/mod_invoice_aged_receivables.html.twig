@@ -1,0 +1,84 @@
+{% extends 'layout_default.html.twig' %}
+
+{% block meta_title %}{{ 'Aged Receivables'|trans }}{% endblock %}
+
+{% set active_menu = 'invoice' %}
+
+{% block content %}
+    {% set report = admin.invoice_get_aged_receivables %}
+    {% set buckets = {
+        'not_due': 'Not Yet Due'|trans,
+        'days_1_30': '1-30 Days'|trans,
+        'days_31_60': '31-60 Days'|trans,
+        'days_61_90': '61-90 Days'|trans,
+        'days_over_90': 'Over 90 Days'|trans,
+        'no_due_date': 'No Due Date'|trans
+    } %}
+
+    {% if report.unresolved is not empty %}
+    <div class="alert alert-warning" role="alert">
+        <div>
+            {{ 'These invoices are not in the totals because a payment was recorded in another currency:'|trans }}
+            {% for id in report.unresolved %}<a href="{{ "invoice/manage/#{id}"|url }}">#{{ id }}</a>{{ loop.last ? '' : ', ' }}{% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="card">
+        <div class="card-header">
+            <div>
+                <h3 class="card-title">{{ 'Aged Receivables'|trans }}</h3>
+                <p class="card-subtitle">{{ 'What clients owe on issued invoices as of :date, by days past the due date. Drafts and unpaid requests to add funds are not included.'|trans({ ':date': report.as_of|format_date(timezone=false) }) }}</p>
+            </div>
+        </div>
+        {% for group in report.currencies %}
+        <div class="table-responsive">
+            <table class="table card-table table-vcenter table-striped text-nowrap">
+                <thead>
+                    <tr>
+                        <th>{{ group.currency ?: 'No Currency'|trans }}</th>
+                        <th class="text-end">{{ 'Invoices'|trans }}</th>
+                        {% for label in buckets %}
+                        <th class="text-end">{{ label }}</th>
+                        {% endfor %}
+                        <th class="text-end">{{ 'Total'|trans }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for client in group.clients %}
+                    <tr>
+                        <td>
+                            {% if client.client_id %}
+                            <a href="{{ "client/manage/#{client.client_id}"|url }}">{{ client.name ?: "##{client.client_id}" }}</a>
+                            {% else %}
+                            {{ 'No Client'|trans }}
+                            {% endif %}
+                            {% if client.company %}<div class="text-muted small">{{ client.company }}</div>{% endif %}
+                        </td>
+                        <td class="text-end">{{ client.invoices }}</td>
+                        {% for key in buckets|keys %}
+                        <td class="text-end">{{ _self.amount(client.buckets[key], group.currency) }}</td>
+                        {% endfor %}
+                        <td class="text-end fw-medium">{{ _self.amount(client.total, group.currency) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+                <tfoot>
+                    <tr class="fw-bold">
+                        <td>{{ 'Total'|trans }}</td>
+                        <td class="text-end">{{ group.invoices }}</td>
+                        {% for key in buckets|keys %}
+                        <td class="text-end">{{ _self.amount(group.buckets[key], group.currency) }}</td>
+                        {% endfor %}
+                        <td class="text-end">{{ _self.amount(group.total, group.currency) }}</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-muted">{{ 'No issued invoices are waiting for payment.'|trans }}</div>
+        {% endfor %}
+    </div>
+{% endblock %}
+
+{% macro amount(value, currency) %}{{ currency ? value|format_currency(currency) : value|number_format(2) }}{% endmacro %}

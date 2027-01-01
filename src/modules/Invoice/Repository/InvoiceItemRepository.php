@@ -55,6 +55,36 @@ class InvoiceItemRepository extends EntityRepository
         return $this->findBy(['invoice' => $this->getEntityManager()->getReference(Invoice::class, $invoiceId)]);
     }
 
+    /**
+     * The amounts on the lines of the given invoices, for callers that total
+     * many invoices at once.
+     *
+     * @param list<int> $invoiceIds
+     *
+     * @return array<int, list<array{price: string|null, quantity: int|null, taxed: bool|null}>> lines keyed by invoice id
+     */
+    public function getLineAmountsByInvoiceIds(array $invoiceIds): array
+    {
+        if ($invoiceIds === []) {
+            return [];
+        }
+
+        $rows = $this->createQueryBuilder('ii')
+            ->select('IDENTITY(ii.invoice) AS invoice_id, ii.price AS price, ii.quantity AS quantity, ii.taxed AS taxed')
+            ->where('IDENTITY(ii.invoice) IN (:invoice_ids)')
+            ->setParameter('invoice_ids', $invoiceIds)
+            ->orderBy('ii.id', \SortDirection::Ascending)
+            ->getQuery()
+            ->getArrayResult();
+
+        $lines = [];
+        foreach ($rows as $row) {
+            $lines[(int) $row['invoice_id']][] = ['price' => $row['price'], 'quantity' => $row['quantity'], 'taxed' => $row['taxed']];
+        }
+
+        return $lines;
+    }
+
     /** Refresh managed items from a current read while holding the invoice lock. */
     public function refreshForSettlement(int $invoiceId): void
     {

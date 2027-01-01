@@ -48,6 +48,13 @@ class Admin implements \FOSSBilling\Core\Container\InjectionAwareInterface
                 ],
                 [
                     'location' => 'invoice',
+                    'label' => __trans('Aged Receivables'),
+                    'uri' => $this->di['url']->adminLink('invoice/aged-receivables'),
+                    'index' => 200,
+                    'class' => '',
+                ],
+                [
+                    'location' => 'invoice',
                     'label' => __trans('Subscriptions'),
                     'uri' => $this->di['url']->adminLink('invoice/subscriptions'),
                     'index' => 300,
@@ -88,6 +95,7 @@ class Admin implements \FOSSBilling\Core\Container\InjectionAwareInterface
     public function register(\FOSSBilling\Core\Http\App &$app): void
     {
         $app->get('/invoice', 'get_index', [], static::class);
+        $app->get('/invoice/aged-receivables', 'get_aged_receivables', [], static::class);
         $app->get('/invoice/subscriptions', 'get_subscriptions', [], static::class);
         $app->get('/invoice/payment-recovery', 'get_payment_recovery', [], static::class);
         $app->get('/invoice/transactions', 'get_transactions', [], static::class);
@@ -123,6 +131,13 @@ class Admin implements \FOSSBilling\Core\Container\InjectionAwareInterface
         $this->di['is_admin_logged'];
 
         return $app->render('mod_invoice_index');
+    }
+
+    public function get_aged_receivables(\FOSSBilling\Core\Http\App $app): string
+    {
+        $this->di['is_admin_logged'];
+
+        return $app->render('mod_invoice_aged_receivables');
     }
 
     public function get_invoice(\FOSSBilling\Core\Http\App $app, $id): string
