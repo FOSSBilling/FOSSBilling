@@ -56,8 +56,13 @@ function customApprovalDi(Transaction $tx, float $total = 25.0): Pimple\Containe
     $clientService->shouldReceive('addFunds')->byDefault()->andReturn(true);
 
     $invoiceService = Mockery::mock();
-    $invoiceService->shouldReceive('getTotalWithTax')->byDefault()->andReturn($total);
-    $invoiceService->shouldReceive('markAsPaid')->byDefault()->andReturn(true);
+    $invoiceService->shouldReceive('approveOfflineTransaction')->byDefault()->with($tx)->andReturnUsing(function (Transaction $transaction) use ($total): bool {
+        $transaction->setStatus(Transaction::STATUS_PROCESSED);
+        $transaction->setAmount((string) $total);
+        $transaction->setCurrency($transaction->getInvoice()->getCurrency());
+
+        return true;
+    });
 
     $di = container();
     $di['em'] = $em;
@@ -82,7 +87,7 @@ test('approveTransaction credits the client and marks the invoice paid', functio
     $tx = customApprovalTransaction();
     $di = customApprovalDi($tx);
 
-    $apiAdmin = (new ReflectionClass(FOSSBilling\Api\Proxy::class))->newInstanceWithoutConstructor();
+    $apiAdmin = (new ReflectionClass(FOSSBilling\Core\Api\Proxy::class))->newInstanceWithoutConstructor();
 
     expect(customApprovalAdapter($di)->approveTransaction($apiAdmin, 42, 1))->toBeTrue()
         ->and($tx->getStatus())->toBe(Transaction::STATUS_PROCESSED)
@@ -94,7 +99,7 @@ test('approveTransaction throws for an unknown transaction', function (): void {
     $tx = customApprovalTransaction();
     $di = customApprovalDi($tx);
 
-    $apiAdmin = (new ReflectionClass(FOSSBilling\Api\Proxy::class))->newInstanceWithoutConstructor();
+    $apiAdmin = (new ReflectionClass(FOSSBilling\Core\Api\Proxy::class))->newInstanceWithoutConstructor();
 
     try {
         customApprovalAdapter($di)->approveTransaction($apiAdmin, 404, 1);
@@ -112,10 +117,10 @@ test('approveTransaction throws when the transaction has no invoice', function (
     $tx->setInvoice(null);
     $di = customApprovalDi($tx);
 
-    $apiAdmin = (new ReflectionClass(FOSSBilling\Api\Proxy::class))->newInstanceWithoutConstructor();
+    $apiAdmin = (new ReflectionClass(FOSSBilling\Core\Api\Proxy::class))->newInstanceWithoutConstructor();
 
     expect(fn (): mixed => customApprovalAdapter($di)->approveTransaction($apiAdmin, 42, 1))
-        ->toThrow(FOSSBilling\InformationException::class, 'Invoice not found');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Invoice not found');
 });
 
 test('approveTransaction throws when the transaction has no gateway', function (): void {
@@ -125,7 +130,7 @@ test('approveTransaction throws when the transaction has no gateway', function (
     $tx->setInvoice($invoice);
     $di = customApprovalDi($tx);
 
-    $apiAdmin = (new ReflectionClass(FOSSBilling\Api\Proxy::class))->newInstanceWithoutConstructor();
+    $apiAdmin = (new ReflectionClass(FOSSBilling\Core\Api\Proxy::class))->newInstanceWithoutConstructor();
 
     try {
         customApprovalAdapter($di)->approveTransaction($apiAdmin, 42, 1);
@@ -137,7 +142,7 @@ test('approveTransaction throws when the transaction has no gateway', function (
 
 test('custom gateway reports missing instructions before presenting a payment handoff', function (array $config, bool $subscription): void {
     $adapter = new Payment_Adapter_Custom($config);
-    $api = new FOSSBilling\Api\Proxy(new Box\Mod\Staff\Entity\Admin());
+    $api = new FOSSBilling\Core\Api\Proxy(new Box\Mod\Staff\Entity\Admin());
     expect(fn () => $adapter->getHtml($api, 11, $subscription))
         ->toThrow(Payment_Exception::class, 'Payment instructions are not configured');
 })->with([

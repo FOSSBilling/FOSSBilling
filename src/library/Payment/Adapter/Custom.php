@@ -63,7 +63,7 @@ class Payment_Adapter_Custom
      *
      * @return string - html form with auto submit javascript
      */
-    public function getHtml(FOSSBilling\Api\Proxy $api_admin, int $invoice_id, bool $subscription): string
+    public function getHtml(FOSSBilling\Core\Api\Proxy $api_admin, int $invoice_id, bool $subscription): string
     {
         $tpl = $this->config[$subscription ? 'recurrent' : 'single'] ?? null;
         if (!is_string($tpl) || trim($tpl) === '') {
@@ -93,7 +93,7 @@ class Payment_Adapter_Custom
      *
      * @throws Payment_Exception
      */
-    public function approveTransaction(FOSSBilling\Api\Proxy $api_admin, int $id, int $gateway_id): bool
+    public function approveTransaction(FOSSBilling\Core\Api\Proxy $api_admin, int $id, int $gateway_id): bool
     {
         // Get the transaction and invoice associated with the transaction
         $tx = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Transaction::class)->find($id);
@@ -101,37 +101,14 @@ class Payment_Adapter_Custom
             throw new Payment_Exception('Transaction not found', [], 7010);
         }
         $invoice = $tx->getInvoice()
-            ?? throw new FOSSBilling\InformationException('Invoice not found');
+            ?? throw new FOSSBilling\Core\Exception\InformationException('Invoice not found');
 
         // Load the payment gateway and client associated with the transaction
         $gateway = $tx->getGateway();
         if (!$gateway instanceof Box\Mod\Invoice\Entity\PayGateway) {
             throw new Payment_Exception('Transaction is not linked to a payment gateway', [], 7011);
         }
-        $clientService = $this->di['mod_service']('Client');
-        $client = $clientService->get(['id' => $invoice->getClientId()]);
 
-        // Calculate the total amount of the invoice
-        $invoiceService = $this->di['mod_service']('Invoice');
-        $invoiceTotal = $invoiceService->getTotalWithTax($invoice);
-
-        // Add funds to the client's account and mark the invoice as paid
-        $gatewayName = $gateway->getName() ?: $gateway->getGateway();
-        $tx_desc = $gatewayName . ' transaction No: ' . $tx->getTxnId();
-        $clientService->addFunds($client, $invoiceTotal, $tx_desc, []);
-        $invoiceService->markAsPaid($invoice, true, true);
-
-        // Update the transaction status and details
-        $tx->setStatus(Box\Mod\Invoice\Entity\Transaction::STATUS_PROCESSED);
-        $tx->setAmount((string) $invoiceTotal);
-        $tx->setNote($gatewayName . ' transaction No: ' . $tx->getTxnId());
-        $tx->setCurrency($invoice->getCurrency());
-        $tx->setUpdatedAt(new DateTime());
-
-        // Store the updated transaction and use its return to indicate a success or failure.
-        $this->di['em']->persist($tx);
-        $this->di['em']->flush();
-
-        return true;
+        return $this->di['mod_service']('Invoice')->approveOfflineTransaction($tx);
     }
 }

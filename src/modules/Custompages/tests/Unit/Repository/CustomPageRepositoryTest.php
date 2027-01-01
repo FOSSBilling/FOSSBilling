@@ -48,8 +48,8 @@ test('get search query builder builds all supported filters', function (): void 
     expect($result)->toBe($queryBuilder);
     expect($whereCalls)->toBe([
         'p.id = :id',
-        'p.slug LIKE :slug',
-        '(p.title LIKE :q OR p.slug LIKE :q OR p.description LIKE :q OR p.keywords LIKE :q OR p.content LIKE :q)',
+        'p.slug LIKE :slug ESCAPE \'!\'',
+        '(p.title LIKE :q ESCAPE \'!\' OR p.slug LIKE :q ESCAPE \'!\' OR p.description LIKE :q ESCAPE \'!\' OR p.keywords LIKE :q ESCAPE \'!\' OR p.content LIKE :q ESCAPE \'!\')',
     ]);
     expect($parameters)->toBe([
         'id' => 7,

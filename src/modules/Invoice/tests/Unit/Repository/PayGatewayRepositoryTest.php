@@ -15,14 +15,15 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMSetup;
 use Doctrine\ORM\Tools\SchemaTool;
-use FOSSBilling\Doctrine\SchemaSynchronizer;
+use FOSSBilling\Core\Doctrine\SchemaSynchronizer;
 use Symfony\Component\Filesystem\Path;
 
 function payGatewayEntityManager(): EntityManager
 {
     $config = ORMSetup::createAttributeMetadataConfig([Path::join(__DIR__, '..', '..', '..', 'Entity')], true);
+    $config->setUseSchemaEditorApi(true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
 
     return new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]), $config);
 }
@@ -30,7 +31,7 @@ function payGatewayEntityManager(): EntityManager
 test('custom gateway image persists independently of adapter credentials', function (): void {
     $em = payGatewayEntityManager();
     (new SchemaTool($em))->createSchema([$em->getClassMetadata(PayGateway::class)]);
-    $gateway = (new PayGateway())->setGateway('Custom')->setConfig('{"api_key":"secret"}')->setCustomLogo(str_repeat('a', 64) . '.png');
+    $gateway = (new PayGateway())->setGateway('Custom')->setConfig(['api_key' => 'secret'])->setCustomLogo(str_repeat('a', 64) . '.png');
     $em->persist($gateway);
     $em->flush();
     $id = $gateway->getId();
@@ -38,7 +39,7 @@ test('custom gateway image persists independently of adapter credentials', funct
 
     $stored = $em->find(PayGateway::class, $id);
     expect($stored->getCustomLogo())->toBe(str_repeat('a', 64) . '.png')
-        ->and($stored->getConfig())->toBe('{"api_key":"secret"}');
+        ->and($stored->getConfig())->toBe(['api_key' => 'secret']);
 });
 
 test('schema synchronization adds custom images to existing gateways', function (): void {
@@ -66,7 +67,7 @@ test('getSearchQueryBuilder applies the search filter on name and gateway', func
 
     $dql = $repository->getSearchQueryBuilder(['search' => 'stripe'])->getDQL();
 
-    expect($dql)->toContain('(pg.name LIKE :search OR pg.gateway LIKE :search)')
+    expect($dql)->toContain('(pg.name LIKE :search ESCAPE \'!\' OR pg.gateway LIKE :search ESCAPE \'!\')')
         ->and($dql)->toContain('ORDER BY pg.gateway ASC');
 });
 

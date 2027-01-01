@@ -2,7 +2,11 @@
     "version": "0.2",
     "language": "en",
     "words": [
+        "libzip",
+        "OPSYS",
         "TINYTEXT",
+        "BIGSERIAL",
+        "FULLTEXT",
         "MEDIUMTEXT",
         "dropup",
         "focusable",
@@ -19,6 +23,7 @@
         "Potencier",
         "Kloxo",
         "Ispconfig",
+        "Ispconfig3",
         "Interkassa",
         "pastable",
         "Nyan",
@@ -70,7 +75,6 @@
         "unindexed",
         "catchable",
         "stackable",
-        "nelexa",
         "apisecret",
         "cutover",
         "parameterless",
@@ -88,7 +92,17 @@
         "entrancy",
         "writability",
         "rediss",
+        "checkperm",
+        "superset",
+        "orphans",
+        "idempotently",
+        "gaps",
+        "FileCache",
+        "schemaname",
+        "tablename",
+        "indexname",
         "dedup",
+        "commonmark",
         "GHSA",
         "macrovector",
         "rubygems",
@@ -118,7 +132,25 @@
         "enterkeyhint",
         "minlength",
         "referrerpolicy",
-        "WCAG"
+        "WCAG",
+        "dasharray",
+        "baseexception",
+        "heredocs",
+        "informationexception",
+        "msgattrib",
+        "msgcat",
+        "msgctxt",
+        "msgfmt",
+        "msgids",
+        "Ucfirst",
+        "ungroup",
+        "nullsafe",
+        "pluraltrans",
+        "autopay",
+        "chargeback",
+        "gatewayfees",
+        "savedcards",
+        "sepa"
     ],
 
     "ignoreWords": [
@@ -228,6 +260,8 @@
         "custompages",
         "middlenav",
         "sendgrid",
+        "smtps",
+        "roundrobin",
         "endset",
         "tcode",
         "tstatus",
@@ -316,6 +350,8 @@
         "multisite",
         "mcrypt",
         "stopforumspam",
+        "abuseipdb",
+        "AbuseIPDB",
         "yopmail",
         "Internetbs",
         "binded",
@@ -467,6 +503,7 @@
         "pwreset",
         "pagebottom",
         "forceable",
+        "phpdoc",
         "phpstan",
         "progressbar",
         "valuenow",
@@ -631,6 +668,10 @@
         "sysinfo",
         "unemailml",
         "listpkgs",
+        "listaccts",
+        "accountsummary",
+        "searchtype",
+        "searchmethod",
         "addpkg",
         "editpkg",
         "createacct",
@@ -648,11 +689,76 @@
         "telnocc",
         "actionstatus"
     ],
+    "overrides": [
+        {
+            "filename": "tools/bin/console",
+            "languageId": "php"
+        },
+        {
+            "filename": "tools/tests/I18n/GettextTest.php",
+            "words": ["objets", "Profil", "Salut", "Supprimé", "Valeur"]
+        },
+        {
+            "filename": "tools/tests/I18n/fixtures/extraction.php",
+            "words": ["mple"]
+        },
+        {
+            "filename": "tests/Unit/Payment/Adapter/PayPalAutoPayTest.php",
+            "words": [
+                "BILLINGAGREEMENTID",
+                "CURRENCYCODE",
+                "LONGMESSAGE",
+                "MSGSUBID",
+                "PAYERID",
+                "PAYMENTINFO",
+                "PAYMENTREQUEST",
+                "PAYMENTSTATUS",
+                "REFUNDTRANSACTIONID",
+                "TRANSACTIONID"
+            ]
+        },
+        {
+            "filename": "src/modules/Client/ClientRowLock.php",
+            "words": [
+                "hashtextextended",
+                "xact"
+            ]
+        },
+        {
+            "filename": "src/modules/Support/TicketFiles.php",
+            "words": [
+                "hashtextextended",
+                "xact"
+            ]
+        },
+        {
+            "filename": "src/modules/Support/tests/Unit/Api/AdminTest.php",
+            "words": [
+                "tftest"
+            ]
+        },
+        {
+            "filename": "src/modules/Support/tests/Unit/TicketMergeTest.php",
+            "words": [
+                "guesthash",
+                "oldhash"
+            ]
+        },
+        {
+            "filename": "src/modules/Support/tests/Unit/TicketFeedbackTest.php",
+            "words": [
+                "guesthash"
+            ]
+        }
+    ],
     "ignorePaths": [
         "node_modules/**",
         "src/themes/**/assets/**",
         "src/install/assets/**",
         "src/install/sql/**",
+        "tests/Fixtures/upgrades/**/*.sql",
+        "tests/Fixtures/upgrades/**/*.php.txt",
+        "tools/upgrade-bridge/*.patch",
         "src/modules/*/assets/**",
         "composer.json",
         "composer.lock",
@@ -666,7 +772,7 @@
         "package.json",
         "src/library/Registrar/**",
         "src/library/Server/Manager/**",
-        "src/library/Box/**",
+        "src/core/**",
         "src/library/Payment/Adapter/**",
         "src/locale/**",
         "src/modules/System/Service.php",

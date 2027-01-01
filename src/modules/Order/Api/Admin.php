@@ -18,21 +18,22 @@ namespace Box\Mod\Order\Api;
 use Box\Mod\Client\Entity\Client as ClientEntity;
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Repository\OrderRepository;
-use FOSSBilling\InformationException;
-use FOSSBilling\PaginationOptions;
-use FOSSBilling\Tools;
-use FOSSBilling\Validation\Api\RequiredParams;
+use Box\Mod\Staff\Entity\Admin as StaffAdmin;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\Pagination\Options;
+use FOSSBilling\Core\Validation\Api\RequiredParams;
 use Symfony\Component\HttpFoundation\Response;
 
-class Admin extends \FOSSBilling\Api\AbstractApi
+class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
-    private ?OrderRepository $orderRepository = null;
-
     protected function getOrderRepository(): OrderRepository
     {
-        $this->orderRepository ??= $this->getDi()['em']->getRepository(Order::class);
-
-        return $this->orderRepository;
+        // Fetch through the current manager on every call: a deletion in
+        // this request can replace the manager, and a cached repository
+        // would keep loading targets through the closed one. Doctrine
+        // caches repositories within each manager.
+        return $this->getDi()['em']->getRepository(Order::class);
     }
 
     /**
@@ -67,15 +68,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $orderConfig = $this->getDi()['mod']('order')->getConfig();
         $data['hide_addons'] = (isset($orderConfig['show_addons']) && $orderConfig['show_addons']) ? 0 : 1;
 
-        [$sql, $params] = $this->getService()->getSearchQuery($data);
-        $resultSet = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, PaginationOptions::fromArray($data));
-
-        $resultSet['list'] = $this->getService()->getBatchForApi(
-            array_column($resultSet['list'], 'id'),
-            $this->getIdentity()
-        );
-
-        return $resultSet;
+        return $this->getService()->getPaginatedList($data, $this->getIdentity());
     }
 
     /**
@@ -111,7 +104,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             $this->checkPermissions('product', 'manage_promos');
         }
 
-        $markInvoicePaid = Tools::normalizeBoolean($data['mark_invoice_paid'] ?? false);
+        $markInvoicePaid = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['mark_invoice_paid'] ?? false);
         $data['mark_invoice_paid'] = $markInvoicePaid;
 
         if ($markInvoicePaid) {
@@ -161,6 +154,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      * Activate order depending on current status.
      *
      * @optional bool $force - Skip order status checking. Force activate even active order
+     * @optional string $addon_activation_attempt - Attempt staff verified did not activate the add-on
+     * @optional string $provisioning_retry_token - Requeue a reviewed hosting setup after staff verify its outcome
      *
      * @return bool
      */
@@ -171,6 +166,14 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $order = $this->_getOrder($data);
 
         return $this->getService()->activateOrder($order, $data);
+    }
+
+    /** Confirm that the provider already activated an add-on whose outcome was uncertain. */
+    public function confirm_addon_activation($data): bool
+    {
+        $this->checkPermissions('order', 'manage');
+
+        return $this->getService()->confirmAddonActivation($this->_getOrder($data), $data['addon_activation_attempt'] ?? null);
     }
 
     /**
@@ -204,7 +207,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('order', 'manage');
 
         $order = $this->_getOrder($data);
-        $skip_event = Tools::normalizeBoolean($data['skip_event'] ?? false);
+        $skip_event = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['skip_event'] ?? false);
 
         $reason = $data['reason'] ?? null;
 
@@ -241,8 +244,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('order', 'manage');
 
         $order = $this->_getOrder($data);
-        $skip_event = Tools::normalizeBoolean($data['skip_event'] ?? false);
-        $cancelAtPeriodEnd = Tools::normalizeBoolean($data['cancel_at_period_end'] ?? false);
+        $skip_event = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['skip_event'] ?? false);
+        $cancelAtPeriodEnd = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['cancel_at_period_end'] ?? false);
 
         $reason = $data['reason'] ?? null;
 
@@ -251,6 +254,15 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         }
 
         return $this->getService()->cancelFromOrder($order, $reason, $skip_event);
+    }
+
+    /** Resolve an interrupted scheduled cancellation after checking the service provider. */
+    #[RequiredParams(['id' => 'Order ID is missing', 'decision' => 'Review decision is missing'])]
+    public function review_scheduled_cancellation($data): bool
+    {
+        $this->checkPermissions('order', 'manage');
+
+        return $this->getService()->reviewScheduledCancellation($this->_getOrder($data), (string) $data['decision']);
     }
 
     /**
@@ -269,6 +281,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     /**
      * Uncancel canceled order.
      *
+     * @optional string $provisioning_retry_token - Approve the reviewed hosting setup from a previous uncancel attempt
+     *
      * @return bool
      */
     public function uncancel($data)
@@ -280,7 +294,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             throw new InformationException('Only canceled orders can be uncanceled');
         }
 
-        return $this->getService()->uncancelFromOrder($order);
+        return $this->getService()->uncancelFromOrder($order, $data['provisioning_retry_token'] ?? null);
     }
 
     /**
@@ -296,17 +310,18 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('order', 'manage');
 
         $order = $this->_getOrder($data);
-        $delete_addons = Tools::normalizeBoolean($data['delete_addons'] ?? false);
-        $forceDelete = Tools::normalizeBoolean($data['force_delete'] ?? false);
+        $delete_addons = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['delete_addons'] ?? false);
+        $forceDelete = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['force_delete'] ?? false);
 
-        if ($delete_addons) {
-            $list = $this->getService()->getOrderAddonsList($order);
-            foreach ($list as $addon) {
-                $this->getService()->deleteFromOrder($addon, $forceDelete);
-            }
+        $addons = $delete_addons ? $this->getService()->getOrderAddonsList($order) : [];
+
+        $staffActor = $this->identity instanceof StaffAdmin ? $this->identity : true;
+
+        if ($addons !== []) {
+            return $this->getService()->deleteFromOrderSet([...$addons, $order], $forceDelete, $staffActor);
         }
 
-        return $this->getService()->deleteFromOrder($order, $forceDelete);
+        return $this->getService()->deleteFromOrder($order, $forceDelete, $staffActor);
     }
 
     /**
@@ -356,7 +371,79 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     {
         $this->checkPermissions('order', 'manage');
 
-        return $this->getService()->batchCancelUnpaid();
+        return $this->getService()->batchCancelUnpaid($this->identity instanceof StaffAdmin ? $this->identity : null);
+    }
+
+    /**
+     * Accept waiting cancellation requests when automatic processing is on.
+     *
+     * @return bool
+     */
+    public function batch_process_cancel_requests($data)
+    {
+        $this->checkPermissions('order', 'manage');
+
+        return $this->di['mod_service']('Order', 'CancelRequest')->runAutoProcess();
+    }
+
+    /**
+     * The waiting cancellation requests, oldest first.
+     *
+     * @return array
+     */
+    public function cancel_request_list($data)
+    {
+        $this->checkPermissions('order', 'view');
+
+        return $this->di['mod_service']('Order', 'CancelRequest')->pendingList();
+    }
+
+    /**
+     * The waiting cancellation request of an order, or null.
+     *
+     * @return array|null
+     */
+    public function cancel_request_get($data)
+    {
+        $this->checkPermissions('order', 'view');
+
+        $request = $this->di['mod_service']('Order', 'CancelRequest')->pending($this->_getOrder($data));
+
+        return $request === null ? null : $this->di['mod_service']('Order', 'CancelRequest')->toApiArray($request);
+    }
+
+    /**
+     * Accepts a cancellation request: the service is cancelled now or at the
+     * end of its period.
+     */
+    #[RequiredParams(['id' => 'Request ID was not passed'])]
+    public function cancel_request_accept($data): bool
+    {
+        $this->checkPermissions('order', 'manage');
+        $this->di['mod_service']('Order', 'CancelRequest')->accept($this->cancelRequestId($data['id'] ?? null));
+
+        return true;
+    }
+
+    /**
+     * Stops a cancellation request; the service is not cancelled.
+     */
+    #[RequiredParams(['id' => 'Request ID was not passed'])]
+    public function cancel_request_stop($data): bool
+    {
+        $this->checkPermissions('order', 'manage');
+        $this->di['mod_service']('Order', 'CancelRequest')->stop($this->cancelRequestId($data['id'] ?? null));
+
+        return true;
+    }
+
+    private function cancelRequestId(mixed $id): int
+    {
+        if ((!is_int($id) && !is_string($id)) || filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+            throw new InformationException('A positive cancellation request ID is required.');
+        }
+
+        return (int) $id;
     }
 
     /**
@@ -373,7 +460,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         $config = $data['config'] ?? null;
         if (!is_array($config)) {
-            throw new \FOSSBilling\Exception('Order config not passed');
+            throw new \FOSSBilling\Core\Exception\BaseException('Order config not passed');
         }
 
         return $this->getService()->updateOrderConfig($order, $config);
@@ -411,7 +498,13 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         [$sql, $bindings] = $this->getService()->getOrderStatusSearchQuery($data);
 
-        return $this->getDi()['pager']->getPaginatedResultSet($sql, $bindings, PaginationOptions::fromArray($data));
+        $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $bindings, Options::fromArray($data));
+        $pager['list'] = array_map(
+            static fn (array $row): array => DateTimeFormat::formatFields($row, 'created_at', 'updated_at'),
+            $pager['list'],
+        );
+
+        return $pager;
     }
 
     /**
@@ -527,7 +620,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     {
         $this->checkPermissions('order', 'manage');
 
-        $delete_addons = Tools::normalizeBoolean($data['delete_addons'] ?? false);
+        $delete_addons = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['delete_addons'] ?? false);
 
         foreach ($data['ids'] as $id) {
             $this->delete(['id' => $id, 'delete_addons' => $delete_addons]);

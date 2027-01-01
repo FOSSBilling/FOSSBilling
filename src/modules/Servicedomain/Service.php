@@ -22,13 +22,14 @@ use Box\Mod\Servicedomain\Repository\DomainRepository;
 use Box\Mod\Servicedomain\Repository\TldRegistrarRepository;
 use Box\Mod\Servicedomain\Repository\TldRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\SortOptions;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Finder\Finder;
 
-class Service implements \FOSSBilling\InjectionAwareInterface
+class Service implements \FOSSBilling\Core\Container\InjectionAwareInterface
 {
     /**
      * Sent by the admin UI in place of a secret registrar config field's value
@@ -56,6 +57,53 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     public function getDi(): ?\Pimple\Container
     {
         return $this->di;
+    }
+
+    /**
+     * Top-level cart-config keys a client is authorized to set when ordering
+     * a domain product. Admin-controlled free-domain offer fields
+     * (free_domain, free_transfer, free_tlds, free_domain_periods) are
+     * stripped from client input before the merge.
+     *
+     * @return list<string>
+     */
+    public function clientSettableConfigKeys(): array
+    {
+        return [
+            'action',
+            'register_sld',
+            'register_tld',
+            'register_years',
+            'transfer_sld',
+            'transfer_tld',
+            'transfer_code',
+            'owndomain_sld',
+            'owndomain_tld',
+            'ns1',
+            'ns2',
+            'ns3',
+            'ns4',
+            'period',
+            'quantity',
+        ];
+    }
+
+    /**
+     * Top-level cart-config keys controlled by the product configuration.
+     * Order-form field names colliding with these keys are never accepted
+     * from client input, even when absent from the stored product config.
+     *
+     * @return list<string>
+     */
+    public function adminControlledConfigKeys(): array
+    {
+        return [
+            'free_domain',
+            'free_transfer',
+            'free_tlds',
+            'free_domain_periods',
+            'free_domain_renewals',
+        ];
     }
 
     public function getModulePermissions(): array
@@ -108,7 +156,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
 
         $action = $data['action'];
         if (!in_array($action, ['register', 'transfer', 'owndomain'])) {
-            throw new \FOSSBilling\Exception('Invalid domain action.');
+            throw new \FOSSBilling\Core\Exception\BaseException('Invalid domain action.');
         }
 
         if ($action == 'owndomain') {
@@ -119,11 +167,11 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             $this->di['validator']->checkRequiredParamsForArray($required, $data);
 
             if (!$validator->isSldValid($data['owndomain_sld'])) {
-                throw new \FOSSBilling\InformationException('Domain name :domain is invalid', [':domain' => $data['owndomain_sld']]);
+                throw new \FOSSBilling\Core\Exception\InformationException('Domain name :domain is invalid', [':domain' => $data['owndomain_sld']]);
             }
 
             if (!$validator->isTldValid($data['owndomain_tld'])) {
-                throw new \FOSSBilling\InformationException('TLD is invalid');
+                throw new \FOSSBilling\Core\Exception\InformationException('TLD is invalid');
             }
 
             $data['owndomain_tld'] = $this->normalizeTld($data['owndomain_tld']);
@@ -137,25 +185,25 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             $this->di['validator']->checkRequiredParamsForArray($required, $data);
 
             if (!$validator->isSldValid($data['transfer_sld'])) {
-                throw new \FOSSBilling\InformationException('Domain name :domain is invalid', [':domain' => $data['transfer_sld']]);
+                throw new \FOSSBilling\Core\Exception\InformationException('Domain name :domain is invalid', [':domain' => $data['transfer_sld']]);
             }
 
             $tld = $this->tldFindOneByTld($data['transfer_tld']);
             if (!$tld instanceof Tld) {
-                throw new \FOSSBilling\InformationException('TLD not found');
+                throw new \FOSSBilling\Core\Exception\InformationException('TLD not found');
             }
             if (!$tld->isActive()) {
-                throw new \FOSSBilling\InformationException('TLD is not active');
+                throw new \FOSSBilling\Core\Exception\InformationException('TLD is not active');
             }
             $data['transfer_tld'] = $tld->getTld();
 
             $domain = $data['transfer_sld'] . $tld->getTld();
             if (!$this->canBeTransferred($tld, $data['transfer_sld'])) {
-                throw new \FOSSBilling\InformationException(':domain cannot be transferred!', [':domain' => $domain]);
+                throw new \FOSSBilling\Core\Exception\InformationException(':domain cannot be transferred!', [':domain' => $domain]);
             }
 
             if ($tld->isRequireTransferCode() && trim((string) ($data['transfer_code'] ?? '')) === '') {
-                throw new \FOSSBilling\InformationException('A transfer code (EPP/auth code) is required to transfer :domain', [':domain' => $domain]);
+                throw new \FOSSBilling\Core\Exception\InformationException('A transfer code (EPP/auth code) is required to transfer :domain', [':domain' => $domain]);
             }
 
             $data['period'] = '1Y';
@@ -171,35 +219,35 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             $this->di['validator']->checkRequiredParamsForArray($required, $data);
 
             if (!$validator->isSldValid($data['register_sld'])) {
-                throw new \FOSSBilling\InformationException('Domain name :domain is invalid', [':domain' => $data['register_sld']]);
+                throw new \FOSSBilling\Core\Exception\InformationException('Domain name :domain is invalid', [':domain' => $data['register_sld']]);
             }
 
             $tld = $this->tldFindOneByTld($data['register_tld']);
             if (!$tld instanceof Tld) {
-                throw new \FOSSBilling\InformationException('TLD not found');
+                throw new \FOSSBilling\Core\Exception\InformationException('TLD not found');
             }
             if (!$tld->isActive()) {
-                throw new \FOSSBilling\InformationException('TLD is not active');
+                throw new \FOSSBilling\Core\Exception\InformationException('TLD is not active');
             }
             $data['register_tld'] = $tld->getTld();
 
             $years = filter_var($data['register_years'], FILTER_VALIDATE_INT);
             if ($years === false || $years < 1) {
-                throw new \FOSSBilling\InformationException('Domain registration period must be a positive integer');
+                throw new \FOSSBilling\Core\Exception\InformationException('Domain registration period must be a positive integer');
             }
 
             $allowedPeriods = $tld->getPeriodsArray();
             if ($allowedPeriods !== null) {
                 if (!in_array($years, $allowedPeriods, true)) {
-                    throw new \FOSSBilling\InformationException(':tld can only be registered for :periods years', [':tld' => $tld->getTld(), ':periods' => implode(', ', $allowedPeriods)]);
+                    throw new \FOSSBilling\Core\Exception\BaseException(':tld can only be registered for :periods years', [':tld' => $tld->getTld(), ':periods' => implode(', ', $allowedPeriods)]);
                 }
             } elseif ($years < ($tld->getMinYears() ?? 1)) {
-                throw new \FOSSBilling\InformationException(':tld can be registered for at least :years years', [':tld' => $tld->getTld(), ':years' => $tld->getMinYears()]);
+                throw new \FOSSBilling\Core\Exception\BaseException(':tld can be registered for at least :years years', [':tld' => $tld->getTld(), ':years' => $tld->getMinYears()]);
             }
 
             $domain = $data['register_sld'] . $tld->getTld();
             if (!$this->isDomainAvailable($tld, $data['register_sld'])) {
-                throw new \FOSSBilling\InformationException(':domain is already registered!', [':domain' => $domain]);
+                throw new \FOSSBilling\Core\Exception\InformationException(':domain is already registered!', [':domain' => $domain]);
             }
 
             $data['period'] = $years . 'Y';
@@ -280,7 +328,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $systemService = $this->di['mod_service']('system');
         $ns = $systemService->getNameservers();
         if (empty($ns)) {
-            throw new \FOSSBilling\InformationException('Default domain nameservers are not configured');
+            throw new \FOSSBilling\Core\Exception\InformationException('Default domain nameservers are not configured');
         }
 
         $tldModel = $this->tldFindOneByTld($tld);
@@ -300,8 +348,18 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $model->setNs4(!empty($c['ns4']) ? $c['ns4'] : $ns['nameserver_4']);
 
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
-            ?? throw new \FOSSBilling\Exception('Client not found');
+            ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
 
+        $this->copyRegistrantContact($model, $client);
+
+        $this->di['em']->persist($model);
+        $this->di['em']->flush();
+
+        return $model;
+    }
+
+    private function copyRegistrantContact(ServiceDomain $model, Client $client): void
+    {
         $model->setContactFirstName($client->getFirstName());
         $model->setContactLastName($client->getLastName());
         $model->setContactEmail($client->getEmail());
@@ -314,16 +372,19 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $model->setContactPostcode($client->getPostcode());
         $model->setContactPhoneCc($client->getPhoneCc());
         $model->setContactPhone($client->getPhone());
-
-        $this->di['em']->persist($model);
-        $this->di['em']->flush();
-
-        return $model;
     }
 
     public function action_activate(Order $order): ServiceDomain
     {
         $model = $this->_getOrderService($order);
+
+        if ($order->getStatus() === Order::STATUS_FAILED_SETUP && in_array($model->getAction(), ['register', 'transfer'], true)) {
+            $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
+                ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
+            $this->copyRegistrantContact($model, $client);
+            // Flush now so corrected details persist even if the registrar call below throws.
+            $this->di['em']->flush();
+        }
 
         // @adapterAction
         [$domain, $adapter] = $this->_getD($model);
@@ -351,6 +412,16 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     public function action_renew(Order $order): bool
     {
         $model = $this->_getOrderService($order);
+
+        // Ask the registrar for the years the renewal invoice billed.
+        // The flush is intentionally unscoped: ORM 3 removed single-entity
+        // flush, so persisting the period change means flushing everything.
+        $years = $this->di['mod_service']('Product')->getDomainRenewalYears($order);
+        if ($years !== null && $model->getPeriod() !== $years) {
+            $model->setPeriod($years);
+            $this->di['em']->flush();
+        }
+
         // @adapterAction
         [$domain, $adapter] = $this->_getD($model);
         $adapter->renewDomain($domain);
@@ -449,9 +520,31 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $model->setContactPhone($contact->getTel());
 
         $model->setDetails(serialize($whois));
-        $model->setExpiresAt($this->formatRegistrarTimestamp($whois->getExpirationTime()));
-        $model->setRegisteredAt($this->formatRegistrarTimestamp($whois->getRegistrationTime()));
-        $model->setSyncedAt(new \DateTime());
+
+        // Some registrars do not report an expiration or registration timestamp.
+        // Only overwrite the stored values when the registrar actually provides them.
+        $expiresAt = $this->formatRegistrarTimestamp($whois->getExpirationTime());
+        if ($expiresAt !== null) {
+            $model->setExpiresAt($expiresAt);
+        }
+
+        // Some registrars do not report a registration timestamp. Only overwrite
+        // the stored value when the registrar actually provides one.
+        $registeredAt = $this->formatRegistrarTimestamp($whois->getRegistrationTime());
+        if ($registeredAt !== null) {
+            $model->setRegisteredAt($registeredAt);
+        }
+
+        // Persist the nameservers reported by the registrar, keeping the stored
+        // values when the registrar does not return any.
+        foreach ([1, 2, 3, 4] as $i) {
+            $ns = $whois->{"getNs{$i}"}();
+            if (is_string($ns) && $ns !== '') {
+                $model->{"setNs{$i}"}($ns);
+            }
+        }
+
+        $model->setSyncedAt(new \DateTimeImmutable());
 
         $this->di['em']->flush();
     }
@@ -460,7 +553,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     {
         $order = $this->di['mod_service']('order')->getServiceOrder($model);
         if (!$order instanceof Order) {
-            throw new \FOSSBilling\Exception('Domain order not found');
+            throw new \FOSSBilling\Core\Exception\BaseException('Domain order not found');
         }
 
         $this->syncWhois($model, $order);
@@ -469,10 +562,10 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     public function updateNameservers(ServiceDomain $model, $data): bool
     {
         if (!isset($data['ns1'])) {
-            throw new \FOSSBilling\InformationException('Nameserver 1 is required');
+            throw new \FOSSBilling\Core\Exception\InformationException('Nameserver 1 is required');
         }
         if (!isset($data['ns2'])) {
-            throw new \FOSSBilling\InformationException('Nameserver 2 is required');
+            throw new \FOSSBilling\Core\Exception\InformationException('Nameserver 2 is required');
         }
 
         $ns1 = $data['ns1'];
@@ -618,11 +711,11 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     public function canBeTransferred(Tld $model, $sld)
     {
         if (empty($sld)) {
-            throw new \FOSSBilling\InformationException('Domain name is invalid');
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain name is invalid');
         }
 
         if (!$model->isAllowTransfer()) {
-            throw new \FOSSBilling\InformationException('Domain cannot be transferred', null, 403);
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain cannot be transferred', null, 403);
         }
 
         // @adapterAction
@@ -640,16 +733,16 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     public function isDomainAvailable(Tld $model, $sld)
     {
         if (empty($sld)) {
-            throw new \FOSSBilling\InformationException('Domain name is invalid');
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain name is invalid');
         }
 
         $validator = $this->di['validator'];
         if (!$validator->isSldValid($sld)) {
-            throw new \FOSSBilling\InformationException('Domain name :domain is invalid', [':domain' => $sld]);
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain name :domain is invalid', [':domain' => $sld]);
         }
 
         if (!$model->isAllowRegister()) {
-            throw new \FOSSBilling\InformationException('Domain cannot be registered', null, 403);
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain cannot be registered', null, 403);
         }
 
         // @adapterAction
@@ -692,9 +785,9 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             'period' => $model->getPeriod(),
             'privacy' => $model->getPrivacy(),
             'locked' => $model->isLocked(),
-            'registered_at' => $this->formatDateTime($model->getRegisteredAt()),
-            'expires_at' => $this->formatDateTime($model->getExpiresAt()),
-            'synced_at' => $this->formatDateTime($model->getSyncedAt()),
+            'registered_at' => DateTimeFormat::format($model->getRegisteredAt()),
+            'expires_at' => DateTimeFormat::format($model->getExpiresAt()),
+            'synced_at' => DateTimeFormat::format($model->getSyncedAt()),
             'contact' => [
                 'first_name' => $model->getContactFirstName(),
                 'last_name' => $model->getContactLastName(),
@@ -767,7 +860,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
 
         // merge info with current profile
         $client = $this->di['em']->getRepository(Client::class)->find($model->getClientId())
-            ?? throw new \FOSSBilling\Exception('Client not found');
+            ?? throw new \FOSSBilling\Core\Exception\BaseException('Client not found');
 
         // Either side can be null, so coalesce to '' for the registrar adapters.
         $email = (string) (empty($model->getContactEmail()) ? $client->getEmail() : $model->getContactEmail());
@@ -790,7 +883,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $contact
             ->setEmail($email)
             ->setUsername($email)
-            ->setPassword($this->di['tools']->generatePassword(10))
+            ->setPassword(\FOSSBilling\Core\Security\Credential::generatePassword(10))
             ->setFirstname($first_name)
             ->setLastname($last_name)
             ->setCity($city)
@@ -938,12 +1031,12 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             }
 
             if (!is_numeric($data[$field])) {
-                throw new \FOSSBilling\InformationException('Domain price must be a non-negative number');
+                throw new \FOSSBilling\Core\Exception\InformationException('Domain price must be a non-negative number');
             }
 
             $price = (float) $data[$field];
             if (!is_finite($price) || $price < 0) {
-                throw new \FOSSBilling\InformationException('Domain price must be a non-negative number');
+                throw new \FOSSBilling\Core\Exception\InformationException('Domain price must be a non-negative number');
             }
             $data[$field] = $price;
         }
@@ -951,7 +1044,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         if (array_key_exists('min_years', $data)) {
             $minimumYears = filter_var($data['min_years'], FILTER_VALIDATE_INT);
             if ($minimumYears === false || $minimumYears < 1) {
-                throw new \FOSSBilling\InformationException('Minimum registration period must be a positive integer');
+                throw new \FOSSBilling\Core\Exception\InformationException('Minimum registration period must be a positive integer');
             }
             $data['min_years'] = $minimumYears;
         }
@@ -979,7 +1072,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         foreach ($years as $year) {
             $value = filter_var($year, FILTER_VALIDATE_INT);
             if ($value === false || $value < 1) {
-                throw new \FOSSBilling\InformationException('Registration periods must be a comma-separated list of positive integers');
+                throw new \FOSSBilling\Core\Exception\InformationException('Registration periods must be a comma-separated list of positive integers');
             }
             $normalized[] = $value;
         }
@@ -1125,17 +1218,17 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $tld = trim($tld);
         $tld = trim($tld, '.');
         if ($tld === '') {
-            throw new \FOSSBilling\InformationException('TLD is invalid.');
+            throw new \FOSSBilling\Core\Exception\InformationException('TLD is invalid.');
         }
 
         $asciiTld = idn_to_ascii($tld, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
         if ($asciiTld === false || strlen($asciiTld) > 253) {
-            throw new \FOSSBilling\InformationException('TLD is invalid.');
+            throw new \FOSSBilling\Core\Exception\InformationException('TLD is invalid.');
         }
 
         foreach (explode('.', strtolower($asciiTld)) as $label) {
             if (!preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/', $label)) {
-                throw new \FOSSBilling\InformationException('TLD is invalid.');
+                throw new \FOSSBilling\Core\Exception\InformationException('TLD is invalid.');
             }
         }
 
@@ -1202,9 +1295,42 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         return $this->getTldRegistrarRepository()->findActiveRegistrar();
     }
 
+    private function secretCodec(): \FOSSBilling\Core\Security\SecretFields
+    {
+        return new \FOSSBilling\Core\Security\SecretFields($this->di['crypt']);
+    }
+
+    public function migrateConfigSecrets(bool $onlyPlaintext = false): void
+    {
+        foreach ($this->getTldRegistrarRepository()->findAll() as $model) {
+            $stored = $model->getConfig() ?? [];
+
+            try {
+                $fields = $this->resolveRegistrarSecretFields($model, $this->registrarGetRegistrarAdapterConfig($model));
+            } catch (\FOSSBilling\Core\Exception\BaseException) {
+                $this->di['logger']->warning('Credential encryption deferred for unavailable registrar adapter #{id}', ['id' => $model->getId()]);
+
+                continue;
+            }
+            $protected = $onlyPlaintext
+                ? array_replace($stored, $this->secretCodec()->store(array_filter($stored, is_string(...)), $fields))
+                : $this->secretCodec()->store($stored, $fields);
+            if ($protected !== $stored) {
+                $model->setConfig($protected);
+            }
+        }
+        $this->di['em']->flush();
+    }
+
+    #[AsEventListener(priority: 100)]
+    public function retryDeferredConfigSecrets(BeforeAdminCronRunEvent $event): void
+    {
+        $this->migrateConfigSecrets(onlyPlaintext: true);
+    }
+
     public function registrarGetConfiguration(TldRegistrar $model): array
     {
-        return json_decode($model->getConfig() ?? '', true) ?? [];
+        return $this->secretCodec()->reveal($model->getConfig() ?? []);
     }
 
     public function registrarGetRegistrarAdapterConfig(TldRegistrar $model)
@@ -1218,7 +1344,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     {
         $file = Path::join(PATH_LIBRARY, 'Registrar', 'Adapter', "{$model->getRegistrar()}.php");
         if (!$this->filesystem->exists($file)) {
-            throw new \FOSSBilling\InformationException('Domain registrar :adapter was not found', [':adapter' => $model->getRegistrar()]);
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain registrar :adapter was not found', [':adapter' => $model->getRegistrar()]);
         }
 
         $class = sprintf('Registrar_Adapter_%s', $model->getRegistrar());
@@ -1227,7 +1353,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         }
 
         if (!class_exists($class)) {
-            throw new \FOSSBilling\InformationException('Registrar :adapter was not found', [':adapter' => $class]);
+            throw new \FOSSBilling\Core\Exception\InformationException('Registrar :adapter was not found', [':adapter' => $class]);
         }
 
         return $class;
@@ -1239,7 +1365,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $class = $this->registrarGetRegistrarAdapterClassName($r);
         $registrar = new $class($config);
         if (!$registrar instanceof \Registrar_AdapterAbstract) {
-            throw new \FOSSBilling\Exception('Registrar adapter :adapter should extend Registrar_AdapterAbstract', [':adapter' => $class]);
+            throw new \FOSSBilling\Core\Exception\BaseException('Registrar adapter :adapter should extend Registrar_AdapterAbstract', [':adapter' => $class]);
         }
 
         $registrar->setLog($this->di['logger']);
@@ -1271,7 +1397,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
                     $currentValue = null;
                     foreach (['get' . $property, 'is' . $property] as $method) {
                         if (method_exists($model, $method)) {
-                            $currentValue = $model->$method();
+                            $currentValue = $model->{$method}();
 
                             break;
                         }
@@ -1288,7 +1414,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             if ($required && ($value === null || $value === '' || $value === [])) {
                 $name = $model->getName() ?: $model->getRegistrar();
 
-                throw new \FOSSBilling\InformationException('Registrar :registrar is missing required configuration: :field', [':registrar' => $name, ':field' => $options['label'] ?? $field]);
+                throw new \FOSSBilling\Core\Exception\InformationException('Registrar :registrar is missing required configuration: :field', [':registrar' => $name, ':field' => $options['label'] ?? $field]);
             }
         }
     }
@@ -1328,7 +1454,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $model->setName($data['title'] ?? $model->getName());
         $model->setTestMode(array_key_exists('test_mode', $data) ? (bool) $data['test_mode'] : $model->isTestMode());
         if (isset($data['config']) && is_array($data['config'])) {
-            $existingConfiguration = $this->registrarGetConfiguration($model);
+            $existingConfiguration = $model->getConfig() ?? [];
             $configuration = $existingConfiguration;
             $adapterConfiguration = $this->registrarGetRegistrarAdapterConfig($model);
             $secretFields = $this->resolveRegistrarSecretFields($model, $adapterConfiguration);
@@ -1345,7 +1471,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
                 }
             }
 
-            $model->setConfig(json_encode($configuration, JSON_THROW_ON_ERROR));
+            $model->setConfig($this->secretCodec()->store($configuration, $secretFields));
             $this->registrarValidateConfiguration($model);
         }
 
@@ -1385,17 +1511,17 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     public function registrarRm(TldRegistrar $model): bool
     {
         $domains = $this->getDomainRepository()->findBy(['registrar' => $model]);
-        $count = \FOSSBilling\Tools::safeCount($domains);
+        $count = \FOSSBilling\Core\Utils\Arr::safeCount($domains);
 
         if ($count > 0) {
-            throw new \FOSSBilling\InformationException('Registrar is used by :count: domains', [':count:' => $count], 707);
+            throw new \FOSSBilling\Core\Exception\InformationException('Registrar is used by :count: domains', [':count:' => $count], 707);
         }
 
         $tlds = $this->getTldRepository()->findBy(['registrar' => $model]);
-        $count = \FOSSBilling\Tools::safeCount($tlds);
+        $count = \FOSSBilling\Core\Utils\Arr::safeCount($tlds);
 
         if ($count > 0) {
-            throw new \FOSSBilling\InformationException('Registrar is used by :count: TLDs', [':count:' => $count], 707);
+            throw new \FOSSBilling\Core\Exception\InformationException('Registrar is used by :count: TLDs', [':count:' => $count], 707);
         }
 
         $name = $model->getName();
@@ -1412,7 +1538,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
     {
         $c = $this->registrarGetRegistrarAdapterConfig($model);
 
-        $config = $this->registrarGetConfiguration($model);
+        $config = $model->getConfig() ?? [];
         $secretFields = $this->resolveRegistrarSecretFields($model, $c);
         foreach ($secretFields as $field) {
             $value = $config[$field] ?? null;
@@ -1429,6 +1555,25 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             'form' => $c['form'],
             'test_mode' => $model->isTestMode(),
         ];
+    }
+
+    /**
+     * Config field names for this registrar's adapter whose stored values are
+     * encrypted at rest. Public for the install-time data migration; runtime
+     * callers that already resolved the adapter config should keep using
+     * {@see resolveRegistrarSecretFields()} directly.
+     *
+     * @return string[]
+     */
+    public function registrarGetSecretFields(TldRegistrar $model): array
+    {
+        try {
+            $adapterConfiguration = $this->registrarGetRegistrarAdapterConfig($model);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return $this->resolveRegistrarSecretFields($model, $adapterConfiguration);
     }
 
     /**
@@ -1450,7 +1595,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
                 $declared = $class::getSecretFields();
                 $secrets = array_merge($secrets, $declared);
             }
-        } catch (\Throwable) {
+        } catch (\FOSSBilling\Core\Exception\BaseException) {
             // Registrar adapter could not be resolved; fall back to the form's own 'secret' flags below.
         }
 
@@ -1464,7 +1609,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
             }
         }
 
-        return array_values(array_unique($secrets));
+        return array_values(array_unique([...$secrets, ...$this->secretCodec()->names($model->getConfig() ?? [])]));
     }
 
     public function updateDomain(ServiceDomain $s, $data): bool
@@ -1486,24 +1631,19 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         return true;
     }
 
-    private function formatRegistrarTimestamp(mixed $timestamp): ?\DateTime
+    private function formatRegistrarTimestamp(mixed $timestamp): ?\DateTimeImmutable
     {
         if (!is_numeric($timestamp) || (int) $timestamp <= 0) {
             return null;
         }
 
-        return new \DateTime('@' . (int) $timestamp);
-    }
-
-    private function formatDateTime(?\DateTime $dateTime): ?string
-    {
-        return $dateTime?->format('Y-m-d H:i:s');
+        return new \DateTimeImmutable('@' . (int) $timestamp);
     }
 
     private function getExistingRegistrar(?TldRegistrar $registrar): TldRegistrar
     {
         if (!$registrar instanceof TldRegistrar) {
-            throw new \FOSSBilling\Exception('Registrar not found');
+            throw new \FOSSBilling\Core\Exception\BaseException('Registrar not found');
         }
 
         return $registrar;
@@ -1522,7 +1662,7 @@ class Service implements \FOSSBilling\InjectionAwareInterface
         $model = $orderService->getOrderService($order);
         if (!$model instanceof ServiceDomain) {
             if ($required) {
-                throw new \FOSSBilling\Exception('Could not find associated service domain');
+                throw new \FOSSBilling\Core\Exception\BaseException('Could not find associated service domain');
             }
 
             return null;

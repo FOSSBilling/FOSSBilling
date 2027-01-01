@@ -90,12 +90,13 @@
                                             </td>
                                             <td class="invoice-amount text-end fw-semibold">
                                                 <span class="d-block d-md-none small text-secondary fw-normal" aria-hidden="true">{{ status == 'unpaid' ? 'Amount Due'|trans : 'Total'|trans }}</span>
-                                                {{ invoice.total|format_currency(invoice.currency ?? default_currency) }}
+                                                {{ (status == 'unpaid' ? invoice.balance_due|default(invoice.total) : invoice.total)|format_currency(invoice.currency ?? default_currency) }}
                                             </td>
                                             <td class="invoice-action text-end">
-                                                <a class="btn btn-sm {{ status == 'unpaid' ? 'btn-primary' : 'btn-outline-secondary' }}"
-                                                   href="{{ invoice_url }}" aria-label="{{ status == 'unpaid' ? 'Pay Invoice #%number%'|trans({'%number%': invoice.serie_nr}) : 'View Invoice #%number%'|trans({'%number%': invoice.serie_nr}) }}">
-                                                    {{ status == 'unpaid' ? 'Pay Invoice'|trans : 'View'|trans }}
+                                                {% set can_pay = status == 'unpaid' and not invoice.pending_payment|default(null) %}
+                                                <a class="btn btn-sm {{ can_pay ? 'btn-primary' : 'btn-outline-secondary' }}"
+                                                   href="{{ invoice_url }}" aria-label="{{ can_pay ? 'Pay Invoice #%number%'|trans({'%number%': invoice.serie_nr}) : 'View Invoice #%number%'|trans({'%number%': invoice.serie_nr}) }}">
+                                                    {{ can_pay ? 'Pay Invoice'|trans : 'View'|trans }}
                                                 </a>
                                             </td>
                                         </tr>

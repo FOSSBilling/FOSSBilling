@@ -51,6 +51,11 @@
     });
 
     function onOrderCheckout(result) {
+        if (result.redirect) {
+            window.top.location.href = result.redirect;
+            return;
+        }
+
         if (!result.invoice_hash) {
             window.top.location.href = ('{{ "order/service/manage"|url }}' + '/' + result.order_id);
             return;

@@ -7,6 +7,7 @@ FOSSBilling builds shared browser assets from `frontend/` and theme assets from 
 - `npm run build` checks frontend source, builds core assets, and builds all themes.
 - `npm run build:production` runs the same build with `NODE_ENV=production`.
 - `npm run check` runs TypeScript checks and validates theme icon manifests.
+- `npm run test:js` runs the JavaScript unit tests.
 - `npm run build-admin_default` and `npm run build-huraga` build a single theme.
 
 Generated assets are written to `src/public/assets` and `src/themes/**/assets/build`. These paths are ignored by Git and are copied into release artifacts by the Docker build.

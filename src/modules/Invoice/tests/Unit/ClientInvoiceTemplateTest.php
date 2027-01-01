@@ -12,6 +12,7 @@ declare(strict_types=1);
 use Tests\Support\ClientThemeRenderer;
 use Twig\Environment;
 use Twig\TwigFilter;
+use Twig\TwigFunction;
 
 function clientInvoiceListTemplate(array $templates = []): Environment
 {
@@ -19,6 +20,8 @@ function clientInvoiceListTemplate(array $templates = []): Environment
         'layout_default.html.twig' => '{% block content %}{% endblock %}',
         'partial_pagination.html.twig' => '{{ page_param }}{{ hash }}',
     ], $templates));
+    $twig->addFilter(new TwigFilter('api_url', static fn (string $path): string => '/api/client/' . $path));
+    $twig->addFunction(new TwigFunction('fb_api_form', static fn (): string => ''));
     $twig->addFilter(new TwigFilter('format_date', static fn (?string $date): string => $date ?? ''));
     $twig->addFilter(new TwigFilter('format_currency', static fn (mixed $amount, string $currency): string => $amount . ' ' . $currency));
 
@@ -234,3 +237,24 @@ test('payment dialog description includes invoice amount and payment terms witho
     expect($xpath->query('//table[@aria-labelledby="invoice-charges-heading"]//th[@scope="col"]'))->toHaveCount(4)
         ->and($xpath->query('//span[contains(@class,"invoice-cell-label") and @aria-hidden="true"]'))->toHaveCount(6);
 });
+
+test('invoice credit form is visible only to its logged-in owner', function (bool $loggedIn, int $owner): void {
+    $html = renderClientInvoiceDetails(['client_id' => $owner, 'balance_due' => 20.0], ['client' => $loggedIn]);
+    expect(str_contains($html, '/api/client/invoice/apply_credit'))->toBe($loggedIn && $owner === 2);
+})->with([[true, 2], [true, 3], [false, 2]]);
+
+test('gateway fee badges use supplied quotes and quote failure keeps invoice rendering available', function (bool $available): void {
+    $html = renderClientInvoiceDetails(['balance_due' => 20.0], [
+        'client' => null,
+        'guest' => ['invoice_gateways' => [[
+            'id' => 1, 'accepted_currencies' => ['USD'], 'allow_single' => true, 'allow_recurrent' => false,
+            'title' => 'Gateway', 'logo' => ['logo' => '/logo'],
+        ]]],
+        'gateway_fees' => $available ? [1 => ['fee' => 2.5, 'total' => 22.5]] : null,
+    ]);
+    expect($html)->toContain('Billing Details')
+        ->and(str_contains($html, '2.5 USD'))->toBe($available)
+        ->and(str_contains($html, 'data-payment-total="22.5 USD"'))->toBe($available)
+        ->and(str_contains($html, 'data-gateway-id="1"'))->toBe($available)
+        ->and(str_contains($html, 'temporarily unavailable'))->toBe(!$available);
+})->with([true, false]);

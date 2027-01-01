@@ -19,7 +19,8 @@ test('dashboard service actions match the review list and exclude other clients,
     $db->executeStatement('CREATE TABLE client_order (id INTEGER PRIMARY KEY, client_id BIGINT, group_master INTEGER, status TEXT, invoice_option TEXT, period TEXT, expires_at TEXT, unpaid_invoice_id BIGINT)');
     $db->executeStatement('CREATE TABLE invoice (id INTEGER PRIMARY KEY, status TEXT, client_id BIGINT, issued BOOLEAN, hash TEXT)');
     $db->executeStatement('CREATE TABLE client_order_meta (client_order_id BIGINT, name TEXT, value TEXT)');
-    $db->executeStatement('CREATE TABLE invoice_item (invoice_id BIGINT, rel_id BIGINT, type TEXT, task TEXT, status TEXT)');
+    $db->executeStatement('CREATE TABLE invoice_item (invoice_id BIGINT, rel_id BIGINT, order_id BIGINT, type TEXT, task TEXT, status TEXT)');
+    $db->executeStatement('CREATE TABLE client_order_cancel_request (client_order_id BIGINT, status TEXT)');
     $soon = (new DateTimeImmutable('+5 days'))->format('Y-m-d H:i:s');
     $base = ['client_id' => 1, 'group_master' => 1, 'status' => 'active', 'invoice_option' => 'issue-invoice', 'period' => '1M', 'expires_at' => $soon, 'unpaid_invoice_id' => null];
     foreach ([
@@ -43,7 +44,7 @@ test('dashboard service actions match the review list and exclude other clients,
     $db->insert('invoice', ['id' => 2, 'status' => 'paid']);
     $db->insert('invoice', ['id' => 3, 'status' => 'unpaid', 'client_id' => 2, 'issued' => 1, 'hash' => 'otherclient']);
     $db->insert('invoice', ['id' => 4, 'status' => 'unpaid', 'client_id' => 1, 'issued' => 0, 'hash' => 'draft']);
-    $db->insert('client_order_meta', ['client_order_id' => 9, 'name' => OrderService::META_CANCEL_AT_PERIOD_END, 'value' => '1']);
+    $db->insert('client_order_cancel_request', ['client_order_id' => 9, 'status' => 'pending']);
     $db->insert('invoice_item', ['invoice_id' => 2, 'rel_id' => 10, 'type' => 'order', 'task' => 'renew', 'status' => 'pending']);
 
     $em = Mockery::mock(EntityManagerInterface::class);

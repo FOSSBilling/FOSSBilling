@@ -40,42 +40,14 @@ test('get di', function (): void {
     expect($getDi)->toEqual($di);
 });
 
-test('get list', function (): void {
+test('get list delegates to the staff list service', function (): void {
     $api = apiEndpoint(new Box\Mod\Staff\Api\Admin());
-    $data = [];
+    $data = ['sort' => 'name'];
+    $service = Mockery::mock(Box\Mod\Staff\Service::class);
+    $service->expects('getList')->with($data)->andReturn(['list' => [['id' => 7]]]);
+    $api->setService($service);
 
-    $serviceMock = Mockery::mock(Box\Mod\Staff\Service::class);
-    $serviceMock
-    ->shouldReceive('getSearchQuery')
-    ->atLeast()->once()
-    ->andReturn(['sqlString', []]);
-    $serviceMock
-    ->shouldReceive('toApiArray')
-    ->atLeast()->once()
-    ->andReturn([]);
-
-    $resultSet = [
-        'list' => ['id' => 1],
-    ];
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
-    $pagerMock
-    ->shouldReceive('getPaginatedResultSet')
-    ->atLeast()->once()
-    ->andReturn($resultSet);
-
-    $adminModel = \Tests\Helpers\admin();
-    $adminRepository = Mockery::mock(AdminRepository::class);
-    $adminRepository->shouldReceive('find')->atLeast()->once()->andReturn($adminModel);
-
-    $di = container();
-    $di['pager'] = $pagerMock;
-    $di['em']->shouldReceive('getRepository')->with(Admin::class)->andReturn($adminRepository);
-
-    $api->setDi($di);
-    $api->setService($serviceMock);
-
-    $result = $api->get_list($data);
-    expect($result)->toBeArray();
+    expect($api->get_list($data))->toBe(['list' => [['id' => 7]]]);
 });
 
 test('get', function (): void {
@@ -157,7 +129,7 @@ test('change password', function (): void {
         'password_confirm' => 'test!23A',
     ];
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock
     ->shouldReceive('passwordsMatch')
     ->atLeast()->once();
@@ -197,7 +169,7 @@ test('change password password do not match', function (): void {
     $di = container();
     $api->setDi($di);
     expect(fn () => $api->change_password($data))
-        ->toThrow(FOSSBilling\Exception::class, 'Passwords do not match');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Passwords do not match');
 });
 
 test('change password weak password', function (): void {
@@ -208,21 +180,21 @@ test('change password weak password', function (): void {
         'password_confirm' => 'weak',
     ];
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock
         ->shouldReceive('passwordsMatch')
         ->atLeast()->once();
     $validatorMock
         ->shouldReceive('isPasswordStrong')
         ->atLeast()->once()
-        ->andThrow(new FOSSBilling\InformationException('Password is too weak.'));
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Password is too weak.'));
 
     $di = container();
     $di['validator'] = $validatorMock;
 
     $api->setDi($di);
     expect(fn () => $api->change_password($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('create', function (): void {
@@ -242,7 +214,7 @@ test('create', function (): void {
     ->atLeast()->once()
     ->andReturn($newStaffId);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock
     ->shouldReceive('isPasswordStrong')
     ->atLeast()->once()
@@ -250,10 +222,6 @@ test('create', function (): void {
 
     $di = container();
     $di['validator'] = $validatorMock;
-
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail')->atLeast()->once();
-    $di['tools'] = $toolsMock;
 
     $api->setDi($di);
     $api->setService($serviceMock);
@@ -639,7 +607,7 @@ test('login history get list', function (): void {
         'name' => 'Administrator',
         'email' => 'admin@example.test',
     ]]];
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
+    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
     $pagerMock
     ->shouldReceive('getPaginatedResultSet')
     ->atLeast()->once()

@@ -26,14 +26,13 @@ use Box\Mod\Client\Repository\ClientGroupMembershipRepository;
 use Box\Mod\Client\Repository\ClientGroupRepository;
 use Box\Mod\Client\Repository\ClientPasswordResetRepository;
 use Box\Mod\Client\Repository\ClientRepository;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 use Box\Mod\Staff\Entity\Admin;
-use FOSSBilling\Doctrine\RowLock;
-use FOSSBilling\i18n;
-use FOSSBilling\InformationException;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\SortOptions;
-use FOSSBilling\Tools;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\I18n\I18n;
+use FOSSBilling\Core\SortOptions;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -169,7 +168,7 @@ class Service implements InjectionAwareInterface
 
     public function approveClientEmailByHash($hash): bool
     {
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
 
         return $dbal->transactional(function () use ($dbal, $hash): bool {
             $result = $dbal->fetchAssociative(
@@ -201,15 +200,15 @@ class Service implements InjectionAwareInterface
 
     public function revokeEmailConfirmations(int $clientId): void
     {
-        $this->di['dbal']->delete('extension_meta', ['extension' => 'mod_client', 'client_id' => $clientId, 'meta_key' => 'confirm_email']);
+        $this->di['em']->getConnection()->delete('extension_meta', ['extension' => 'mod_client', 'client_id' => $clientId, 'meta_key' => 'confirm_email']);
     }
 
     public function generateEmailConfirmationLink($client_id)
     {
         // The managed client also reflects a profile email change before its flush.
         $client = $this->clientRepository->find((int) $client_id) ?? throw new InformationException('Client not found');
-        $hash = strtolower((string) $this->di['tools']->generatePassword(50));
-        $dbal = $this->di['dbal'];
+        $hash = strtolower(\FOSSBilling\Core\Security\Credential::generatePassword(50));
+        $dbal = $this->di['em']->getConnection();
         $dbal->transactional(function () use ($dbal, $client, $client_id, $hash): void {
             $dbal->executeStatement('UPDATE client SET email_approved = email_approved WHERE id = :id', ['id' => $client_id]);
             $this->revokeEmailConfirmations((int) $client_id);
@@ -225,7 +224,7 @@ class Service implements InjectionAwareInterface
             ]);
         });
 
-        return $this->di['tools']->url('/client/confirm-email/' . $hash);
+        return $this->di['url']->link('/client/confirm-email/' . $hash);
     }
 
     #[AsEventListener]
@@ -250,117 +249,6 @@ class Service implements InjectionAwareInterface
         } catch (\Exception $exc) {
             $di['logger']->withChannel('email')->error('Failed to send client signup email', ['exception' => $exc]);
         }
-    }
-
-    public function getSearchQuery($data, $selectStmt = null): array
-    {
-        // `client` also holds `pass`, `salt`, and `api_token` - reuse EXPORTABLE_COLUMNS
-        // instead of `c.*` so listing never exposes them.
-        $sql = $selectStmt ?? 'SELECT c.' . implode(', c.', self::EXPORTABLE_COLUMNS);
-        $sql .= ' FROM client as c';
-
-        $search = (isset($data['search']) && !empty($data['search'])) ? $data['search'] : null;
-        $client_id = (isset($data['client_id']) && !empty($data['client_id'])) ? $data['client_id'] : null;
-        $group_id = (isset($data['group_id']) && !empty($data['group_id'])) ? $data['group_id'] : null;
-        $id = (isset($data['id']) && !empty($data['id'])) ? $data['id'] : null;
-        $status = (isset($data['status']) && !empty($data['status'])) ? $data['status'] : null;
-        $name = (isset($data['name']) && !empty($data['name'])) ? $data['name'] : null;
-        $company = (isset($data['company']) && !empty($data['company'])) ? $data['company'] : null;
-        $email = (isset($data['email']) && !empty($data['email'])) ? $data['email'] : null;
-        $created_at = (isset($data['created_at']) && !empty($data['created_at'])) ? $data['created_at'] : null;
-        $date_from = (isset($data['date_from']) && !empty($data['date_from'])) ? $data['date_from'] : null;
-        $date_to = (isset($data['date_to']) && !empty($data['date_to'])) ? $data['date_to'] : null;
-
-        $where = [];
-        $params = [];
-        if ($id) {
-            $where[] = '(c.id = :client_id OR c.aid = :alt_client_id)';
-            $params['client_id'] = $id;
-            $params['alt_client_id'] = $id;
-        }
-
-        if ($name) {
-            $where[] = '(c.first_name LIKE :first_name or c.last_name LIKE :last_name )';
-            $name = '%' . $name . '%';
-            $params['first_name'] = $name;
-            $params['last_name'] = $name;
-        }
-
-        if ($email) {
-            $where[] = 'c.email LIKE :email';
-            $params['email'] = '%' . $email . '%';
-        }
-
-        if ($company) {
-            $where[] = 'c.company LIKE :company';
-            $params['company'] = '%' . $company . '%';
-        }
-
-        if ($status) {
-            $where[] = 'c.status = :status';
-            $params['status'] = $status;
-        }
-
-        if ($group_id) {
-            $where[] = 'EXISTS (SELECT 1 FROM client_group_members cgm WHERE cgm.client_id = c.id AND cgm.client_group_id = :group_id)';
-            $params['group_id'] = $group_id;
-        }
-
-        if ($created_at) {
-            // A day range rather than DATE_FORMAT(...) = :created_at, which MySQL supports but
-            // PostgreSQL and SQLite don't.
-            $where[] = 'c.created_at >= :created_at_start AND c.created_at < :created_at_end';
-            $dayStart = strtotime(date('Y-m-d', strtotime((string) $created_at)));
-            $params['created_at_start'] = date('Y-m-d H:i:s', $dayStart);
-            $params['created_at_end'] = date('Y-m-d H:i:s', strtotime('+1 day', $dayStart));
-        }
-
-        if ($date_from) {
-            // Compares directly against the datetime column rather than UNIX_TIMESTAMP(c.created_at),
-            // which MySQL supports but PostgreSQL and SQLite don't.
-            $where[] = 'c.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d H:i:s', strtotime((string) $date_from));
-        }
-
-        if ($date_to) {
-            $where[] = 'c.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d H:i:s', strtotime((string) $date_to));
-        }
-
-        // smartSearch
-        if ($search) {
-            if (is_numeric($search)) {
-                $where[] = '(c.id = :cid OR c.aid = :caid)';
-                $params['cid'] = $search;
-                $params['caid'] = $search;
-            } else {
-                $where[] = "(c.company LIKE :s_company OR c.first_name LIKE :s_first_name OR c.last_name LIKE :s_last_name OR c.email LIKE :s_email OR CONCAT(c.first_name,  ' ', c.last_name ) LIKE  :full_name)";
-                $search = '%' . $search . '%';
-                $params['s_company'] = $search;
-                $params['s_first_name'] = $search;
-                $params['s_last_name'] = $search;
-                $params['s_email'] = $search;
-                $params['full_name'] = $search;
-            }
-        }
-
-        if (!empty($where)) {
-            $sql .= ' WHERE ' . implode(' AND ', $where);
-        }
-
-        $sort = SortOptions::fromArray($data, [
-            'id' => 'c.id',
-            'email' => 'c.email',
-            'first_name' => 'c.first_name',
-            'last_name' => 'c.last_name',
-            'company' => 'c.company',
-            'status' => 'c.status',
-            'created_at' => 'c.created_at',
-        ]);
-        $orderBy = $sort->toOrderByClause('c.id') ?? 'c.created_at desc';
-        $sql .= " ORDER BY {$orderBy}";
-
-        return [$sql, $params];
     }
 
     public function getPairs($data)
@@ -404,11 +292,11 @@ class Service implements InjectionAwareInterface
         }
 
         $clientId = (int) $model->getId();
-        if ($this->di['dbal']->fetchOne('SELECT 1 FROM invoice WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
+        if ($this->di['em']->getConnection()->fetchOne('SELECT 1 FROM invoice WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
             throw new InformationException('Currency cannot be changed. Client already has invoices issued.');
         }
 
-        if ($this->di['dbal']->fetchOne('SELECT 1 FROM client_order WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
+        if ($this->di['em']->getConnection()->fetchOne('SELECT 1 FROM client_order WHERE client_id = :client_id LIMIT 1', ['client_id' => $clientId])) {
             throw new InformationException('Currency cannot be changed. Client already has orders.');
         }
 
@@ -430,7 +318,42 @@ class Service implements InjectionAwareInterface
             throw new InformationException('Funds description is invalid');
         }
 
+        $paymentKey = \Box\Mod\Invoice\PaymentCredit::key($this->di['em'], $data);
+        if ($paymentKey !== null) {
+            $db = $this->di['em']->getConnection();
+            $existing = $db->fetchAssociative('SELECT client_id, amount FROM client_balance WHERE payment_key = ?', [$paymentKey]);
+            if ($existing === false) {
+                \Box\Mod\Invoice\PaymentCredit::assertNoLegacyCredit($this->di['em'], (int) $client->getId(), $data);
+
+                try {
+                    // A savepoint contains a concurrent unique-key collision on
+                    // PostgreSQL without closing the shared ORM manager.
+                    $db->transactional(fn () => $db->insert('client_balance', [
+                        'client_id' => $client->getId(), 'type' => $data['type'] ?? 'gift',
+                        'rel_id' => isset($data['rel_id']) ? (string) $data['rel_id'] : null,
+                        'description' => $description, 'amount' => (string) $amount,
+                        'payment_key' => $paymentKey, 'created_at' => date('Y-m-d H:i:s'), 'updated_at' => date('Y-m-d H:i:s'),
+                    ]));
+
+                    return true;
+                } catch (\Doctrine\DBAL\Exception\UniqueConstraintViolationException $exception) {
+                    // A locking read sees the winning row even when MySQL's
+                    // repeatable-read snapshot predates its committed insert.
+                    $existing = $db->fetchAssociative('SELECT client_id, amount FROM client_balance WHERE payment_key = ?' . RowLock::suffix($db), [$paymentKey]);
+                    if ($existing === false) {
+                        throw $exception;
+                    }
+                }
+            }
+            if ((int) $existing['client_id'] !== $client->getId() || round((float) $existing['amount'], 2) !== round((float) $amount, 2)) {
+                throw new InformationException('This gateway payment already credited a different client or amount. Reconcile its wallet history before continuing.');
+            }
+
+            return true;
+        }
+
         $credit = new ClientBalance();
+        $credit->setPaymentKey($paymentKey);
         $credit->setClient($client);
         $credit->setType($data['type'] ?? 'gift');
         $credit->setRelId(isset($data['rel_id']) ? (string) $data['rel_id'] : null);
@@ -445,8 +368,7 @@ class Service implements InjectionAwareInterface
 
     public function getExpiredPasswordReminders()
     {
-        $expireAfterHours = 2;
-        $cutoff = new \DateTime("-{$expireAfterHours} hours");
+        $cutoff = new \DateTimeImmutable(sprintf('-%d seconds', PasswordResetLifetime::secondsFromDi($this->di)));
 
         return $this->clientPasswordResetRepository->findExpiredBefore($cutoff);
     }
@@ -458,11 +380,7 @@ class Service implements InjectionAwareInterface
                 LEFT JOIN client as c on ach.client_id = c.id ';
 
         $id = $data['id'] ?? null;
-        $search = $data['search'] ?? null;
         $client_id = $data['client_id'] ?? null;
-        $ip = $data['ip'] ?? null;
-        $date_from = $data['date_from'] ?? null;
-        $date_to = $data['date_to'] ?? null;
 
         $where = [];
         $params = [];
@@ -472,12 +390,13 @@ class Service implements InjectionAwareInterface
             $params['event_id'] = (int) $id;
         }
 
-        if ($search) {
-            $where[] = '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR c.email LIKE :email OR c.id LIKE :id)';
-            $params['first_name'] = '%' . $search . '%';
-            $params['last_name'] = '%' . $search . '%';
-            $params['email'] = '%' . $search . '%';
-            $params['id'] = $search;
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $where[] = '(c.first_name LIKE :first_name ESCAPE \'!\' OR c.last_name LIKE :last_name ESCAPE \'!\' OR c.email LIKE :email ESCAPE \'!\' OR c.id LIKE :id ESCAPE \'!\')';
+            $params['first_name'] = SearchQueryHelper::likeContains($search);
+            $params['last_name'] = SearchQueryHelper::likeContains($search);
+            $params['email'] = SearchQueryHelper::likeContains($search);
+            $params['id'] = SearchQueryHelper::escapeLike($search);
         }
 
         if ($client_id) {
@@ -485,19 +404,22 @@ class Service implements InjectionAwareInterface
             $params['client_id'] = $client_id;
         }
 
-        if ($ip !== null && $ip !== '') {
-            $where[] = 'ach.ip LIKE :ip';
-            $params['ip'] = '%' . $ip . '%';
+        $ip = is_string($data['ip'] ?? null) ? trim($data['ip']) : '';
+        if ($ip !== '') {
+            $where[] = 'ach.ip LIKE :ip ESCAPE \'!\'';
+            $params['ip'] = SearchQueryHelper::likeContains($ip);
         }
 
-        if ($date_from !== null && $date_from !== '') {
+        $date_from = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($date_from !== null) {
             $where[] = 'ach.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d 00:00:00', strtotime((string) $date_from));
+            $params['date_from'] = $date_from->format('Y-m-d H:i:s');
         }
 
-        if ($date_to !== null && $date_to !== '') {
+        $date_to = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($date_to !== null) {
             $where[] = 'ach.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d 23:59:59', strtotime((string) $date_to));
+            $params['date_to'] = $date_to->format('Y-m-d H:i:s');
         }
 
         if (!empty($where)) {
@@ -558,7 +480,8 @@ class Service implements InjectionAwareInterface
         }
 
         if ($deep) {
-            $details['balance'] = $this->getClientBalance($client);
+            // The credit the client can spend; what unpaid invoices received waits on them.
+            $details['balance'] = $this->di['mod_service']('Invoice')->getFreeCredit((int) $client->getId());
         }
 
         if ($isAdmin) {
@@ -654,7 +577,7 @@ class Service implements InjectionAwareInterface
     {
         $membership = $this->clientGroupMembershipRepository->findOneBy(['clientGroup' => $model]);
         if ($membership) {
-            throw new \FOSSBilling\Exception('Cannot remove groups with clients');
+            throw new \FOSSBilling\Core\Exception\BaseException('Cannot remove groups with clients');
         }
 
         $group = $this->clientGroupRepository->find((int) $model->getId());
@@ -705,7 +628,7 @@ class Service implements InjectionAwareInterface
 
     private function createClient(array $data): Client
     {
-        $password = $data['password'] ?? $this->di['tools']->generatePassword(32, true);
+        $password = $data['password'] ?? \FOSSBilling\Core\Security\Credential::generatePassword(32, true);
 
         $client = new Client();
         $client->setAuthType($data['auth_type'] ?? null);
@@ -720,12 +643,12 @@ class Service implements InjectionAwareInterface
 
         $phoneCC = $data['phone_cc'] ?? null;
         if (!empty($phoneCC)) {
-            $client->setPhoneCc((string) Tools::validatePhoneCC($phoneCC));
+            $client->setPhoneCc((string) \FOSSBilling\Core\Validation\PhoneValidator::validatePhoneCC($phoneCC));
         }
 
         $phone = $data['phone'] ?? null;
         if (!empty($phone) && is_string($phone)) {
-            $client->setPhone(Tools::validatePhoneNumber($phone));
+            $client->setPhone(\FOSSBilling\Core\Validation\PhoneValidator::validatePhoneNumber($phone));
         }
 
         $client->setAid($data['aid'] ?? null);
@@ -735,7 +658,7 @@ class Service implements InjectionAwareInterface
         $client->setGender($data['gender'] ?? null);
         $birthday = $data['birthday'] ?? null;
         if ($birthday) {
-            $client->setBirthday(new \DateTime($birthday));
+            $client->setBirthday(new \DateTimeImmutable($birthday));
         }
         $client->setCompany($data['company'] ?? null);
         $client->setCompanyVat($data['company_vat'] ?? null);
@@ -756,7 +679,7 @@ class Service implements InjectionAwareInterface
         if ($client->getLang() !== null && $client->getLang() !== '' && !Locales::exists($client->getLang())) {
             throw new InformationException('Invalid locale code: :code', [':code' => $client->getLang()]);
         }
-        $client->setTimezone(i18n::validateTimezone($data['timezone'] ?? null));
+        $client->setTimezone(I18n::validateTimezone($data['timezone'] ?? null));
         $client->setCurrency($data['currency'] ?? null);
 
         $client->setCustom1($data['custom_1'] ?? null);
@@ -784,7 +707,7 @@ class Service implements InjectionAwareInterface
 
         $createdAt = $data['created_at'] ?? null;
         if (!empty($createdAt)) {
-            $client->setCreatedAt(new \DateTime((string) $createdAt));
+            $client->setCreatedAt(new \DateTimeImmutable((string) $createdAt));
         }
 
         $this->di['em']->persist($client);
@@ -799,7 +722,7 @@ class Service implements InjectionAwareInterface
         unset($eventParams['password'], $eventParams['password_confirm']);
         $this->di['event_dispatcher']->dispatch(new BeforeAdminClientCreateEvent($eventParams));
         $client = $this->createClient($data);
-        if (Tools::normalizeBoolean($data['send_welcome_email'] ?? true, true)) {
+        if (\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['send_welcome_email'] ?? true, true)) {
             $this->sendAdminCreatedWelcomeEmailForClient($client);
         }
         $this->di['event_dispatcher']->dispatch(new AfterAdminClientCreateEvent((int) $client->getId()));
@@ -868,6 +791,7 @@ class Service implements InjectionAwareInterface
             'to_client' => $clientId,
             'code' => 'mod_client_password_reset_request',
             'hash' => $hash,
+            'password_reset_lifetime_minutes' => PasswordResetLifetime::minutesFromDi($this->di),
             'send_now' => $sendNow,
         ];
 
@@ -884,6 +808,7 @@ class Service implements InjectionAwareInterface
             $email['to_client'] = $clientId;
             $email['code'] = 'mod_client_signup_admin';
             $email['hash'] = $this->createPasswordResetRequestForClient($client);
+            $email['password_reset_lifetime_minutes'] = PasswordResetLifetime::minutesFromDi($this->di);
             $email['send_now'] = true;
             $email['require_email_confirmation'] = false;
 
@@ -902,6 +827,14 @@ class Service implements InjectionAwareInterface
 
     public function remove(Client $model): void
     {
+        $orderService = $this->di['mod_service']('Order');
+        $orderService->withClientOrderLocks($model, function (array $lockedOrderIds) use ($model, $orderService): void {
+            $this->removeLockedClient($model, $orderService, $lockedOrderIds);
+        });
+    }
+
+    private function removeLockedClient(Client $model, object $orderService, array $lockedOrderIds): void
+    {
         $this->throwIfActiveServicesRemain($model);
 
         $entityManager = $this->di['em'];
@@ -910,8 +843,10 @@ class Service implements InjectionAwareInterface
         $entityManager->beginTransaction();
 
         try {
-            $service = $this->di['mod_service']('Order');
-            $service->rmByClient($model);
+            if (!ClientRowLock::acquire($connection, (int) $model->getId())) {
+                throw new InformationException('Client not found');
+            }
+            $orderService->rmByClient($model, $lockedOrderIds);
             $service = $this->di['mod_service']('Invoice');
             $service->rmByClient($model);
             $service = $this->di['mod_service']('Support');
@@ -1130,36 +1065,22 @@ class Service implements InjectionAwareInterface
             throw new InformationException('The link has expired or you have already reset your password.');
         }
 
-        if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + 900 < 0) {
+        if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + PasswordResetLifetime::secondsFromDi($this->di) < 0) {
             return false;
         }
 
         return $client->getId();
     }
 
-    /*
-     * Prunes the `client_password_reset` table of reset requests older than 15 minutes
-     *
-     * @return void
-     */
-    #[AsEventListener]
-    public function removeExpiredPasswordResetRequests(BeforeAdminCronRunEvent $event): void
+    /** Prune stored reset requests after their configured lifetime. */
+    public function expirePasswordReminders(): void
     {
-        $di = $this->di ?? throw new \LogicException('The Client service dependency injection container has not been set.');
-
-        try {
-            $cutoff = new \DateTime('-900 seconds');
-            $this->clientPasswordResetRepository
-                ->createQueryBuilder('r')
-                ->delete()
-                ->where('r.createdAt < :cutoff')
-                ->setParameter('cutoff', $cutoff)
-                ->getQuery()
-                ->execute();
-        } catch (\Exception $e) {
-            if (!\FOSSBilling\Environment::isTesting()) {
-                $di['logger']->error($e->getMessage());
-            }
-        }
+        $this->clientPasswordResetRepository
+            ->createQueryBuilder('r')
+            ->delete()
+            ->where('r.createdAt < :cutoff')
+            ->setParameter('cutoff', new \DateTimeImmutable(sprintf('-%d seconds', PasswordResetLifetime::secondsFromDi($this->di))))
+            ->getQuery()
+            ->execute();
     }
 }

@@ -10,7 +10,7 @@ namespace Box\Mod\Support;
 
 use Box\Mod\Support\Entity\TicketNotification;
 use Box\Mod\Support\Repository\TicketNotificationRepository;
-use FOSSBilling\InjectionAwareInterface;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
 
 class ServiceNotification implements InjectionAwareInterface
 {

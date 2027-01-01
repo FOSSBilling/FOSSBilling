@@ -12,8 +12,9 @@ declare(strict_types=1);
 namespace Box\Mod\Servicelicense;
 
 use Box\Mod\Servicelicense\Entity\ServiceLicense;
+use FOSSBilling\Core\Api\DateTimeFormat;
 
-class Server implements \FOSSBilling\InjectionAwareInterface
+class Server implements \FOSSBilling\Core\Container\InjectionAwareInterface
 {
     private array $_result = [
         'licensed_to' => null,
@@ -53,7 +54,7 @@ class Server implements \FOSSBilling\InjectionAwareInterface
             throw new \LogicException('Your license key is invalid.', 1005);
         }
 
-        $model->setPingedAt(new \DateTime());
+        $model->setPingedAt(new \DateTimeImmutable());
         $this->di['em']->flush();
 
         if (!isset($data['host']) || empty($data['host'])) {
@@ -94,7 +95,7 @@ class Server implements \FOSSBilling\InjectionAwareInterface
         }
 
         $this->_result['licensed_to'] = $service->getOwnerName($model);
-        $this->_result['created_at'] = $model->getCreatedAt()?->format('Y-m-d H:i:s');
+        $this->_result['created_at'] = DateTimeFormat::format($model->getCreatedAt());
         $this->_result['expires_at'] = $service->getExpirationDate($model);
         $this->_result['valid'] = true;
 

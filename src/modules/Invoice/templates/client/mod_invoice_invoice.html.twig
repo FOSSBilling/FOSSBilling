@@ -29,7 +29,9 @@
 {% endblock %}
 
 {% set invoice_currency = invoice.currency ?? default_currency %}
-{% set payable = invoice.issued and invoice.status == 'unpaid' and invoice.total > 0 and not invoice.credit_note_for_invoice_id|default(null) and not invoice.replaced_by_invoice_id|default(null) %}
+{% set balance_due = invoice.balance_due ?? invoice.total %}
+{% set pending_bank_payment = invoice.status == 'unpaid' ? invoice.pending_payment|default(null) : null %}
+{% set payable = invoice.issued and invoice.status == 'unpaid' and balance_due > 0 and not pending_bank_payment and not invoice.credit_note_for_invoice_id|default(null) and not invoice.replaced_by_invoice_id|default(null) %}
 
 {% block content %}
 {% set seller = invoice.seller %}
@@ -56,7 +58,7 @@
 
     <section class="mb-4" aria-label="{{ 'Payment Status'|trans }}">
         <div class="small text-secondary">{{ payable ? 'Amount Due'|trans : (invoice.credit_note_for_invoice_id|default(null) ? 'Credit Note Total'|trans : 'Invoice Total'|trans) }} ({{ invoice_currency }})</div>
-        <p class="h3 mb-2">{{ invoice.total|format_currency(invoice_currency) }}</p>
+        <p class="h3 mb-2">{{ (payable or pending_bank_payment ? balance_due : invoice.total)|format_currency(invoice_currency) }}</p>
         {% if not invoice.issued %}
             <p>{{ 'This is a draft. Payment is not available until the invoice is issued.'|trans }}</p>
         {% elseif invoice.credit_note_for_invoice_id|default(null) %}
@@ -67,6 +69,8 @@
             <p>{{ 'This invoice has been paid. There is nothing to pay.'|trans }}{% if invoice.paid_at %} {{ 'Paid On'|trans }} {{ invoice.paid_at|format_date }}.{% endif %}</p>
         {% elseif invoice.status == 'refunded' %}
             <p>{{ 'This invoice has been refunded. There is nothing to pay.'|trans }}</p>
+        {% elseif pending_bank_payment %}
+            <p role="status">{{ 'A bank payment of :amount from :date is clearing. No further action is needed - the invoice is marked paid when it clears.'|trans({':amount': pending_bank_payment.amount|format_currency(pending_bank_payment.currency|upper), ':date': pending_bank_payment.created_at|format_date}) }}</p>
         {% elseif not payable %}
             <p>{{ 'No payment is due for this invoice.'|trans }}</p>
         {% endif %}
@@ -111,6 +115,10 @@
                                     {% if invoice.discount|default(0) > 0 %}<tr><th scope="row" class="fw-normal">{{ 'Discount Included'|trans }}</th><td class="text-end">{{ invoice.discount|format_currency(invoice_currency) }}</td></tr>{% endif %}
                                     {% if invoice.tax|default(0) != 0 %}<tr><th scope="row" class="fw-normal">{{ invoice.taxname }} ({{ invoice.taxrate }}%)</th><td class="text-end">{{ invoice.tax|format_currency(invoice_currency) }}</td></tr>{% endif %}
                                     <tr><th scope="row">{{ 'Total'|trans }} ({{ invoice_currency }})</th><td class="text-end fw-semibold">{{ invoice.total|format_currency(invoice_currency) }}</td></tr>
+                                    {% if invoice.status == 'unpaid' and invoice.amount_paid|default(0) > 0 %}
+                                        <tr><th scope="row" class="fw-normal">{{ 'Amount Paid'|trans }}</th><td class="text-end">{{ invoice.amount_paid|format_currency(invoice_currency) }}</td></tr>
+                                        <tr><th scope="row">{{ 'Balance Due'|trans }}</th><td class="text-end fw-semibold">{{ balance_due|format_currency(invoice_currency) }}</td></tr>
+                                    {% endif %}
                                 </tbody>
                             </table>
                         </div>
@@ -127,20 +135,24 @@
                     <p>{{ 'Review the payment type and amount before continuing.'|trans }}</p>
                     {% set deposit_invoice = invoice.lines|filter(line => line.type|default('') == 'deposit')|length > 0 %}
                     {% set available_gateways = guest.invoice_gateways|filter(gtw => invoice_currency in gtw.accepted_currencies and (gtw.allow_single or (invoice.subscribable and gtw.allow_recurrent)) and (gtw.code|default('') != 'ClientBalance' or (client and not deposit_invoice and profile.id|default(null) == invoice.client_id|default(-1) and profile.currency|default('') == invoice_currency))) %}
-                    {% if available_gateways %}
+                    {% if gateway_fees is defined and gateway_fees is null %}
+                        <p class="alert alert-warning" role="status">{{ 'Payment fee information is temporarily unavailable. Please reload this page before choosing a payment method.'|trans }}</p>
+                    {% elseif available_gateways %}
                         {% set payment_available = false %}
                         <div class="d-flex flex-column gap-2">
                         {% for gtw in available_gateways %}
                             {% set balance_gateway = gtw.code|default('') == 'ClientBalance' %}
                             {% set available_balance = balance_gateway ? (profile.balance ?? client.client_balance_get_total) : 0 %}
-                            {% set insufficient_balance = balance_gateway and available_balance|round(2) < invoice.total|round(2) %}
+                            {% set fee = gateway_fees[gtw.id].fee|default(0) %}
+                            {% set gateway_total = gateway_fees[gtw.id].total|default(balance_due) %}
+                            {% set insufficient_balance = balance_gateway and available_balance|round(2) < gateway_total|round(2) %}
                             {% if not insufficient_balance %}{% set payment_available = true %}{% endif %}
                             {% set gateway_title = balance_gateway and gtw.title in ['ClientBalance', 'Client Balance'] ? 'Account Balance'|trans : gtw.title %}
                             <button type="button" class="btn btn-outline-primary d-flex align-items-center justify-content-start gap-2 invoice-payment-method"
-                                    data-gateway-id="{{ gtw.id }}" data-gateway-title="{{ gateway_title }}"
+                                    data-gateway-id="{{ gtw.id }}" data-gateway-title="{{ gateway_title }}" data-payment-total="{{ gateway_total|format_currency(invoice_currency) }}"
                                     data-single="{{ gtw.allow_single ? 'true' : 'false' }}" data-recurrent="{{ gtw.allow_recurrent ? 'true' : 'false' }}"{% if insufficient_balance %} disabled aria-describedby="invoice-balance-help"{% endif %}>
-                                {% if gtw.logo.logo|default(null) %}<picture>{% if gtw.logo.avif|default(null) %}<source srcset="{{ gtw.logo.avif }}" type="image/avif">{% endif %}<img class="fb-image-contain" src="{{ gtw.logo.logo }}" alt="" width="40" height="28"></picture>{% endif %}
-                                <span>{{ gateway_title }}</span>
+                                {% if gtw.logo.logo|default(null) %}<picture>{% if gtw.logo.avif|default(null) %}<source srcset="{{ gtw.logo.avif }}" type="image/avif">{% endif %}<img class="fb-image-contain" src="{{ gtw.logo.logo }}" alt=""{% if gtw.logo.custom|default(false) %} style="width: {{ gtw.logo.width }}; max-width: 100%; max-height: 150px;"{% else %} width="40" height="28"{% endif %}></picture>{% endif %}
+                                <span>{{ gateway_title }}{% if fee > 0 %}<small class="d-block">+ {{ fee|format_currency(invoice_currency) }} {{ 'fee'|trans }}</small>{% endif %}</span>
                             </button>
                             {% if balance_gateway %}<p class="small text-secondary mb-1" id="invoice-balance-help">{{ 'Available Balance'|trans }}: {{ available_balance|format_currency(invoice_currency) }}.{% if insufficient_balance %} {{ 'Your balance does not cover this invoice.'|trans }}{% endif %}</p>{% endif %}
                         {% endfor %}
@@ -148,6 +160,22 @@
                         {% if not payment_available %}<p class="mt-3 mb-0">{% if guest.invoice_funds_enabled|default(false) %}<a href="{{ 'client/balance'|url }}">{{ 'Add Funds to Your Wallet'|trans }}</a>{% else %}<a href="{{ 'support'|url }}">{{ 'Contact Support to Arrange Payment'|trans }}</a>{% endif %}</p>{% endif %}
                     {% else %}
                         <p class="mb-0" role="status">{{ 'No payment methods are currently available for this invoice. Please contact support to arrange payment.'|trans }} {% if client %}<a href="{{ 'support'|url }}">{{ 'Contact Support'|trans }}</a>{% endif %}</p>
+                    {% endif %}
+                    {% if client and client.invoice_card_available %}
+                        <p class="small mt-3 mb-0"><a href="{{ 'payment-methods'|url }}">{{ 'Manage Payment Methods'|trans }}</a></p>
+                    {% endif %}
+                    {% set free_credit = client and profile.id|default(null) == invoice.client_id|default(invoice.client.id|default(-1)) and profile.currency|default('') == invoice_currency ? (profile.balance ?? client.balance_get_total|default(0)) : 0 %}
+                    {% if free_credit >= 0.01 and balance_due >= 0.01 and not deposit_invoice %}
+                        {% set credit = min(free_credit, balance_due) %}
+                        <form class="mt-3" method="post" action="{{ 'invoice/apply_credit'|api_url }}" {{ fb_api_form({reload: true}) }}>
+                            <input type="hidden" name="hash" value="{{ invoice.hash }}">
+                            <label class="form-label" for="credit-amount">{{ 'Credit to Apply'|trans }}</label>
+                            <p class="small text-secondary" id="credit-available">{{ 'Available Balance'|trans }}: {{ free_credit|format_currency(invoice_currency) }}</p>
+                            <div class="d-flex flex-wrap gap-2">
+                                <input class="form-control w-auto" type="number" name="amount" id="credit-amount" min="0.01" step="0.01" max="{{ credit }}" value="{{ credit }}" aria-describedby="credit-available" required>
+                                <button type="submit" class="btn btn-outline-primary">{{ 'Apply Credit'|trans }}</button>
+                            </div>
+                        </form>
                     {% endif %}
                 </div>
             </section>
@@ -192,7 +220,7 @@
         <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
             <div class="modal-header"><h2 class="modal-title h3" id="paymentPromptLabel">{{ 'Confirm Payment'|trans }}</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ 'Close'|trans }}"></button></div>
             <div class="modal-body">
-                <p id="paymentPromptAmount">{{ doc_label }} #{{ nr }} · <strong>{{ invoice.total|format_currency(invoice_currency) }} ({{ invoice_currency }})</strong></p>
+                <p id="paymentPromptAmount">{{ doc_label }} #{{ nr }} · <strong><span id="paymentPromptTotal">{{ balance_due|format_currency(invoice_currency) }}</span> ({{ invoice_currency }})</strong></p>
                 <p id="bodyText"></p>
                 <div class="d-flex flex-column gap-2">
                     <a href="#" class="btn btn-primary" id="single" hidden>{{ 'Make a One-Time Payment'|trans }}</a>
@@ -216,6 +244,7 @@
     });
 
     function paymentPrompt(id, supportsSubscription, supportsOneTime, title, trigger = null) {
+        document.getElementById('paymentPromptTotal').textContent = trigger?.dataset.paymentTotal || {{ balance_due|format_currency(invoice_currency)|json_encode|raw }};
         const paymentLink = new URL({{ 'invoice/banklink'|url|json_encode|raw }} + '/' + {{ invoice.hash|json_encode|raw }} + '/' + encodeURIComponent(id), window.location.origin);
         const subscribable = {{ invoice.subscribable ? 'true' : 'false' }};
         const single = document.getElementById('single');

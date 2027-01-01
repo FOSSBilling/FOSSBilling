@@ -13,11 +13,13 @@ declare(strict_types=1);
 use Box\Mod\Cron\Service;
 use Box\Mod\System\Entity\Setting;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
-use FOSSBilling\Doctrine\EntityManagerFactory;
-use FOSSBilling\Events\Event;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Events\Event;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
+use Symfony\Component\Process\Process;
 
 use function Tests\Helpers\container;
 
@@ -39,6 +41,28 @@ class CronServiceApiDouble
     }
 }
 
+function quietCronService(): Service
+{
+    return new class extends Service {
+        protected function writeCliProgress(string $message): void
+        {
+        }
+    };
+}
+
+function mockCleanupSchedules(Pimple\Container $di, object $api): Mockery\MockInterface
+{
+    $di['job_handlers'] = [
+        Box\Mod\Cart\Job\ExpireAbandonedCarts::class => ['handle' => static fn () => $api->cart_batch_expire([])],
+        Box\Mod\Client\Job\ExpirePasswordReminders::class => ['handle' => static fn () => $api->client_batch_expire_password_reminders([])],
+    ];
+    $schedule = Mockery::mock();
+    $schedule->shouldReceive('dispatchDue')->twice()
+        ->andReturnUsing(static fn (string $name, int $interval, object $job, Closure $dispatch) => $dispatch($job));
+
+    return $schedule;
+}
+
 test('getDi returns dependency injection container', function (): void {
     $di = container();
     $service = new Service();
@@ -47,18 +71,22 @@ test('getDi returns dependency injection container', function (): void {
     expect($getDi)->toEqual($di);
 });
 
-test('getCronInfo returns cron information array', function (): void {
+test('getCronInfo formats the last execution timestamp', function (): void {
     $systemServiceMock = Mockery::mock(Box\Mod\System\Service::class);
     $systemServiceMock->shouldReceive('getParamValue')
-        ->atLeast()->once();
+        ->once()->with('last_cron_exec')->andReturn('2026-07-19 10:00:00.123456');
 
     $di = container();
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $systemServiceMock);
+    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection->shouldReceive('fetchAssociative')->once()->andReturn(false);
+    $connection->shouldReceive('fetchAllAssociativeIndexed')->once()->andReturn([]);
+    $di['em'] = Mockery::mock(EntityManagerInterface::class);
+    $di['em']->shouldReceive('getConnection')->once()->andReturn($connection);
     $service = new Service();
     $service->setDi($di);
 
-    $result = $service->getCronInfo();
-    expect($result)->toBeArray();
+    expect($service->getCronInfo())->toHaveKey('last_cron_exec', '2026-07-19 10:00:00');
 });
 
 test('getLastExecutionTime returns string timestamp', function (): void {
@@ -88,7 +116,7 @@ test('isLate returns boolean indicating if cron execution is late', function ():
 });
 
 test('exec passes empty array when cron task has no params', function (): void {
-    $service = new Service();
+    $service = quietCronService();
     $api = new CronServiceApiDouble();
     $repository = Mockery::mock(Box\Mod\System\Repository\SettingRepository::class);
     $repository->shouldReceive('clearRequestCache')->once();
@@ -97,12 +125,72 @@ test('exec passes empty array when cron task has no params', function (): void {
     $service->setDi($di);
 
     $method = new ReflectionMethod(Service::class, '_exec');
-    ob_start();
     $method->invoke($service, $api, 'invoice_batch_pay_with_credits');
-    ob_end_clean();
 
-    expect($api->method)->toBe('invoice_batch_pay_with_credits');
-    expect($api->params)->toBe([]);
+    expect($api->method)->toBe('invoice_batch_pay_with_credits')
+        ->and($api->params)->toBe([]);
+});
+
+test('CLI cron progress leaves response output untouched and CLI sessions in memory', function (): void {
+    $code = <<<'PHP'
+        require $argv[2];
+
+        $di['pdo'] = static function (): never {
+            throw new RuntimeException('The CLI cron test resolved PDO.');
+        };
+        $di['em'] = new class {
+            public function getRepository(string $class): object
+            {
+                return new class {
+                    public function clearRequestCache(): void
+                    {
+                    }
+                };
+            }
+        };
+
+        $service = new Box\Mod\Cron\Service();
+        $service->setDi($di);
+        $api = new class {
+            public function invoice_batch_pay_with_credits(array $params): void
+            {
+            }
+        };
+        (new ReflectionMethod($service, '_exec'))->invoke($service, $api, 'invoice_batch_pay_with_credits');
+
+        $headersAfterProgress = headers_sent();
+        echo "later CLI output\n";
+
+        $session = $di['session'];
+        $session->set('probe', 'ok');
+        fwrite(STDOUT, 'PROBE:' . json_encode([
+            'headers_after_progress' => $headersAfterProgress,
+            'headers_sent_after_echo' => headers_sent(),
+            'php_session_active' => session_status() === PHP_SESSION_ACTIVE,
+            'session_value' => $session->get('probe'),
+        ], JSON_THROW_ON_ERROR) . "\n");
+        PHP;
+
+    $process = new Process([
+        PHP_BINARY,
+        '-r',
+        $code,
+        PATH_TEST_RUNTIME,
+        Path::join(PATH_TESTS, 'Support', 'WorkerBootstrap.php'),
+    ], timeout: 10);
+
+    expect($process->run())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toContain("\e[32mSuccessfully ran invoice_batch_pay_with_credits([]).\e[0m");
+
+    expect(preg_match('/^PROBE:(.+)$/m', $process->getOutput(), $matches))->toBe(1);
+    $probe = json_decode($matches[1], true, flags: JSON_THROW_ON_ERROR);
+
+    expect($probe)->toBe([
+        'headers_after_progress' => false,
+        'headers_sent_after_echo' => true,
+        'php_session_active' => false,
+        'session_value' => 'ok',
+    ]);
 });
 
 test('runCrons clears cached setting misses between tasks', function (): void {
@@ -118,7 +206,6 @@ test('runCrons clears cached setting misses between tasks', function (): void {
 
         $di = container();
         $di['em'] = $entityManager;
-        $di['dbal'] = $connection;
         $systemService = new Box\Mod\System\Service();
         $systemService->setDi($di);
 
@@ -149,18 +236,18 @@ test('runCrons clears cached setting misses between tasks', function (): void {
         };
 
         $updateFinalization = Mockery::mock();
+        $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
         $updateFinalization->shouldReceive('isRequired')->once()->andReturnFalse();
         $updateFinalization->shouldReceive('healSchemaDrift')->once()->andReturnNull();
         $di['api_system'] = $api;
         $di['logger'] = new Tests\Helpers\TestLogger();
         $di['update_finalization'] = $updateFinalization;
-        $di['mod_service'] = $di->protect(fn (): Box\Mod\System\Service => $systemService);
+        $schedule = mockCleanupSchedules($di, $api);
+        $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'Cron' ? $schedule : $systemService);
 
-        $service = new Service();
+        $service = quietCronService();
         $service->setDi($di);
-        ob_start();
         $result = $service->runCrons();
-        ob_end_clean();
 
         expect($result)->toBeTrue()
             ->and($api->firstTaskValue)->toBeNull()
@@ -174,6 +261,7 @@ test('runCrons clears cached setting misses between tasks', function (): void {
 
 test('runCrons isolates failures in core batch tasks', function (string $failedTask): void {
     $updateFinalization = Mockery::mock();
+    $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
     $updateFinalization->shouldReceive('isRequired')->once()->andReturnFalse();
     $updateFinalization->shouldReceive('healSchemaDrift')->once()->andReturnNull();
 
@@ -203,15 +291,14 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
     $di['em']->shouldReceive('getConnection')->andReturn($connection);
     $di['event_dispatcher'] = $eventDispatcher;
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+    $schedule = mockCleanupSchedules($di, $api);
+    $di['mod_service'] = $di->protect(fn (string $name): Mockery\MockInterface => $name === 'Cron' ? $schedule : $systemService);
     $di['update_finalization'] = $updateFinalization;
 
-    $service = new Service();
+    $service = quietCronService();
     $service->setDi($di);
 
-    ob_start();
     $result = $service->runCrons();
-    ob_end_clean();
 
     $positions = array_flip($api->methods);
     expect($result)->toBeFalse()
@@ -219,7 +306,9 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
         ->toBeLessThan($positions['invoice_batch_send_reminders'])
         ->and($positions['invoice_batch_send_reminders'])
         ->toBeLessThan($positions['invoice_batch_invoke_due_event'])
+        ->and($api->methods)->toContain('client_batch_expire_password_reminders', 'cart_batch_expire')
         ->and($api->methods)->toContain('email_batch_sendmail')
+        ->and(end($api->methods))->toBe('support_batch_ticket_retry_close_events')
         ->and(array_map(static fn (Event $event): string => $event::class, $eventDispatcher->events))
         ->toBe([
             Box\Mod\Cron\Event\BeforeAdminCronRunEvent::class,
@@ -229,11 +318,14 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
     'invoice generation' => 'invoice_batch_generate',
     'invoice reminders' => 'invoice_batch_send_reminders',
     'invoice due events' => 'invoice_batch_invoke_due_event',
+    'saved card charges' => 'invoice_batch_charge_saved_cards',
     'order suspension warning' => 'order_batch_send_suspension_warnings',
     'order suspension' => 'order_batch_suspend_expired',
     'order cancellation' => 'order_batch_cancel_suspended',
     'order cancellation (unpaid)' => 'order_batch_cancel_unpaid',
+    'order cancellation requests' => 'order_batch_process_cancel_requests',
     'support ticket auto-close' => 'support_batch_ticket_auto_close',
+    'support close delivery' => 'support_batch_ticket_retry_close_events',
     'password reminder expiry' => 'client_batch_expire_password_reminders',
     'cart expiry' => 'cart_batch_expire',
     'email queue' => 'email_batch_sendmail',
@@ -241,17 +333,18 @@ test('runCrons isolates failures in core batch tasks', function (string $failedT
 
 test('runCrons restores the previous cron context when update finalization interrupts execution', function (): void {
     $updateFinalization = Mockery::mock()->shouldIgnoreMissing();
+    $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
     $updateFinalization->shouldReceive('isRequired')->once()->andReturn(true);
 
     $di = container();
     $di['update_finalization'] = $updateFinalization;
 
-    $service = new Service();
+    $service = quietCronService();
     $service->setDi($di);
 
     try {
         $service->runCrons();
-    } catch (FOSSBilling\InformationException) {
+    } catch (FOSSBilling\Core\Exception\InformationException) {
         // Expected: update finalization is pending, cron tasks are skipped.
     }
 
@@ -263,6 +356,7 @@ test('runCrons still executes tasks when schema drift healing fails', function (
     // running against the live schema, exactly as before the healing existed.
     // @see https://github.com/FOSSBilling/FOSSBilling/issues/4392
     $updateFinalization = Mockery::mock();
+    $updateFinalization->shouldReceive('withRuntimeLock')->andReturnUsing(fn ($callback) => $callback());
     $updateFinalization->shouldReceive('isRequired')->once()->andReturnFalse();
     $updateFinalization->shouldReceive('healSchemaDrift')->once()->andThrow(new RuntimeException('lock unavailable'));
 
@@ -287,15 +381,14 @@ test('runCrons still executes tasks when schema drift healing fails', function (
     $di['em']->shouldReceive('getConnection')->andReturn($connection);
     $di['event_dispatcher'] = $eventDispatcher;
     $di['logger'] = $logger;
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+    $schedule = mockCleanupSchedules($di, $api);
+    $di['mod_service'] = $di->protect(fn (string $name): Mockery\MockInterface => $name === 'Cron' ? $schedule : $systemService);
     $di['update_finalization'] = $updateFinalization;
 
-    $service = new Service();
+    $service = quietCronService();
     $service->setDi($di);
 
-    ob_start();
     $result = $service->runCrons();
-    ob_end_clean();
 
     expect($result)->toBeTrue()
         ->and($api->methods)->toContain('invoice_batch_generate', 'email_batch_sendmail');

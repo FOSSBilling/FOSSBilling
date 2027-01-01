@@ -59,7 +59,7 @@ function fixture(payment: unknown = {iframe: true, result: '<iframe title="Provi
   };
   runInNewContext(`${callback}; globalThis.checkout = onOrderCheckout;`, context);
   return {
-    run: (result = {invoice_hash: 'demo-hash', gateway_id: 7, order_id: 12}) => (context as any).checkout(result),
+    run: (result: { invoice_hash: string; gateway_id: number; order_id: number; redirect?: string } = {invoice_hash: 'demo-hash', gateway_id: 7, order_id: 12}) => (context as any).checkout(result),
     reveal: () => {elements['payment-html'].classes.add('show'); elements['payment-html'].dispatchEvent(new Event('shown.bs.collapse'));},
     elements, context, calls: () => calls, active: () => active,
     succeed: (result: unknown) => success(result), fail: () => failure(),
@@ -124,11 +124,14 @@ test('redirect gateways keep a visible parent-target continuation link', () => {
   assert.equal(link.clicked, true);
 });
 
-test('free or credit-paid checkouts go to the service without requesting payment', () => {
-  const f = fixture(); f.run({invoice_hash: '', gateway_id: 0, order_id: 12});
-  assert.equal(f.context.window.top.location.href, '/order/service/manage/12');
-  assert.equal(f.calls(), 0);
-  assert.equal(f.elements.form.removed, false);
+test('checkout without an unpaid invoice goes to the service or the configured payment setup', () => {
+  for (const redirect of [undefined, '/payment-methods/paypal-autopay']) {
+    const f = fixture();
+    f.run({invoice_hash: '', gateway_id: 0, order_id: 12, redirect});
+    assert.equal(f.context.window.top.location.href, redirect ?? '/order/service/manage/12');
+    assert.equal(f.calls(), 0);
+    assert.equal(f.elements.form.removed, false);
+  }
 });
 
 test('a created checkout account recovers failed automatic sign-in without offering registration again', () => {

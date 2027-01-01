@@ -12,18 +12,19 @@ declare(strict_types=1);
 namespace Box\Mod\Servicedomain\Api;
 
 use Box\Mod\Servicedomain\Entity\Tld;
-use FOSSBilling\Validation\Api\RequiredParams;
+use FOSSBilling\Core\Utils\Normalizer;
+use FOSSBilling\Core\Validation\Api\RequiredParams;
 
 /**
  * Domain service management.
  */
-class Guest extends \FOSSBilling\Api\AbstractApi
+class Guest extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
      * Get configured TLDs which can be ordered. Shows only enabled TLDs.
      *
-     * @optional bool $allow_register - shows only these TLDs which can be registered
-     * @optional bool $allow_transfer - shows only these TLDs which can be transferred
+     * @optional bool $allow_register - filter by registration flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only registrable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-registrable ones. Unrecognized values behave as truthy; omit to disable filtering
+     * @optional bool $allow_transfer - filter by transfer flag. Recognized truthy values (1, true, '1', 'true', 'yes', 'on') show only transferable TLDs; recognized falsy values (0, false, '0', 'false', 'no', 'off', '') show only non-transferable ones. Unrecognized values behave as truthy; omit to disable filtering
      *
      * @return array - list of TLDs
      */
@@ -35,11 +36,11 @@ class Guest extends \FOSSBilling\Api\AbstractApi
         $criteria = ['active' => true];
 
         if ($allow_register !== null) {
-            $criteria['allowRegister'] = (bool) $allow_register;
+            $criteria['allowRegister'] = Normalizer::normalizeBoolean($allow_register, true);
         }
 
         if ($allow_transfer !== null) {
-            $criteria['allowTransfer'] = (bool) $allow_transfer;
+            $criteria['allowTransfer'] = Normalizer::normalizeBoolean($allow_transfer, true);
         }
 
         $tlds = $this->getDi()['em']->getRepository(Tld::class)->findBy($criteria, ['id' => 'ASC']);
@@ -61,7 +62,11 @@ class Guest extends \FOSSBilling\Api\AbstractApi
     {
         $model = $this->getService()->tldFindOneByTld($data['tld']);
         if (!$model instanceof Tld) {
-            throw new \FOSSBilling\InformationException('TLD not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('TLD not found');
+        }
+
+        if (!$model->isActive()) {
+            throw new \FOSSBilling\Core\Exception\InformationException('TLD is not active.');
         }
 
         return $this->getService()->tldToApiArray($model);
@@ -71,7 +76,7 @@ class Guest extends \FOSSBilling\Api\AbstractApi
      * Check if domain is available for registration. Domain registrar must be
      * configured in order to get correct results.
      *
-     * @return true
+     * @return bool - true if the domain is available, false - if it is already registered
      */
     #[RequiredParams([
         'tld' => 'TLD is missing',
@@ -79,34 +84,30 @@ class Guest extends \FOSSBilling\Api\AbstractApi
     ])]
     public function check($data): bool
     {
-        $this->getDi()['rate_limiter']->consumeOrThrow('domain_lookup_ip', (string) $this->getIp());
+        $this->getDi()['rate_limiter']->consumeOrThrow('domain_lookup_ip', $this->getIp());
 
         $sld = (string) $data['sld'];
         $validator = $this->getDi()['validator'];
         if (!$validator->isSldValid($sld)) {
-            throw new \FOSSBilling\InformationException('Domain :domain is invalid', [':domain' => $sld]);
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain :domain is invalid', [':domain' => $sld]);
         }
 
         $tld = $this->getService()->tldFindOneByTld($data['tld']);
         if (!$tld instanceof Tld) {
-            throw new \FOSSBilling\InformationException('Domain availability could not be determined. TLD is not configured.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain availability could not be determined. TLD is not configured.');
         }
         if (!$tld->isActive()) {
-            throw new \FOSSBilling\InformationException('Domain availability could not be determined. TLD is not active.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Domain availability could not be determined. TLD is not active.');
         }
 
-        if (!$this->getService()->isDomainAvailable($tld, $sld)) {
-            throw new \FOSSBilling\InformationException('Domain is not available.');
-        }
-
-        return true;
+        return $this->getService()->isDomainAvailable($tld, $sld);
     }
 
     /**
      * Check if domain can be transferred. Domain registrar must be
      * configured in order to get correct results.
      *
-     * @return true
+     * @return bool - true if the domain can be transferred, false - if the registrar refused the transfer
      */
     #[RequiredParams([
         'tld' => 'TLD is missing',
@@ -114,19 +115,16 @@ class Guest extends \FOSSBilling\Api\AbstractApi
     ])]
     public function can_be_transferred($data): bool
     {
-        $this->getDi()['rate_limiter']->consumeOrThrow('domain_lookup_ip', (string) $this->getIp());
+        $this->getDi()['rate_limiter']->consumeOrThrow('domain_lookup_ip', $this->getIp());
 
         $tld = $this->getService()->tldFindOneByTld($data['tld']);
         if (!$tld instanceof Tld) {
-            throw new \FOSSBilling\InformationException('TLD is not configured.');
+            throw new \FOSSBilling\Core\Exception\InformationException('TLD is not configured.');
         }
         if (!$tld->isActive()) {
-            throw new \FOSSBilling\InformationException('TLD is not active.');
-        }
-        if (!$this->getService()->canBeTransferred($tld, $data['sld'])) {
-            throw new \FOSSBilling\InformationException('Domain cannot be transferred.');
+            throw new \FOSSBilling\Core\Exception\InformationException('TLD is not active.');
         }
 
-        return true;
+        return $this->getService()->canBeTransferred($tld, $data['sld']);
     }
 }

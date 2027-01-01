@@ -13,7 +13,7 @@ use Box\Mod\Support\Entity\TicketNotification;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\InformationException;
+use FOSSBilling\Core\Exception\InformationException;
 
 class TicketNotificationRepository extends EntityRepository
 {
@@ -41,7 +41,7 @@ class TicketNotificationRepository extends EntityRepository
     {
         return $this->forClient($clientId)
             ->addSelect('m', 't', 'CASE WHEN n.readAt IS NULL THEN 0 ELSE 1 END AS HIDDEN read_order')
-            ->orderBy('read_order', 'ASC')->addOrderBy('n.id', 'DESC')
+            ->orderBy('read_order', \SortDirection::Ascending)->addOrderBy('n.id', \SortDirection::Descending)
             ->setMaxResults(10)->getQuery()->getResult();
     }
 

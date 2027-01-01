@@ -7,14 +7,14 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
-function createCwpManager(string|callable $body, int $statusCode = 200): Server_Manager_CWP
+function createCwpManager(string|callable $body, int $statusCode = 200, string $key = 'test-key'): Server_Manager_CWP
 {
     $client = new MockHttpClient(is_string($body) ? new MockResponse($body, ['http_code' => $statusCode]) : $body);
 
-    return new class($client) extends Server_Manager_CWP {
-        public function __construct(private readonly HttpClientInterface $httpClient)
+    return new class($client, $key) extends Server_Manager_CWP {
+        public function __construct(private readonly HttpClientInterface $httpClient, string $key)
         {
-            parent::__construct(['ip' => '127.0.0.1', 'host' => 'cwp.example.com', 'accesshash' => 'test-key']);
+            parent::__construct(['ip' => '127.0.0.1', 'host' => 'cwp.example.com', 'accesshash' => $key]);
             $this->setLog(new Psr\Log\NullLogger());
         }
 
@@ -24,6 +24,73 @@ function createCwpManager(string|callable $body, int $statusCode = 200): Server_
         }
     };
 }
+
+test('CWP checks usernames before reserving a provisioning attempt', function (): void {
+    $manager = createCwpManager(function (string $method, string $url): MockResponse {
+        expect($method)->toBe('GET')->and(parse_url($url, PHP_URL_PATH))->toBe('/v2/accounts/example');
+
+        return new MockResponse('{"data":{"username":"example"}}');
+    }, key: 'cwp2_test');
+    $account = (new Server_Account())->setUsername('1invalid');
+
+    expect(fn () => $manager->prepareQueuedAccountCreation($account))->toThrow(Server_Exception::class, 'must start with a lowercase letter');
+    $account->setUsername('example');
+    expect(fn () => $manager->prepareQueuedAccountCreation($account))->toThrow(Server_Exception::class, 'already exists');
+});
+
+test('CWP asks for a new confirmation when an account appears after retry approval', function (): void {
+    $matchingAccount = ['username' => 'example', 'domain' => 'example.test', 'email' => 'customer@example.test',
+        'package' => ['name' => 'basic'], 'ip_address' => '127.0.0.1', 'reseller' => null,
+        'status' => 'active', 'created' => '2026-12-04T15:00:00+00:00'];
+    $account = (new Server_Account())->setUsername('example')->setDomain('example.test')->setPassword('Aa9!example')
+        ->setPackage((new Server_Package())->setName('basic'))->setClient((new Server_Client())->setEmail('customer@example.test'));
+    $remote = null;
+    $creates = 0;
+    $manager = createCwpManager(function (string $method, string $url) use (&$creates, &$remote): MockResponse {
+        if ($method === 'POST') {
+            ++$creates;
+
+            return new MockResponse('{"data":{"id":"job_create"}}', ['http_code' => 202]);
+        }
+
+        return match (parse_url($url, PHP_URL_PATH)) {
+            '/v2/jobs/job_create' => new MockResponse('{"code":"job_not_found"}', ['http_code' => 404]),
+            '/v2/accounts/example' => $remote === null
+                ? new MockResponse('{"code":"account_not_found"}', ['http_code' => 404])
+                : new MockResponse(json_encode(['data' => $remote], JSON_THROW_ON_ERROR)),
+        };
+    }, key: 'cwp2_test');
+    $saved = ['create', null, null];
+    $checkpoint = static function (string $step, string $identity, array $context) use (&$saved): void {
+        $saved = [$step, $identity, $context];
+    };
+    $provision = static function () use ($manager, $account, $checkpoint, &$saved): void {
+        $manager->provisionWithCheckpoint($account, $saved[0], $saved[1], $checkpoint, $saved[2]);
+    };
+
+    expect($provision)->toThrow(Server_Exception::class, 'Review the account')
+        ->and($saved[2]['retry_action'])->toBe('retry');
+    $previousToken = $saved[2]['retry_token'];
+    unset($saved[2]['retry_token']);
+    $saved[2]['retry_approved'] = true;
+    $remote = ['domain' => 'different.test'] + $matchingAccount;
+    expect($provision)->toThrow(Server_Exception::class, 'Check the account and its package and status')
+        ->and($saved[2])->not->toHaveKey('retry_token');
+
+    $remote = $matchingAccount;
+    expect($provision)->toThrow(Server_Exception::class, 'Review the account')
+        ->and($saved[2]['retry_action'])->toBe('confirm')
+        ->and($saved[2]['retry_token'])->not->toBe($previousToken)
+        ->and($provision)->toThrow(Server_Exception::class, 'needs staff review');
+    unset($saved[2]['retry_token']);
+    $saved[2]['retry_approved'] = true;
+    $remote['created'] = '2026-12-04T16:00:00+00:00';
+    expect($provision)->toThrow(Server_Exception::class, 'changed after it was presented for review');
+    $remote = $matchingAccount;
+    $provision();
+    expect($creates)->toBe(1)
+        ->and($account->getIp())->toBe('127.0.0.1');
+});
 
 test('CWP rejects unsuccessful or incomplete account details', function (array $response): void {
     $manager = createCwpManager(json_encode($response));

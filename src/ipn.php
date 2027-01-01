@@ -10,8 +10,8 @@ declare(strict_types=1);
  */
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'load.php';
 
-use FOSSBilling\Http\ApiResponseFactory;
-use FOSSBilling\Http\ResponseFactory;
+use FOSSBilling\Core\Http\ApiResponseFactory;
+use FOSSBilling\Core\Http\ResponseFactory;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpFoundation\JsonResponse;
 
@@ -82,6 +82,9 @@ try {
 
     $output = $service->createAndProcess($ipn);
     $response = $apiResponseFactory->create($output);
+} catch (Box\Mod\Invoice\Exception\RetryableCallbackException $e) {
+    $response = $apiResponseFactory->create(null, $e);
+    emitResponse($response);
 } catch (Exception $e) {
     $response = $apiResponseFactory->create(null, $e);
 }

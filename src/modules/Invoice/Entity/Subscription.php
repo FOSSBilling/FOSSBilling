@@ -13,8 +13,8 @@ namespace Box\Mod\Invoice\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Invoice\Repository\SubscriptionRepository::class)]
 #[ORM\Table(name: 'subscription')]
@@ -58,6 +58,23 @@ class Subscription implements TimestampInterface
 
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $status = null;
+
+    #[ORM\Column(name: 'gateway_cancellation_confirmation', type: Types::STRING, length: 64, nullable: true)]
+    /** @phpstan-ignore property.unusedType (Doctrine hydrates the confirmation written by the locked provider update) */
+    private ?string $gatewayCancellationConfirmation = null;
+
+    public function hasGatewayCancellationConfirmation(): bool
+    {
+        $gatewayId = $this->payGateway?->getId();
+
+        return $gatewayId !== null && $this->sid !== null
+            && $this->gatewayCancellationConfirmation === self::cancellationConfirmation($this->sid, $gatewayId);
+    }
+
+    public static function cancellationConfirmation(string $sid, int $gatewayId): string
+    {
+        return hash('sha256', $gatewayId . ':' . $sid);
+    }
 
     public function getId(): ?int
     {

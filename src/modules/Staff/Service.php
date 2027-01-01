@@ -41,11 +41,12 @@ use Box\Mod\Support\Event\AfterTicketOpenedEvent;
 use Box\Mod\Support\Event\AfterTicketRepliedEvent;
 use Box\Mod\Support\Event\TicketActorRole;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
-use FOSSBilling\i18n;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\PaginationOptions;
-use FOSSBilling\SortOptions;
-use FOSSBilling\Tools;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\I18n\I18n;
+use FOSSBilling\Core\Pagination\Options;
+use FOSSBilling\Core\SortOptions;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 
 class Service implements InjectionAwareInterface
@@ -136,7 +137,7 @@ class Service implements InjectionAwareInterface
         if (!$model instanceof Admin) {
             $this->di['event_dispatcher']->dispatch(new AdminLoginFailedEvent($ip));
 
-            throw new \FOSSBilling\InformationException('Check your login details', null, 403);
+            throw new \FOSSBilling\Core\Exception\InformationException('Check your login details', null, 403);
         }
 
         $this->di['event_dispatcher']->dispatch(new AfterAdminLoginEvent((int) $model->getId(), $ip));
@@ -162,14 +163,15 @@ class Service implements InjectionAwareInterface
         $sql = 'SELECT id, name FROM admin WHERE 1';
         $params = [];
 
-        if (!empty($data['search'])) {
-            $sql .= ' AND (name LIKE :search OR email LIKE :search)';
-            $params['search'] = '%' . $data['search'] . '%';
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $sql .= ' AND (name LIKE :search ESCAPE \'!\' OR email LIKE :search ESCAPE \'!\')';
+            $params['search'] = SearchQueryHelper::likeContains($search);
         }
 
         $sql .= sprintf(' ORDER BY name ASC LIMIT %u', $limit);
 
-        return $this->di['dbal']->fetchAllKeyValue($sql, $params);
+        return $this->di['em']->getConnection()->fetchAllKeyValue($sql, $params);
     }
 
     public function getPermissions($member_id): array
@@ -256,7 +258,7 @@ class Service implements InjectionAwareInterface
         if (!$this->hasPermission($member, $module, $key, $constraint)) {
             $requiredPermission = is_null($key) ? $module : "{$module}.{$key}";
 
-            throw new \FOSSBilling\InformationException("You need the \"{$requiredPermission}\" permission to perform this action", [], 403);
+            throw new \FOSSBilling\Core\Exception\InformationException("You need the \"{$requiredPermission}\" permission to perform this action", [], 403);
         }
     }
 
@@ -292,7 +294,7 @@ class Service implements InjectionAwareInterface
         try {
             $order = $di['em']->getRepository(\Box\Mod\Order\Entity\Order::class)->find($event->orderId);
             if (!$order instanceof \Box\Mod\Order\Entity\Order) {
-                throw new \FOSSBilling\Exception('Order not found');
+                throw new \FOSSBilling\Core\Exception\BaseException('Order not found');
             }
 
             $orderService = $di['mod_service']('order');
@@ -408,7 +410,7 @@ class Service implements InjectionAwareInterface
 
             try {
                 $client = $clientService->get(['id' => $clientId]);
-            } catch (\FOSSBilling\InformationException) {
+            } catch (\FOSSBilling\Core\Exception\InformationException) {
                 return $ticket;
             }
             $clientDetails = $clientService->toApiArray($client);
@@ -443,65 +445,13 @@ class Service implements InjectionAwareInterface
         }
     }
 
-    public function getList($data)
+    public function getList(array $data): array
     {
-        [$query, $params] = $this->getSearchQuery($data);
-
-        return $this->di['pager']->getPaginatedResultSet($query, $params, PaginationOptions::fromArray($data));
-    }
-
-    public function getSearchQuery($data): array
-    {
-        // `admin` also holds `pass` and `api_token` - list columns explicitly instead of
-        // `SELECT *` so listing never exposes them.
-        $query = 'SELECT id, system_name, email, name, signature, status, timezone, created_at, updated_at FROM admin';
-
-        $id = $data['id'] ?? null;
-        $search = $data['search'] ?? null;
-        $status = $data['status'] ?? null;
-        $no_cron = Tools::normalizeBoolean($data['no_cron'] ?? null, true);
-
-        $where = [];
-        $bindings = [];
-
-        if ($id !== null && $id !== '') {
-            $where[] = 'id = :id';
-            $bindings['id'] = (int) $id;
-        }
-
-        if ($search) {
-            $search = "%$search%";
-            $where[] = '(name LIKE :name OR email LIKE :email )';
-            $bindings['name'] = $search;
-            $bindings['email'] = $search;
-        }
-
-        if ($status) {
-            $where[] = 'status = :status';
-            $bindings['status'] = $status;
-        }
-
-        if ($no_cron) {
-            $where[] = '(system_name IS NULL OR system_name != :system_name)';
-            $bindings['system_name'] = Admin::SYSTEM_CRON;
-        }
-
-        if (!empty($where)) {
-            $query = $query . ' WHERE ' . implode(' AND ', $where);
-        }
-
-        $sort = SortOptions::fromArray($data, [
-            'id' => 'id',
-            'email' => 'email',
-            'name' => 'name',
-            'status' => 'status',
-            'created_at' => 'created_at',
-            'updated_at' => 'updated_at',
-        ]);
-        $orderBy = $sort->toOrderByClause('id') ?? 'id ASC';
-        $query .= " ORDER BY {$orderBy}";
-
-        return [$query, $bindings];
+        return $this->di['pager']->paginateMappedQuery(
+            $this->getAdminRepository()->getSearchQueryBuilder($data),
+            Options::fromArray($data),
+            fn (Admin $admin): array => $this->toApiArray($admin),
+        );
     }
 
     public function getCronAdmin(): Admin
@@ -511,10 +461,10 @@ class Service implements InjectionAwareInterface
             return $cron;
         }
 
-        $cronEmail = $this->di['tools']->generatePassword() . '@' . $this->di['tools']->generatePassword() . '.com';
+        $cronEmail = \FOSSBilling\Core\Security\Credential::generatePassword() . '@' . \FOSSBilling\Core\Security\Credential::generatePassword() . '.com';
         $cronEmail = filter_var($cronEmail, FILTER_SANITIZE_EMAIL);
 
-        $cronPass = $this->di['password']->hashIt($this->di['tools']->generatePassword(256, 4));
+        $cronPass = $this->di['password']->hashIt(\FOSSBilling\Core\Security\Credential::generatePassword(256, true));
 
         // Two cron runs can race to create the cron admin. Insert via the DBAL
         // connection (not an ORM flush) so a constraint violation doesn't close the
@@ -543,7 +493,7 @@ class Service implements InjectionAwareInterface
             return $cron;
         }
 
-        throw new \FOSSBilling\Exception('The cron administrator account could not be created');
+        throw new \FOSSBilling\Core\Exception\BaseException('The cron administrator account could not be created');
     }
 
     public function toApiArray(Admin $model, $deep = false): array
@@ -556,8 +506,8 @@ class Service implements InjectionAwareInterface
             'status' => $model->getStatus(),
             'signature' => $model->getSignature(),
             'timezone' => $model->getTimezone(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $model->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
 
         $data['groups'] = array_map(
@@ -581,7 +531,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ((int) $this->di['loggedin_admin']->getId() === (int) $model->getId() && $previousStatus === Admin::STATUS_ACTIVE && $newStatus !== Admin::STATUS_ACTIVE) {
-            throw new \FOSSBilling\InformationException('You cannot deactivate your own staff account');
+            throw new \FOSSBilling\Core\Exception\InformationException('You cannot deactivate your own staff account');
         }
 
         $this->assertCanManageAdmin($model);
@@ -590,6 +540,7 @@ class Service implements InjectionAwareInterface
             $this->assertCanRemoveActiveSuperAdministrator($model);
         }
 
+        $oldEmail = $model->getEmail();
         $model->setEmail($data['email'] ?? $model->getEmail());
         $model->setName($data['name'] ?? $model->getName());
         $model->setStatus($newStatus);
@@ -598,14 +549,19 @@ class Service implements InjectionAwareInterface
         }
         $model->setSignature($data['signature'] ?? $model->getSignature());
         if (array_key_exists('timezone', $data)) {
-            $model->setTimezone(i18n::validateTimezone($data['timezone']));
+            $model->setTimezone(I18n::validateTimezone($data['timezone']));
         }
 
         try {
             $this->di['em']->persist($model);
             $this->di['em']->flush();
         } catch (UniqueConstraintViolationException) {
-            throw new \FOSSBilling\InformationException('Staff member with email :email is already registered.', [':email' => $model->getEmail()], 788954);
+            throw new \FOSSBilling\Core\Exception\InformationException('Staff member with email :email is already registered.', [':email' => $model->getEmail()], 788954);
+        }
+
+        // An email edit revokes reset links sent to the old address.
+        if ($model->getEmail() !== $oldEmail) {
+            $this->adminPasswordResetRepository->deleteResetsForAdmin((int) $model->getId());
         }
 
         if ($model->getStatus() !== Admin::STATUS_ACTIVE && $previousStatus === Admin::STATUS_ACTIVE) {
@@ -623,7 +579,7 @@ class Service implements InjectionAwareInterface
     public function delete(Admin $model): bool
     {
         if ($model->isCron()) {
-            throw new \FOSSBilling\InformationException('The cron administrator account cannot be removed');
+            throw new \FOSSBilling\Core\Exception\InformationException('The cron administrator account cannot be removed');
         }
 
         $this->checkPermissionsAndThrowException('staff', 'delete_staff');
@@ -675,12 +631,12 @@ class Service implements InjectionAwareInterface
         $signature = $data['signature'] ?? null;
         $groupId = (int) ($data['group_id'] ?? 0);
         if ($groupId <= 0) {
-            throw new \FOSSBilling\InformationException('Group ID was not passed');
+            throw new \FOSSBilling\Core\Exception\InformationException('Group ID was not passed');
         }
 
         $group = $this->adminGroupRepository->findById($groupId);
         if (!$group instanceof AdminGroup) {
-            throw new \FOSSBilling\InformationException('Group not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Group not found');
         }
 
         $this->assertCanManageGroup($group);
@@ -694,7 +650,7 @@ class Service implements InjectionAwareInterface
         $model->setName($data['name']);
         $model->setStatus(strtolower((string) ($data['status'] ?? Admin::STATUS_INACTIVE)));
         $model->setSignature($signature);
-        $model->setTimezone(i18n::validateTimezone($data['timezone'] ?? null));
+        $model->setTimezone(I18n::validateTimezone($data['timezone'] ?? null));
 
         try {
             $this->di['em']->wrapInTransaction(function () use ($model, $group): void {
@@ -704,7 +660,7 @@ class Service implements InjectionAwareInterface
                 $this->di['em']->flush();
             });
         } catch (UniqueConstraintViolationException) {
-            throw new \FOSSBilling\InformationException('Staff member with email :email is already registered.', [':email' => $data['email']], 788954);
+            throw new \FOSSBilling\Core\Exception\InformationException('Staff member with email :email is already registered.', [':email' => $data['email']], 788954);
         }
 
         $newId = (int) $model->getId();
@@ -719,7 +675,7 @@ class Service implements InjectionAwareInterface
     public function createGroup(string $name, ?AdminGroup $parent = null): int
     {
         if (!$this->isSuperAdministrator()) {
-            throw new \FOSSBilling\InformationException('Only super administrators can manage staff groups', [], 403);
+            throw new \FOSSBilling\Core\Exception\InformationException('Only super administrators can manage staff groups', [], 403);
         }
 
         $parent ??= $this->adminGroupRepository->findSuperAdministratorGroup();
@@ -739,25 +695,25 @@ class Service implements InjectionAwareInterface
     public function deleteGroup(AdminGroup $model): bool
     {
         if (!$this->isSuperAdministrator()) {
-            throw new \FOSSBilling\InformationException('Only super administrators can manage staff groups', [], 403);
+            throw new \FOSSBilling\Core\Exception\InformationException('Only super administrators can manage staff groups', [], 403);
         }
 
         $id = $model->getId();
         $name = $model->getName();
         if ($model->isProtected()) {
-            throw new \FOSSBilling\InformationException('Protected staff groups cannot be removed');
+            throw new \FOSSBilling\Core\Exception\InformationException('Protected staff groups cannot be removed');
         }
 
         if ($this->adminGroupMemberRepository->countMembersInGroup((int) $id) > 0) {
-            throw new \FOSSBilling\InformationException('Cannot remove group which has staff members');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove group which has staff members');
         }
 
         if ($this->di['mod_service']('email')->getTemplateGroupRepository()->countTemplatesUsingGroup((int) $id) > 0) {
-            throw new \FOSSBilling\InformationException('Cannot remove group which is used to restrict email templates');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove group which is used to restrict email templates');
         }
 
         if ($this->adminGroupRepository->getDescendantIdsForGroups([(int) $id]) !== []) {
-            throw new \FOSSBilling\InformationException('Cannot remove group which has child groups');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove group which has child groups');
         }
 
         $this->di['em']->remove($model);
@@ -772,11 +728,11 @@ class Service implements InjectionAwareInterface
     public function updateGroup(AdminGroup $model, array $data): bool
     {
         if (!$this->isSuperAdministrator()) {
-            throw new \FOSSBilling\InformationException('Only super administrators can manage staff groups', [], 403);
+            throw new \FOSSBilling\Core\Exception\InformationException('Only super administrators can manage staff groups', [], 403);
         }
 
         if ($model->isProtected()) {
-            throw new \FOSSBilling\InformationException('Protected staff groups cannot be modified');
+            throw new \FOSSBilling\Core\Exception\InformationException('Protected staff groups cannot be modified');
         }
 
         $parentChanged = array_key_exists('parent_id', $data);
@@ -788,20 +744,20 @@ class Service implements InjectionAwareInterface
 
         if (array_key_exists('parent_id', $data)) {
             if (empty($data['parent_id'])) {
-                throw new \FOSSBilling\InformationException('Staff groups must have a parent group');
+                throw new \FOSSBilling\Core\Exception\InformationException('Staff groups must have a parent group');
             }
 
             $parent = $this->adminGroupRepository->findById((int) $data['parent_id']);
             if (!$parent instanceof AdminGroup) {
-                throw new \FOSSBilling\InformationException('Parent group not found');
+                throw new \FOSSBilling\Core\Exception\InformationException('Parent group not found');
             }
 
             if ((int) $parent->getId() === (int) $model->getId()) {
-                throw new \FOSSBilling\InformationException('A group cannot be its own parent');
+                throw new \FOSSBilling\Core\Exception\InformationException('A group cannot be its own parent');
             }
 
             if ($this->adminGroupRepository->isDescendantOf((int) $parent->getId(), (int) $model->getId())) {
-                throw new \FOSSBilling\InformationException('A group cannot use one of its subgroups as parent');
+                throw new \FOSSBilling\Core\Exception\InformationException('A group cannot use one of its subgroups as parent');
             }
 
             $model->setParent($parent);
@@ -809,7 +765,7 @@ class Service implements InjectionAwareInterface
 
         if (array_key_exists('permissions', $data)) {
             if (!is_array($data['permissions'])) {
-                throw new \FOSSBilling\InformationException('Parameter "permissions" must be an array');
+                throw new \FOSSBilling\Core\Exception\InformationException('Parameter "permissions" must be an array');
             }
 
             unset($data['permissions']['_submitted']);
@@ -892,20 +848,20 @@ class Service implements InjectionAwareInterface
         }
 
         if ((int) $actor->getId() === (int) $target->getId()) {
-            throw new \FOSSBilling\InformationException('You cannot manage your own staff account here');
+            throw new \FOSSBilling\Core\Exception\InformationException('You cannot manage your own staff account here');
         }
 
         if ($target->isCron()) {
-            throw new \FOSSBilling\InformationException('You can only manage staff accounts in lower groups');
+            throw new \FOSSBilling\Core\Exception\InformationException('You can only manage staff accounts in lower groups');
         }
 
         $targetGroupIds = $this->adminGroupMemberRepository->getGroupIdsForAdmin((int) $target->getId());
         if ($targetGroupIds === []) {
-            throw new \FOSSBilling\InformationException('You can only manage staff accounts in lower groups');
+            throw new \FOSSBilling\Core\Exception\InformationException('You can only manage staff accounts in lower groups');
         }
 
         if (array_diff($targetGroupIds, $this->adminGroupRepository->getDescendantIdsForGroups($this->adminGroupMemberRepository->getGroupIdsForAdmin((int) $actor->getId()))) !== []) {
-            throw new \FOSSBilling\InformationException('You can only manage staff accounts in lower groups');
+            throw new \FOSSBilling\Core\Exception\InformationException('You can only manage staff accounts in lower groups');
         }
     }
 
@@ -917,7 +873,7 @@ class Service implements InjectionAwareInterface
         }
 
         if (!in_array((int) $group->getId(), $this->adminGroupRepository->getDescendantIdsForGroups($this->adminGroupMemberRepository->getGroupIdsForAdmin((int) $actor->getId())), true)) {
-            throw new \FOSSBilling\InformationException('You can only manage lower staff groups');
+            throw new \FOSSBilling\Core\Exception\InformationException('You can only manage lower staff groups');
         }
     }
 
@@ -932,7 +888,7 @@ class Service implements InjectionAwareInterface
         }
 
         if ($this->adminGroupMemberRepository->countActiveMembersInSystemGroup(AdminGroup::SYSTEM_SUPER_ADMIN) <= 1) {
-            throw new \FOSSBilling\InformationException('Cannot remove the last active super administrator');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove the last active super administrator');
         }
     }
 
@@ -944,11 +900,7 @@ class Service implements InjectionAwareInterface
                 ';
 
         $id = $data['id'] ?? null;
-        $search = $data['search'] ?? null;
         $admin_id = $data['admin_id'] ?? null;
-        $ip = $data['ip'] ?? null;
-        $date_from = $data['date_from'] ?? null;
-        $date_to = $data['date_to'] ?? null;
 
         $where = [];
         $params = [];
@@ -958,11 +910,12 @@ class Service implements InjectionAwareInterface
             $params['event_id'] = (int) $id;
         }
 
-        if ($search) {
-            $where[] = '(a.name LIKE :name OR a.id LIKE :id OR a.email LIKE :email)';
-            $params['name'] = "%$search%";
-            $params['id'] = "%$search%";
-            $params['email'] = "%$search%";
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $where[] = '(a.name LIKE :name ESCAPE \'!\' OR a.id LIKE :id ESCAPE \'!\' OR a.email LIKE :email ESCAPE \'!\')';
+            $params['name'] = SearchQueryHelper::likeContains($search);
+            $params['id'] = SearchQueryHelper::likeContains($search);
+            $params['email'] = SearchQueryHelper::likeContains($search);
         }
 
         if ($admin_id) {
@@ -970,19 +923,22 @@ class Service implements InjectionAwareInterface
             $params['admin_id'] = $admin_id;
         }
 
-        if ($ip !== null && $ip !== '') {
-            $where[] = 'm.ip LIKE :ip';
-            $params['ip'] = '%' . $ip . '%';
+        $ip = is_string($data['ip'] ?? null) ? trim($data['ip']) : '';
+        if ($ip !== '') {
+            $where[] = 'm.ip LIKE :ip ESCAPE \'!\'';
+            $params['ip'] = SearchQueryHelper::likeContains($ip);
         }
 
-        if ($date_from !== null && $date_from !== '') {
+        $date_from = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($date_from !== null) {
             $where[] = 'm.created_at >= :date_from';
-            $params['date_from'] = date('Y-m-d 00:00:00', strtotime((string) $date_from));
+            $params['date_from'] = $date_from->format('Y-m-d H:i:s');
         }
 
-        if ($date_to !== null && $date_to !== '') {
+        $date_to = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($date_to !== null) {
             $where[] = 'm.created_at <= :date_to';
-            $params['date_to'] = date('Y-m-d 23:59:59', strtotime((string) $date_to));
+            $params['date_to'] = $date_to->format('Y-m-d H:i:s');
         }
 
         if (!empty($where)) {
@@ -1005,7 +961,7 @@ class Service implements InjectionAwareInterface
         $result = [
             'id' => (int) $row['id'],
             'ip' => $row['ip'],
-            'created_at' => $row['created_at'],
+            'created_at' => DateTimeFormat::format($row['created_at']),
         ];
 
         if ($row['staff_id'] !== null) {
@@ -1024,7 +980,7 @@ class Service implements InjectionAwareInterface
         $result = [
             'id' => $model->getId(),
             'ip' => $model->getIp(),
-            'created_at' => $model->getCreatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
         ];
         $adminId = $model->getAdminId();
         if ($adminId !== null) {

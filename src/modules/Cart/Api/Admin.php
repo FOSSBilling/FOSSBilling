@@ -16,15 +16,14 @@ use Box\Mod\Client\Entity\Client;
 use Box\Mod\Currency\Entity\Currency;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\Promo;
-use FOSSBilling\InformationException;
-use FOSSBilling\PaginationOptions;
-use FOSSBilling\Tools;
-use FOSSBilling\Validation\Api\RequiredParams;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\Pagination\Options;
+use FOSSBilling\Core\Validation\Api\RequiredParams;
 
 /**
  * Shopping cart management.
  */
-class Admin extends \FOSSBilling\Api\AbstractApi
+class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
      * @param array $data
@@ -36,18 +35,14 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      */
     public function get_list($data)
     {
-        [$sql, $params] = $this->getService()->getSearchQuery($data);
-        $pager = $this->getDi()['pager']->getPaginatedResultSet($sql, $params, PaginationOptions::fromArray($data));
+        $this->checkPermissions('order', 'manage');
+        $repository = $this->getDi()['em']->getRepository(Cart::class);
 
-        foreach ($pager['list'] as $key => $cartArr) {
-            $cart = $this->getDi()['em']->getRepository(Cart::class)->find((int) $cartArr['id']);
-            if (!$cart instanceof Cart) {
-                throw new \FOSSBilling\Exception('Cart not found');
-            }
-            $pager['list'][$key] = $this->getService()->toApiArray($cart);
-        }
-
-        return $pager;
+        return $this->getDi()['pager']->paginateMappedQuery(
+            $repository->getSearchQueryBuilder($data),
+            Options::fromArray($data),
+            fn (Cart $cart): array => $this->getService()->toApiArray($cart),
+        );
     }
 
     /**
@@ -60,9 +55,10 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     #[RequiredParams(['id' => 'Shopping cart ID is missing'])]
     public function get($data)
     {
+        $this->checkPermissions('order', 'manage');
         $cart = $this->getDi()['em']->getRepository(Cart::class)->find((int) $data['id']);
         if (!$cart instanceof Cart) {
-            throw new \FOSSBilling\Exception('Shopping cart not found');
+            throw new \FOSSBilling\Core\Exception\BaseException('Shopping cart not found');
         }
 
         return $this->getService()->toApiArray($cart);
@@ -245,7 +241,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     {
         $this->checkPermissions('order', 'manage');
 
-        $markInvoicePaid = Tools::normalizeBoolean($data['mark_invoice_paid'] ?? false);
+        $markInvoicePaid = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['mark_invoice_paid'] ?? false);
         if ($markInvoicePaid) {
             $this->checkPermissions('invoice');
             $this->getDi()['mod_service']('Invoice')->validateAdminMarkAsPaidRequest($data);
@@ -255,7 +251,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         return $this->getService()->checkoutStaffBasket($basket, $client, $adminId, [
             'gateway_id' => isset($data['gateway_id']) && $data['gateway_id'] !== '' ? (int) $data['gateway_id'] : null,
-            'activate' => array_key_exists('activate', $data) ? Tools::normalizeBoolean($data['activate']) : true,
+            'activate' => array_key_exists('activate', $data) ? \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['activate']) : true,
             'mark_invoice_paid' => $markInvoicePaid,
             'transactionId' => $data['transactionId'] ?? null,
         ]);
@@ -280,23 +276,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      */
     public function batch_expire($data): bool
     {
-        $this->getDi()['logger']->info('Executed action to clear expired shopping carts from database');
-
-        $conn = $this->getDi()['em']->getConnection();
-        // created_at < :cutoff is a portable stand-in for MySQL's DATEDIFF(CURDATE(), created_at) > 7 -
-        // DATEDIFF compares calendar dates only (ignoring time-of-day), so "more than 7 days ago"
-        // means created_at's date is strictly before 7 days before today.
-        $cutoff = (new \DateTimeImmutable('today'))->modify('-7 days')->format('Y-m-d H:i:s');
-        // Staff baskets carry a synthetic 'staff:' session key and are managed
-        // explicitly (discard/checkout), never swept by the expiry cron.
-        $expiredCarts = $conn->fetchAllKeyValue("SELECT id, created_at FROM cart WHERE created_at < :cutoff AND session_id NOT LIKE 'staff:%'", ['cutoff' => $cutoff]);
-        if ($expiredCarts) {
-            foreach ($expiredCarts as $id => $created_at) {
-                $conn->executeStatement('DELETE FROM cart_product WHERE cart_id = :id', ['id' => $id]);
-                $conn->executeStatement('DELETE FROM cart WHERE id = :id', ['id' => $id]);
-            }
-            $this->getDi()['logger']->info('Removed {expired_count} expired shopping carts', ['expired_count' => Tools::safeCount($expiredCarts)]);
-        }
+        $this->checkPermissions('order', 'manage');
+        $this->getService()->expireAbandonedCarts();
 
         return true;
     }

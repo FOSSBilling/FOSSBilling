@@ -10,8 +10,8 @@
 
 declare(strict_types=1);
 
-use FOSSBilling\Twig\Enum\AppArea;
-use FOSSBilling\Twig\TwigLoader;
+use FOSSBilling\Core\Twig\AppArea;
+use FOSSBilling\Core\Twig\TwigLoader;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Twig\Error\LoaderError;
@@ -52,6 +52,86 @@ test('client logo resolved by the production loader supports configured theme va
 
     $html = $twig->render('partial_company_logo.html.twig', $context + ['logo_url' => null, 'dark_logo_url' => null]);
     expect($html)->toContain('<span>Acme Hosting</span>')->not->toContain('<img');
+});
+
+test('module icon assets resolve for ids containing underscores', function (): void {
+    $name = 'Foo_' . bin2hex(random_bytes(4));
+    $directory = PATH_MODS . '/' . $name;
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($directory);
+
+    try {
+        $filesystem->dumpFile($directory . '/icon.svg', 'underscore icon fixture');
+
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+        $source = $loader->getSourceContext('mod_' . $name . '_icon.svg');
+
+        expect($source->getCode())->toBe('underscore icon fixture');
+    } finally {
+        $filesystem->remove($directory);
+    }
+});
+
+test('module icon assets resolve for raster icon formats', function (): void {
+    $name = 'Png' . bin2hex(random_bytes(4));
+    $directory = PATH_MODS . '/' . $name;
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($directory);
+
+    try {
+        $filesystem->dumpFile($directory . '/icon.png', 'png icon fixture');
+
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+        $source = $loader->getSourceContext('mod_' . $name . '_icon.png');
+
+        expect($source->getCode())->toBe('png icon fixture');
+    } finally {
+        $filesystem->remove($directory);
+    }
+});
+
+test('module icon assets still fail cleanly when the icon file is missing', function (): void {
+    $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+
+    expect(fn (): Twig\Source => $loader->getSourceContext('mod_NonExisting_icon.svg'))
+        ->toThrow(LoaderError::class);
+});
+
+test('module svg assets resolve within the module directory', function (): void {
+    $name = 'Svg' . bin2hex(random_bytes(4));
+    $directory = PATH_MODS . '/' . $name;
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($directory);
+
+    try {
+        $filesystem->dumpFile($directory . '/banner-dark.svg', 'svg asset fixture');
+
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+        $source = $loader->getSourceContext('mod_' . $name . '_banner-dark.svg');
+
+        expect($source->getCode())->toBe('svg asset fixture');
+    } finally {
+        $filesystem->remove($directory);
+    }
+});
+
+test('module svg asset names cannot escape the module directory', function (): void {
+    $root = Path::join(sys_get_temp_dir(), 'fossbilling-twig-loader-traversal-' . bin2hex(random_bytes(8)));
+    $fixture = Path::join($root, 'fixture.svg');
+    $filesystem = new Filesystem();
+    $filesystem->mkdir($root);
+    $filesystem->dumpFile($fixture, 'outside fixture');
+
+    try {
+        $base = Path::join(PATH_MODS, 'page', 'x.');
+        $templateName = 'mod_page_x./' . Path::makeRelative($fixture, $base);
+        $loader = new TwigLoader(AppArea::ADMIN, PATH_THEMES . DIRECTORY_SEPARATOR . 'default' . DIRECTORY_SEPARATOR . 'admin');
+
+        expect(fn (): Twig\Source => $loader->getSourceContext($templateName))
+            ->toThrow(LoaderError::class);
+    } finally {
+        $filesystem->remove($root);
+    }
 });
 
 function makeFixturePackage(string $areaName, bool $withShared): array

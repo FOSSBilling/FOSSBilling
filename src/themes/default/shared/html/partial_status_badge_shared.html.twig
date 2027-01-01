@@ -86,8 +86,10 @@ Unknown statuses use primary; unknown types retain the generic fallback.
     },
     'mail_queue': {
         'sent': 'success',
-        'sending': 'warning',
-        'unsent': 'danger',
+        'pending': 'warning',
+        'unsent': 'warning',
+        'sending': 'info',
+        'failed': 'danger',
     },
     'tx': {
         'success': 'success',

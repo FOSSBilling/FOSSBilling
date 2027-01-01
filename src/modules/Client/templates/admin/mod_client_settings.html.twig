@@ -72,6 +72,11 @@
                                                     <span class="form-check-label">{{ 'Auto Login After Signup'|trans }}</span>
                                                 </label>
                                                 <small class="form-text">{{ 'Automatically log clients in after successful registration.'|trans }}</small>
+                                                <div>
+                                                    <label class="form-label" for="password-reset-lifetime">{{ 'Password Reset Link Lifetime (minutes)'|trans }}</label>
+                                                    <input class="form-control" id="password-reset-lifetime" name="password_reset_lifetime_minutes" type="number" min="1" max="1440" step="1" value="{{ params.password_reset_lifetime_minutes|default(15) }}" required>
+                                                    <small class="form-text">{{ 'Applies to password setup and reset links. Default: 15 minutes.'|trans }}</small>
+                                                </div>
                                                 <label class="form-check form-switch form-switch-2">
                                                     <input class="form-check-input" name="disable_change_email" type="checkbox" {% if params.disable_change_email|default(false) %}checked="checked"{% endif %}>
                                                     <span class="form-check-label">{{ 'Disable Email Change'|trans }}</span>

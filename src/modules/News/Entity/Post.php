@@ -12,9 +12,10 @@ declare(strict_types=1);
 namespace Box\Mod\News\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\News\Repository\PostRepository::class)]
 #[ORM\Table(name: 'post')]
@@ -22,7 +23,7 @@ use FOSSBilling\Interfaces\TimestampInterface;
 // unique database-wide on SQLite/PostgreSQL, not just per-table like MySQL.
 #[ORM\Index(name: 'post_admin_id_idx', columns: ['admin_id'])]
 #[ORM\HasLifecycleCallbacks]
-class Post implements ApiArrayInterface, TimestampInterface
+class Post implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -53,14 +54,14 @@ class Post implements ApiArrayInterface, TimestampInterface
     #[ORM\Column(type: \Doctrine\DBAL\Types\Types::STRING, length: 30)]
     private string $status = self::STATUS_ACTIVE;
 
-    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $publishAt = null;
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $publishAt = null;
 
-    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $publishedAt = null;
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $publishedAt = null;
 
-    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $expiresAt = null;
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $expiresAt = null;
 
     /** @todo Temporary until Admin entity is migrated */
     private array $adminData = [];
@@ -99,11 +100,11 @@ class Post implements ApiArrayInterface, TimestampInterface
             'slug' => $this->getSlug(),
             'image' => $this->getImage(),
             'section' => $this->getSection(),
-            'publish_at' => $this->getPublishAt()?->format('Y-m-d H:i:s'),
-            'published_at' => $this->getPublishedAt()?->format('Y-m-d H:i:s'),
-            'expires_at' => $this->getExpiresAt()?->format('Y-m-d H:i:s'),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'publish_at' => DateTimeFormat::format($this->getPublishAt()),
+            'published_at' => DateTimeFormat::format($this->getPublishedAt()),
+            'expires_at' => DateTimeFormat::format($this->getExpiresAt()),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
             'author' => $this->adminData, /* @todo Doctrine: Replace with actual Admin entity and remove $adminData once it's migrated to Doctrine. */
             'excerpt' => $excerpt,
         ];
@@ -154,17 +155,17 @@ class Post implements ApiArrayInterface, TimestampInterface
         return $this->status;
     }
 
-    public function getPublishAt(): ?\DateTime
+    public function getPublishAt(): ?\DateTimeImmutable
     {
         return $this->publishAt;
     }
 
-    public function getPublishedAt(): ?\DateTime
+    public function getPublishedAt(): ?\DateTimeImmutable
     {
         return $this->publishedAt;
     }
 
-    public function getExpiresAt(): ?\DateTime
+    public function getExpiresAt(): ?\DateTimeImmutable
     {
         return $this->expiresAt;
     }
@@ -231,21 +232,21 @@ class Post implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function setPublishAt(?\DateTime $publishAt): self
+    public function setPublishAt(?\DateTimeImmutable $publishAt): self
     {
         $this->publishAt = $publishAt;
 
         return $this;
     }
 
-    public function setPublishedAt(?\DateTime $publishedAt): self
+    public function setPublishedAt(?\DateTimeImmutable $publishedAt): self
     {
         $this->publishedAt = $publishedAt;
 
         return $this;
     }
 
-    public function setExpiresAt(?\DateTime $expiresAt): self
+    public function setExpiresAt(?\DateTimeImmutable $expiresAt): self
     {
         $this->expiresAt = $expiresAt;
 

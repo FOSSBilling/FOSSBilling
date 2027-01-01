@@ -325,12 +325,14 @@ test('a gateway-less issued invoice is payable via mark as paid without unlockin
         expect($invoice->getResult()['issued'])->toBeTrue();
         expect($invoice->getResult()['editable'])->toBeFalse();
 
-        // Marking paid without a gateway is still refused.
+        // Without a gateway the only enabled gateway (Custom in the test
+        // seed) is selected, so the refusal names the missing transaction
+        // ID instead of the missing gateway.
         $missingGateway = Tests\Helpers\ApiClient::request('admin/invoice/mark_as_paid', [
             'id' => $invoiceId,
         ]);
         expect($missingGateway->wasSuccessful())->toBeFalse();
-        expect($missingGateway->getErrorMessage())->toContain('Payment gateway is required');
+        expect($missingGateway->getErrorMessage())->toContain('Transaction ID is required when using the Custom payment gateway.');
 
         // The Manage tab stays locked: a standalone gateway change is refused.
         $updateBlocked = Tests\Helpers\ApiClient::request('admin/invoice/update', [
@@ -341,9 +343,9 @@ test('a gateway-less issued invoice is payable via mark as paid without unlockin
         expect($updateBlocked->getErrorMessage())->toContain('can no longer be edited');
 
         // The payment path carries the gateway instead: locked but payable.
+        // Omitting gateway_id falls back to the only enabled gateway.
         $paid = Tests\Helpers\ApiClient::request('admin/invoice/mark_as_paid', [
             'id' => $invoiceId,
-            'gateway_id' => refPathCustomGatewayId(),
             'transactionId' => 'txn' . uniqid(),
         ]);
         assertApiSuccess($paid);

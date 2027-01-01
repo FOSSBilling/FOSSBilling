@@ -14,9 +14,13 @@ use Doctrine\ORM\ORMSetup;
 
 test('maps client tables without changing their columns', function (): void {
     $config = ORMSetup::createAttributeMetadataConfig([dirname(__DIR__, 3) . '/Entity'], true);
+    $config->setUseSchemaEditorApi(true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
     $entityManager = new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]), $config);
+    if ($entityManager->getConnection()->getDatabasePlatform() instanceof Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
+        $entityManager->getEventManager()->addEventListener(Doctrine\ORM\Tools\ToolEvents::postGenerateSchemaTable, new FOSSBilling\Core\Doctrine\IndexLengthsListener());
+    }
 
     $client = $entityManager->getClassMetadata(Client::class);
     $balance = $entityManager->getClassMetadata(ClientBalance::class);
@@ -36,16 +40,16 @@ test('maps client tables without changing their columns', function (): void {
             'custom_11', 'custom_12', 'custom_13', 'custom_14', 'custom_15', 'custom_16',
             'custom_17', 'custom_18', 'custom_19', 'custom_20', 'created_at', 'updated_at',
         ])
-        ->and($client->getFieldMapping('email')['unique'])->toBeTrue()
-        ->and($client->getFieldMapping('status')['nullable'])->toBeTrue()
-        ->and($client->getFieldMapping('taxExempt')['nullable'])->toBeTrue()
-        ->and($client->getFieldMapping('mergeRenewals')['nullable'])->toBeTrue()
-        ->and($client->getFieldMapping('gender')['length'])->toBe(20)
+        ->and($client->getFieldMapping('email')->unique)->toBeTrue()
+        ->and($client->getFieldMapping('status')->nullable)->toBeTrue()
+        ->and($client->getFieldMapping('taxExempt')->nullable)->toBeTrue()
+        ->and($client->getFieldMapping('mergeRenewals')->nullable)->toBeTrue()
+        ->and($client->getFieldMapping('gender')->length)->toBe(20)
         ->and($balance->getTableName())->toBe('client_balance')
         ->and($balance->getColumnNames())->toBe([
-            'id', 'type', 'rel_id', 'invoice_item_id', 'amount', 'description', 'created_at', 'updated_at',
+            'id', 'type', 'rel_id', 'invoice_item_id', 'gateway_transaction_id', 'gateway_receipt_key', 'amount', 'description', 'payment_key', 'created_at', 'updated_at',
         ])
-        ->and($balance->getFieldMapping('amount')['nullable'])->toBeTrue()
+        ->and($balance->getFieldMapping('amount')->nullable)->toBeTrue()
         ->and($group->getTableName())->toBe('client_group')
         ->and($group->getColumnNames())->toBe(['id', 'title', 'created_at', 'updated_at'])
         ->and($membership->getTableName())->toBe('client_group_members')
@@ -77,12 +81,12 @@ test('converts an admin client list entity to the legacy API shape', function ()
         'tax_exempt' => 0,
         'merge_renewals' => 1,
         'custom_15' => 'VIP',
-        'createdAt' => new DateTime('2026-07-19 10:00:00'),
-        'updatedAt' => new DateTime('2026-07-19 10:00:00'),
+        'createdAt' => new DateTimeImmutable('2026-07-19 10:00:00'),
+        'updatedAt' => new DateTimeImmutable('2026-07-19 10:00:00'),
     ];
 
     foreach ($values as $property => $value) {
-        $client->$property = $value;
+        $client->{$property} = $value;
     }
 
     $admin = \Tests\Helpers\createEntity(Box\Mod\Staff\Entity\Admin::class);

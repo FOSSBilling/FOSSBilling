@@ -184,12 +184,12 @@ function _createApiRole (role) {
   const baseNamespaceUrlString = Tools.getBaseURL(role);
 
   const createMethod = (method) => {
-    return function(endpoint, params, successHandler, errorHandler, enableLoader = true) {
+    return function(endpoint, params, successHandler, errorHandler, enableLoader = true, timeoutMs = 30000, timeoutMessage = null) {
       if (typeof endpoint !== 'string' || !endpoint.trim()) {
         throw new Error('Invalid endpoint: must be a non-empty string');
       }
       const requestUrl = new URL(endpoint, `${baseNamespaceUrlString}/`).toString();
-      API.makeRequest(method, requestUrl, params, successHandler, errorHandler, enableLoader);
+      API.makeRequest(method, requestUrl, params, successHandler, errorHandler, enableLoader, timeoutMs, timeoutMessage);
     };
   };
 
@@ -419,6 +419,13 @@ const API = {
             return;
           }
 
+          let apiData = {};
+          try {
+            apiData = Tools.parseDataAttr(formElement.dataset.fbApi || '{}');
+          } catch (error) {
+            console.warn('Invalid JSON in data-fb-api attribute:', error);
+          }
+
           FOSSBilling.ui.clearFormError?.(formElement);
           requestInProgress = true;
           formElement.setAttribute('aria-busy', 'true');
@@ -443,7 +450,9 @@ const API = {
                 if (FOSSBilling.ui.formError) FOSSBilling.ui.formError(formElement, error.message);
                 else FOSSBilling.ui.notify(`${error.message} (${error.code})`, 'error');
               },
-              !FOSSBilling.ui.formLoading
+              !FOSSBilling.ui.formLoading,
+              apiData.timeoutMs ?? 30000,
+              apiData.timeoutMessage ?? null
             );
           } catch (error) {
             reset();

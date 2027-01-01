@@ -13,14 +13,15 @@ namespace Box\Mod\Staff\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Staff\Repository\AdminGroupRepository::class)]
 #[ORM\Table(name: 'admin_group')]
 #[ORM\HasLifecycleCallbacks]
-class AdminGroup implements ApiArrayInterface, TimestampInterface
+class AdminGroup implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -62,8 +63,8 @@ class AdminGroup implements ApiArrayInterface, TimestampInterface
             'depth' => max(count($pathNames) - 1, 0),
             'permissions' => $this->getPermissions(),
             'protected' => $this->isProtected(),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 
@@ -139,19 +140,6 @@ class AdminGroup implements ApiArrayInterface, TimestampInterface
     public function setPermissions(?array $permissions): self
     {
         $this->permissions = empty($permissions) ? null : $permissions;
-
-        return $this;
-    }
-
-    public function getPermissionsJson(): ?string
-    {
-        return $this->permissions === null ? null : json_encode($this->permissions, JSON_THROW_ON_ERROR);
-    }
-
-    public function setPermissionsJson(?string $permissions): self
-    {
-        $decodedPermissions = $permissions === null ? null : json_decode($permissions, true, flags: JSON_THROW_ON_ERROR);
-        $this->permissions = is_array($decodedPermissions) ? $decodedPermissions : null;
 
         return $this;
     }

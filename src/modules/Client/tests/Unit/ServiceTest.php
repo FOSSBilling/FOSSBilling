@@ -15,7 +15,6 @@ use Box\Mod\Client\Event\AfterClientSignUpEvent;
 use Box\Mod\Client\Event\BeforeAdminClientCreateEvent;
 use Box\Mod\Client\Event\BeforeClientPasswordResetEvent;
 use Box\Mod\Client\Event\BeforeClientSignUpEvent;
-use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
@@ -29,25 +28,6 @@ test('getDi returns dependency injection container', function (): void {
     expect($getDi)->toEqual($di);
 });
 
-test('removes expired password reset requests on typed before cron event', function (): void {
-    $query = Mockery::mock(Doctrine\ORM\Query::class)->shouldIgnoreMissing();
-    $query->shouldReceive('execute')->once()->andReturn(1);
-
-    $queryBuilder = Mockery::mock(Doctrine\ORM\QueryBuilder::class)->shouldIgnoreMissing();
-    $queryBuilder->shouldReceive('delete')->once()->andReturnSelf();
-    $queryBuilder->shouldReceive('where')->once()->with('r.createdAt < :cutoff')->andReturnSelf();
-    $queryBuilder->shouldReceive('setParameter')->once()->with('cutoff', Mockery::type(DateTime::class))->andReturnSelf();
-    $queryBuilder->shouldReceive('getQuery')->once()->andReturn($query);
-
-    $di = container();
-    $passwordResetRepository = $di['em']->getRepository(Box\Mod\Client\Entity\ClientPasswordReset::class);
-    $passwordResetRepository->shouldReceive('createQueryBuilder')->once()->with('r')->andReturn($queryBuilder);
-
-    $service = new Box\Mod\Client\Service();
-    $service->setDi($di);
-    $service->removeExpiredPasswordResetRequests(new BeforeAdminCronRunEvent());
-});
-
 test('password_reset_valid dispatches a safe event without exposing the reset hash', function (): void {
     $service = new Box\Mod\Client\Service();
     $di = container();
@@ -56,12 +36,12 @@ test('password_reset_valid dispatches a safe event without exposing the reset ha
 
     $events = [];
     $eventDispatcher = new class($events) {
-        /** @param list<FOSSBilling\Events\Event> $events */
+        /** @param list<FOSSBilling\Core\Events\Event> $events */
         public function __construct(private array &$events)
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -74,7 +54,7 @@ test('password_reset_valid dispatches a safe event without exposing the reset ha
     $service->setDi($di);
 
     expect(fn () => $service->password_reset_valid(['hash' => 'private-reset-hash']))
-        ->toThrow(FOSSBilling\InformationException::class, 'The link has expired or you have already reset your password.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The link has expired or you have already reset your password.');
 
     expect($events)->toHaveCount(1);
     expect($events[0])->toEqual(new BeforeClientPasswordResetEvent('192.0.2.7'));
@@ -137,119 +117,6 @@ test('sendSignupEmail handles email exceptions gracefully', function (): void {
 
     $service->setDi($di);
     $service->sendSignupEmail(new AfterClientSignUpEvent(1));
-});
-
-dataset('searchQueryData', [
-    [[], 'SELECT c.id, c.aid', []],
-    [
-        ['id' => 1],
-        '(c.id = :client_id OR c.aid = :alt_client_id)',
-        ['client_id' => 1, 'alt_client_id' => 1],
-    ],
-    [
-        ['name' => 'test'],
-        '(c.first_name LIKE :first_name or c.last_name LIKE :last_name )',
-        ['first_name' => '%test%', 'last_name' => '%test%'],
-    ],
-    [
-        ['email' => 'test@example.com'],
-        'c.email LIKE :email',
-        ['email' => '%test@example.com%'],
-    ],
-    [
-        ['company' => 'LTD company'],
-        'c.company LIKE :company',
-        ['company' => '%LTD company%'],
-    ],
-    [
-        ['status' => 'TEST status'],
-        'c.status = :status',
-        ['status' => 'TEST status'],
-    ],
-    [
-        ['group_id' => '1'],
-        'EXISTS (SELECT 1 FROM client_group_members cgm WHERE cgm.client_id = c.id AND cgm.client_group_id = :group_id)',
-        ['group_id' => '1'],
-    ],
-    [
-        ['created_at' => '2012-12-12'],
-        'c.created_at >= :created_at_start AND c.created_at < :created_at_end',
-        ['created_at_start' => '2012-12-12 00:00:00', 'created_at_end' => '2012-12-13 00:00:00'],
-    ],
-    [
-        ['date_from' => '2012-12-10'],
-        'c.created_at >= :date_from',
-        ['date_from' => date('Y-m-d H:i:s', 1355097600)],
-    ],
-    [
-        ['date_to' => '2012-12-11'],
-        'c.created_at <= :date_to',
-        ['date_to' => date('Y-m-d H:i:s', 1355184000)],
-    ],
-    [
-        ['search' => '2'],
-        '(c.id = :cid OR c.aid = :caid)',
-        ['cid' => '2', 'caid' => '2'],
-    ],
-    [
-        ['search' => 'Keyword'],
-        "(c.company LIKE :s_company OR c.first_name LIKE :s_first_name OR c.last_name LIKE :s_last_name OR c.email LIKE :s_email OR CONCAT(c.first_name,  ' ', c.last_name ) LIKE  :full_name)",
-        ['s_company' => '%Keyword%',
-            's_first_name' => '%Keyword%',
-            's_last_name' => '%Keyword%',
-            's_email' => '%Keyword%',
-            'full_name' => '%Keyword%',
-        ],
-    ],
-]);
-
-test('getSearchQuery returns correct query and params', function ($data, $expectedStr, $expectedParams): void {
-    $service = new Box\Mod\Client\Service();
-    $result = $service->getSearchQuery($data);
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeArray();
-
-    expect(str_contains((string) $result[0], (string) $expectedStr))->toBeTrue($result[0]);
-    expect($result[1])->toEqual($expectedParams);
-})->with('searchQueryData');
-
-test('getSearchQuery with custom select statement', function (): void {
-    $service = new Box\Mod\Client\Service();
-    $data = [];
-    $selectStmt = 'c.id, CONCAT(c.first_name, c.last_name) as full_name';
-    $result = $service->getSearchQuery($data, $selectStmt);
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeArray();
-
-    expect(str_contains((string) $result[0], $selectStmt))->toBeTrue($result[0]);
-});
-
-test('getSearchQuery never selects sensitive client columns', function (): void {
-    $service = new Box\Mod\Client\Service();
-    [$query] = $service->getSearchQuery([]);
-
-    expect(str_contains($query, '*'))->toBeFalse($query);
-    foreach (['pass', 'salt', 'api_token', 'hash', 'config'] as $sensitiveColumn) {
-        expect(preg_match('/\b' . preg_quote($sensitiveColumn, '/') . '\b/', $query))->toBe(0, "Query unexpectedly selects '$sensitiveColumn': $query");
-    }
-});
-
-test('getSearchQuery applies allowlisted sort', function (): void {
-    $service = new Box\Mod\Client\Service();
-
-    [$query] = $service->getSearchQuery(['sort' => 'email', 'direction' => 'asc']);
-    expect($query)->toContain('ORDER BY c.email ASC, c.id ASC');
-
-    [$pkQuery] = $service->getSearchQuery(['sort' => 'id', 'direction' => 'asc']);
-    expect($pkQuery)->toContain('ORDER BY c.id ASC');
-    expect($pkQuery)->not->toContain('c.id ASC, c.id ASC');
-
-    [$defaultQuery] = $service->getSearchQuery([]);
-    expect($defaultQuery)->toContain('ORDER BY c.created_at desc');
-
-    [$invalidQuery] = $service->getSearchQuery(['sort' => 'pass', 'direction' => 'desc']);
-    expect($invalidQuery)->toContain('ORDER BY c.created_at desc');
-    expect($invalidQuery)->not->toContain('c.pass');
 });
 
 test('getPairs returns array', function (): void {
@@ -361,75 +228,17 @@ test('canChangeCurrency throws exception when client has invoices', function ():
     $model = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1, 'currency' => 'USD']);
 
     $di = container();
-    $di['dbal']->shouldReceive('fetchOne')
+    $connMock = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connMock->shouldReceive('fetchOne')
         ->once()
         ->with('SELECT 1 FROM invoice WHERE client_id = :client_id LIMIT 1', ['client_id' => 1])
         ->andReturn(1);
+    $di['em']->shouldReceive('getConnection')->andReturn($connMock);
 
     $service->setDi($di);
 
     $service->canChangeCurrency($model, $currency);
-})->throws(FOSSBilling\InformationException::class, 'Currency cannot be changed. Client already has invoices issued.');
-
-dataset('searchBalanceQueryData', [
-    [[], 'FROM client_balance as m', []],
-    [
-        ['id' => 1],
-        'm.id = :id',
-        ['id' => 1],
-    ],
-    [
-        ['client_id' => 1],
-        'm.client_id = :client_id',
-        ['client_id' => 1],
-    ],
-    [
-        ['date_from' => '2012-12-10'],
-        'm.created_at >= :date_from',
-        ['date_from' => 1355097600],
-    ],
-    [
-        ['date_to' => '2012-12-11'],
-        'm.created_at <= :date_to',
-        ['date_to' => 1355184000],
-    ],
-]);
-
-test('getBalanceSearchQuery returns correct query and params', function ($data, $expectedStr, $expectedParams): void {
-    $service = new Box\Mod\Client\Service();
-    $di = container();
-
-    $clientBalanceService = new Box\Mod\Client\ServiceBalance();
-    $clientBalanceService->setDi($di);
-    [$sql, $params] = $clientBalanceService->getSearchQuery($data);
-    expect($sql)->not->toBeEmpty();
-    expect($sql)->toBeString();
-    expect($params)->toBeArray();
-
-    expect(str_contains((string) $sql, (string) $expectedStr))->toBeTrue($sql);
-    expect(array_diff_key($params, $expectedParams))->toEqual([]);
-})->with('searchBalanceQueryData');
-
-test('getBalanceSearchQuery applies allowlisted sort', function (): void {
-    $di = container();
-
-    $clientBalanceService = new Box\Mod\Client\ServiceBalance();
-    $clientBalanceService->setDi($di);
-
-    [$sql] = $clientBalanceService->getSearchQuery(['sort' => 'amount', 'direction' => 'desc']);
-    expect($sql)->toContain('ORDER BY m.amount DESC, m.id DESC');
-
-    [$pkSql] = $clientBalanceService->getSearchQuery(['sort' => 'id', 'direction' => 'desc']);
-    expect($pkSql)->toContain('ORDER BY m.id DESC');
-    expect($pkSql)->not->toContain('m.id DESC, m.id DESC');
-
-    [$defaultSql] = $clientBalanceService->getSearchQuery([]);
-    expect($defaultSql)->toContain('ORDER BY m.id DESC');
-
-    [$invalidSql] = $clientBalanceService->getSearchQuery(['sort' => 'client_id; DROP TABLE client_balance']);
-    expect($invalidSql)->toContain('ORDER BY m.id DESC');
-    expect($invalidSql)->not->toContain('DROP TABLE');
-});
+})->throws(FOSSBilling\Core\Exception\InformationException::class, 'Currency cannot be changed. Client already has invoices issued.');
 
 test('addFunds returns true', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -456,7 +265,7 @@ test('addFunds throws exception when currency is not defined', function (): void
     $description = 'test description';
 
     $service->addFunds($modelClient, $amount, $description);
-})->throws(FOSSBilling\Exception::class, "You must define the client's currency before adding funds.");
+})->throws(FOSSBilling\Core\Exception\BaseException::class, "You must define the client's currency before adding funds.");
 
 test('addFunds throws exception when amount is missing', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -466,7 +275,7 @@ test('addFunds throws exception when amount is missing', function (): void {
     $description = '';
 
     $service->addFunds($modelClient, $amount, $description);
-})->throws(FOSSBilling\Exception::class, 'Funds amount is invalid');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Funds amount is invalid');
 
 test('addFunds throws exception when description is invalid', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -476,7 +285,7 @@ test('addFunds throws exception when description is invalid', function (): void 
     $description = null;
 
     $service->addFunds($modelClient, $amount, $description);
-})->throws(FOSSBilling\Exception::class, 'Funds description is invalid');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Funds description is invalid');
 
 test('getExpiredPasswordReminders returns array', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -493,7 +302,7 @@ dataset('searchHistoryQueryData', [
     [[], 'SELECT ach.*, c.first_name, c.last_name, c.email', []],
     [
         ['search' => 'sameValue'],
-        '(c.first_name LIKE :first_name OR c.last_name LIKE :last_name OR c.email LIKE :email OR c.id LIKE :id)',
+        '(c.first_name LIKE :first_name ESCAPE \'!\' OR c.last_name LIKE :last_name ESCAPE \'!\' OR c.email LIKE :email ESCAPE \'!\' OR c.id LIKE :id ESCAPE \'!\')',
         [
             'first_name' => '%sameValue%',
             'last_name' => '%sameValue%',
@@ -539,6 +348,20 @@ test('getHistorySearchQuery applies allowlisted sort', function (): void {
 
     [$invalidSql] = $service->getHistorySearchQuery(['sort' => 'client_id']);
     expect($invalidSql)->toContain('ORDER BY ach.id desc');
+});
+
+test('getHistorySearchQuery ignores malformed dates', function (): void {
+    $service = new Box\Mod\Client\Service();
+    $di = container();
+
+    $service->setDi($di);
+
+    [$sql, $params] = $service->getHistorySearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    expect($sql)->not->toContain('ach.created_at >=')
+        ->and($sql)->not->toContain('ach.created_at <=')
+        ->and($params)->not->toHaveKey('date_from')
+        ->and($params)->not->toHaveKey('date_to');
 });
 
 test('counter returns array', function (): void {
@@ -640,7 +463,7 @@ test('get throws exception when client not found', function (): void {
 
     $data = ['id' => 0];
     $service->get($data);
-})->throws(FOSSBilling\InformationException::class, 'Client not found');
+})->throws(FOSSBilling\Core\Exception\InformationException::class, 'Client not found');
 
 test('getClientBalance returns numeric', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -662,9 +485,11 @@ test('remove wraps client cleanup and flush in one transaction', function (): vo
     $services = [];
     foreach (['order', 'invoice', 'support', 'email', 'activity'] as $module) {
         $moduleService = Mockery::mock();
-        $moduleService->shouldReceive('rmByClient')->once()->with($client);
+        $moduleService->shouldReceive('rmByClient')->once()->withArgs(fn ($actualClient, $ids = null): bool => $actualClient === $client && ($module !== 'order' || $ids === []));
         $services[$module] = $moduleService;
     }
+
+    $services['order']->shouldReceive('withClientOrderLocks')->once()->andReturnUsing(fn ($client, Closure $callback) => $callback([]));
 
     $balanceService = Mockery::mock();
     $balanceService->shouldReceive('rmByClient')->once()->with($client);
@@ -691,6 +516,8 @@ test('remove wraps client cleanup and flush in one transaction', function (): vo
     $query->shouldReceive('executeStatement')->once()->andReturn(1);
     // No provisioned services remain: the erasure gate passes on all six tables.
     $connection->shouldReceive('fetchOne')->times(6)->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
+    $connection->shouldReceive('fetchOne')->once()->with('SELECT id FROM client WHERE id = ? FOR UPDATE', [1])->andReturn(1);
     $connection->shouldReceive('executeStatement')->once()
         ->with('DELETE FROM activity_client_history WHERE client_id = :id', ['id' => 1])
         ->andReturn(1);
@@ -718,7 +545,8 @@ test('remove rolls back and rethrows cleanup failures', function (): void {
     $exception = new RuntimeException('cleanup failed');
 
     $orderService = Mockery::mock();
-    $orderService->shouldReceive('rmByClient')->once()->with($client)->andThrow($exception);
+    $orderService->shouldReceive('rmByClient')->once()->with($client, [])->andThrow($exception);
+    $orderService->shouldReceive('withClientOrderLocks')->once()->andReturnUsing(fn ($client, Closure $callback) => $callback([]));
 
     $di = container();
     $di['mod_service'] = $di->protect(moduleService(['order' => $orderService]));
@@ -737,6 +565,8 @@ test('remove rolls back and rethrows cleanup failures', function (): void {
     $connection->shouldReceive('createSchemaManager')->andReturn($schemaManager);
     // The erasure gate passes: no provisioned services remain.
     $connection->shouldReceive('fetchOne')->times(6)->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
+    $connection->shouldReceive('fetchOne')->once()->with('SELECT id FROM client WHERE id = ? FOR UPDATE', [1])->andReturn(1);
 
     $em = $di['em'];
     $em->shouldReceive('getConnection')->twice()->andReturn($connection);
@@ -755,6 +585,7 @@ test('remove refuses clients with provisioned services', function (): void {
 
     $orderService = Mockery::mock();
     $orderService->shouldReceive('rmByClient')->never();
+    $orderService->shouldReceive('withClientOrderLocks')->once()->andReturnUsing(fn ($client, Closure $callback) => $callback([]));
 
     $di = container();
     $di['mod_service'] = $di->protect(moduleService(['order' => $orderService]));
@@ -783,7 +614,7 @@ test('remove refuses clients with provisioned services', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->remove($client))
-        ->toThrow(FOSSBilling\InformationException::class, 'hosting');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'hosting');
 });
 
 test('toApiArray returns array', function (): void {
@@ -886,7 +717,7 @@ test('adminCreateClient returns int', function (): void {
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->dispatched[] = $event;
 
@@ -894,12 +725,12 @@ test('adminCreateClient returns int', function (): void {
         }
     };
 
-    $passwordMock = Mockery::mock(FOSSBilling\PasswordManager::class);
+    $passwordMock = Mockery::mock(FOSSBilling\Core\PasswordManager::class);
     $passwordMock->shouldReceive('hashIt')
         ->atLeast()->once()
         ->with($data['password']);
 
-    $modMock = Mockery::mock(FOSSBilling\Module::class)->makePartial();
+    $modMock = Mockery::mock(FOSSBilling\Core\Module::class)->makePartial();
     $modMock->shouldReceive('getConfig')
         ->atLeast()->once()
         ->andReturn([]);
@@ -947,7 +778,7 @@ test('guestCreateClient dispatches sanitized signup input and the persisted clie
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->dispatched[] = $event;
 
@@ -964,7 +795,7 @@ test('guestCreateClient dispatches sanitized signup input and the persisted clie
 
         return $system;
     });
-    $password = Mockery::mock(FOSSBilling\PasswordManager::class);
+    $password = Mockery::mock(FOSSBilling\Core\Security\PasswordManager::class);
     $password->shouldReceive('hashIt')->once()->with('StrongPass123')->andReturn('hashed');
     $di['password'] = $password;
     $entityManager = $di['em'];
@@ -1042,7 +873,7 @@ test('setClientGroupIds throws for an unknown group', function (): void {
     $client = new Box\Mod\Client\Entity\Client();
 
     expect(fn () => $service->setClientGroupIds($client, [99]))
-        ->toThrow(FOSSBilling\InformationException::class, 'Client group not found');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Client group not found');
 });
 
 test('deleteGroup throws exception when group has clients', function (): void {
@@ -1064,14 +895,14 @@ test('deleteGroup throws exception when group has clients', function (): void {
     $service->setDi($di);
 
     $service->deleteGroup($model);
-})->throws(FOSSBilling\Exception::class, 'Cannot remove groups with clients');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Cannot remove groups with clients');
 
 test('authorizeClient returns null when email not found', function (): void {
     $service = new Box\Mod\Client\Service();
     $email = 'example@fossbilling.vm';
     $password = '123456';
 
-    $authMock = Mockery::mock('\Box_Authorization');
+    $authMock = Mockery::mock(FOSSBilling\Core\Security\Authorization::class);
     $authMock->shouldReceive('authorizeUser')
         ->atLeast()->once()
         ->with(null, $password)
@@ -1099,7 +930,7 @@ test('authorizeClient returns Client', function (): void {
         ->with(['email' => $email, 'status' => 'active'])
         ->andReturn($clientModel);
 
-    $authMock = Mockery::mock('\Box_Authorization');
+    $authMock = Mockery::mock(FOSSBilling\Core\Security\Authorization::class);
     $authMock->shouldReceive('authorizeUser')
         ->atLeast()->once()
         ->with($clientModel, $password)
@@ -1131,7 +962,7 @@ test('authorizeClient with confirmed email returns Client', function (): void {
         ->with(['email' => $email, 'status' => 'active'])
         ->andReturn($clientModel);
 
-    $authMock = Mockery::mock('\Box_Authorization');
+    $authMock = Mockery::mock(FOSSBilling\Core\Security\Authorization::class);
     $authMock->shouldReceive('authorizeUser')
         ->atLeast()->once()
         ->with($clientModel, $password)
@@ -1213,7 +1044,7 @@ test('canChangeEmail throws exception when email change is disabled', function (
     $service->setDi($di);
 
     $service->canChangeEmail($clientModel, $email);
-})->throws(FOSSBilling\Exception::class, 'Email address cannot be changed');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Email address cannot be changed');
 
 test('checkExtraRequiredFields throws exception for missing field', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -1226,7 +1057,7 @@ test('checkExtraRequiredFields throws exception for missing field', function ():
 
     $service->setDi($di);
     $service->checkExtraRequiredFields($data);
-})->throws(FOSSBilling\Exception::class, 'Field Id cannot be empty');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Field Id cannot be empty');
 
 test('checkCustomFields throws exception for required field', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -1244,7 +1075,7 @@ test('checkCustomFields throws exception for required field', function (): void 
     $data = [];
     $service->setDi($di);
     $service->checkCustomFields($data);
-})->throws(FOSSBilling\Exception::class, 'Field custom_field_title cannot be empty');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Field custom_field_title cannot be empty');
 
 test('checkCustomFields returns null when field is not required', function (): void {
     $service = new Box\Mod\Client\Service();
@@ -1344,18 +1175,18 @@ test('resolveDocumentNumber returns null when no custom_fields config exists', f
 });
 
 test('i18n::validateTimezone returns null for null and empty input', function (): void {
-    expect(FOSSBilling\i18n::validateTimezone(null))->toBeNull();
-    expect(FOSSBilling\i18n::validateTimezone(''))->toBeNull();
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone(null))->toBeNull();
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone(''))->toBeNull();
 });
 
 test('i18n::validateTimezone returns the value when it is a known IANA identifier', function (): void {
-    expect(FOSSBilling\i18n::validateTimezone('America/New_York'))->toBe('America/New_York');
-    expect(FOSSBilling\i18n::validateTimezone('Europe/Berlin'))->toBe('Europe/Berlin');
-    expect(FOSSBilling\i18n::validateTimezone('UTC'))->toBe('UTC');
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone('America/New_York'))->toBe('America/New_York');
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone('Europe/Berlin'))->toBe('Europe/Berlin');
+    expect(FOSSBilling\Core\I18n\I18n::validateTimezone('UTC'))->toBe('UTC');
 });
 
 test('i18n::validateTimezone throws InformationException for an unknown identifier', function (): void {
-    expect(fn (): ?string => FOSSBilling\i18n::validateTimezone('Mars/Olympus_Mons'))->toThrow(FOSSBilling\InformationException::class);
+    expect(fn (): ?string => FOSSBilling\Core\I18n\I18n::validateTimezone('Mars/Olympus_Mons'))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('exportCSV uses default columns when no headers are provided', function (): void {

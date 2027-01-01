@@ -12,15 +12,15 @@ declare(strict_types=1);
 namespace Box\Mod\Currency\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 use Symfony\Component\Intl\Currencies;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Currency\Repository\CurrencyRepository::class)]
 #[ORM\Table(name: 'currency')]
 #[ORM\HasLifecycleCallbacks]
-class Currency implements ApiArrayInterface, TimestampInterface
+class Currency implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -109,12 +109,12 @@ class Currency implements ApiArrayInterface, TimestampInterface
         return $this->fractionDigits;
     }
 
-    public function getCreatedAt(): ?\DateTime
+    public function getCreatedAt(): ?\DateTimeImmutable
     {
         return $this->createdAt;
     }
 
-    public function getUpdatedAt(): ?\DateTime
+    public function getUpdatedAt(): ?\DateTimeImmutable
     {
         return $this->updatedAt;
     }
@@ -137,9 +137,10 @@ class Currency implements ApiArrayInterface, TimestampInterface
     public function setConversionRate(string|float $conversionRate): self
     {
         // Use sprintf to ensure consistent decimal format (avoids scientific notation)
-        // and matches the database column precision of 6 decimal places
-        if (is_float($conversionRate)) {
-            $this->conversionRate = sprintf('%.6f', $conversionRate);
+        // and matches the database column precision of 6 decimal places.
+        // Numeric strings are normalized too, so the in-memory value matches DECIMAL(13,6).
+        if (is_float($conversionRate) || is_numeric($conversionRate)) {
+            $this->conversionRate = sprintf('%.6f', (float) $conversionRate);
         } else {
             $this->conversionRate = $conversionRate;
         }

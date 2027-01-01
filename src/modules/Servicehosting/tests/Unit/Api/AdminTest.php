@@ -94,10 +94,10 @@ test('testChangePlan', function (): void {
 test('testChangePlanMissingPlanId', function (): void {
     $adminApi = apiEndpoint(new Admin());
 
-    $dispatcher = new FOSSBilling\Api\Dispatcher();
+    $dispatcher = new FOSSBilling\Core\Api\Dispatcher();
 
     expect(fn () => $dispatcher->validateRequiredParams($adminApi, 'change_plan', []))
-        ->toThrow(FOSSBilling\InformationException::class, 'plan_id is missing');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'plan_id is missing');
 });
 
 test('testChangeUsername', function (): void {
@@ -276,10 +276,10 @@ test('testAccountGetList', function (): void {
     $serviceMock
     ->shouldReceive('getAccountsBatchForApi')
     ->once()
-    ->with([['id' => 1]], null)
+    ->with([['id' => 1]], Mockery::type('object'))
     ->andReturn([['id' => 1, 'order' => null]]);
 
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
+    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
     $pagerMock
     ->shouldReceive('getPaginatedResultSet')
     ->atLeast()->once()
@@ -308,10 +308,10 @@ test('testServerGetList', function (): void {
     $serviceMock
     ->shouldReceive('toHostingServerApiArray')
     ->once()
-    ->with($server, false, null)
+    ->with($server, false, Mockery::type('object'))
     ->andReturn(['id' => 1]);
 
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
+    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
     $pagerMock
     ->shouldReceive('getPaginatedResultSet')
     ->atLeast()->once()
@@ -331,21 +331,23 @@ test('testServerGetList', function (): void {
     expect($result['list'])->toBe([['id' => 1]]);
 });
 
-test('testServerCreate', function (): void {
+test('server creation only overrides the provisioning default for an explicit choice', function (string $choice, array $config): void {
     $api = apiEndpoint(new Admin());
     $data = [
         'name' => 'test',
         'ip' => '1.1.1.1',
-        'manager' => 'ServerManagerCode',
+        'manager' => 'CWP',
+        'async_provisioning' => $choice,
     ];
 
     $newServerId = 1;
 
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock
-    ->shouldReceive('createServer')
-    ->atLeast()->once()
-    ->andReturn($newServerId);
+        ->shouldReceive('createServer')
+        ->once()
+        ->with('test', '1.1.1.1', 'CWP', $data + ['config' => $config + ['userprefix' => null, 'tls_verify' => true]])
+        ->andReturn($newServerId);
 
     $di = container();
     $api->setDi($di);
@@ -355,7 +357,10 @@ test('testServerCreate', function (): void {
     $result = $api->server_create($data);
     expect($result)->toBeInt();
     expect($result)->toBe($newServerId);
-});
+})->with([
+    'automatic' => ['auto', []],
+    'disabled' => ['0', ['async_provisioning' => false]],
+]);
 
 test('testServerGet', function (): void {
     $api = apiEndpoint(new Admin());
@@ -437,7 +442,7 @@ test('testServerDelete', function (): void {
     $api->setDi($di);
 
     // Now, we expect an exception to be thrown because the server is used by service_hostings
-    $this->expectException(FOSSBilling\Exception::class);
+    $this->expectException(FOSSBilling\Core\Exception\BaseException::class);
     $this->expectExceptionCode(704);
 
     $api->server_delete($data);
@@ -470,7 +475,7 @@ test('testServerDeleteOrphanWithoutForce', function (): void {
     $api->setDi($di);
     $api->setService($serviceMock);
 
-    expect(fn (): bool => $api->server_delete(['id' => 1]))->toThrow(FOSSBilling\Exception::class, 'orphaned');
+    expect(fn (): bool => $api->server_delete(['id' => 1]))->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'orphaned');
 });
 
 test('testServerDeleteOrphanWithForce', function (): void {
@@ -533,16 +538,18 @@ test('testServerDeleteActiveStillBlockedWithForce', function (): void {
     $api->setService($serviceMock);
 
     expect(fn (): bool => $api->server_delete(['id' => 1, 'force' => true]))
-        ->toThrow(FOSSBilling\Exception::class, 'used by 1 service hostings');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'used by 1 service hostings');
 });
 
 test('testServerUpdate', function (): void {
     $api = apiEndpoint(new Admin());
-    $data['id'] = 1;
+    $data = ['id' => 1, 'manager' => 'Plesk', 'tls_verify' => '0'];
+    $serverModel = (new ServiceHostingServer())->setManager('Hestia')->setConfig(['async_provisioning' => true, 'userprefix' => 'hosting']);
 
     $serviceMock = Mockery::mock(Service::class);
     $serviceMock
     ->shouldReceive('updateServer')
+    ->with($serverModel, $data + ['config' => ['tls_verify' => false]])
     ->atLeast()->once()
     ->andReturn(true);
     $serviceMock
@@ -550,7 +557,6 @@ test('testServerUpdate', function (): void {
     ->atLeast()->once()
     ->andReturn(new Server_Manager_Custom([]));
 
-    $serverModel = new ServiceHostingServer();
     $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
     $serverRepo->shouldReceive('find')->atLeast()->once()->andReturn($serverModel);
 
@@ -591,7 +597,7 @@ test('testServerUpdateSurfacesServerManagerErrorsAsInformationException', functi
     $api->setDi($di);
     $api->setService($serviceMock);
 
-    expect(fn (): bool => $api->server_update($data))->toThrow(FOSSBilling\InformationException::class);
+    expect(fn (): bool => $api->server_update($data))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('testServerTestConnection', function (): void {
@@ -643,10 +649,10 @@ test('testHpGetList', function (): void {
     $serviceMock
     ->shouldReceive('toHostingHpApiArray')
     ->once()
-    ->with($hp, false, null)
+    ->with($hp, false, Mockery::type('object'))
     ->andReturn(['id' => 1]);
 
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
+    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
     $pagerMock
     ->shouldReceive('getPaginatedResultSet')
     ->atLeast()->once()
@@ -702,7 +708,7 @@ test('testHpDelete', function (): void {
         // If the function doesn't throw an exception, then the test should assert the result
         expect($result)->toBeBool();
         expect($result)->toBeTrue();
-    } catch (FOSSBilling\Exception $e) {
+    } catch (FOSSBilling\Core\Exception\BaseException $e) {
         // If the function throws an exception, the test should fail
         $this->fail('Exception thrown: ' . $e->getMessage());
     }
@@ -767,7 +773,7 @@ test('testHpDeleteOrphanWithoutForce', function (): void {
     $api->setDi($di);
     $api->setService($serviceMock);
 
-    expect(fn (): bool => $api->hp_delete(['id' => 1]))->toThrow(FOSSBilling\Exception::class, 'orphaned');
+    expect(fn (): bool => $api->hp_delete(['id' => 1]))->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'orphaned');
 });
 
 test('testHpGet', function (): void {
@@ -902,7 +908,36 @@ test('testGetServiceOrderNotActivated', function (): void {
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderServiceMock);
     $api->setDi($di);
 
-    $this->expectException(FOSSBilling\Exception::class);
+    $this->expectException(FOSSBilling\Core\Exception\BaseException::class);
     $this->expectExceptionMessage('Order is not activated');
     $api->_getService($data);
+});
+
+test('refreshes configuration for an order without requiring an existing service', function (): void {
+    $order = createEntity(Order::class, ['id' => 50]);
+    $repo = Mockery::mock(OrderRepository::class);
+    $repo->shouldReceive('find')->once()->with(50)->andReturn($order);
+    $di = container();
+    $di['em'] = serviceHostingAdminEmWith([Order::class => $repo]);
+    $service = Mockery::mock(Service::class);
+    $service->shouldReceive('refreshProductConfiguration')->once()->with($order)->andReturn(true);
+    $api = apiEndpoint(new Admin());
+    $api->setDi($di);
+    $api->setService($service);
+    expect($api->refresh_product_config(['order_id' => 50]))->toBeTrue();
+});
+
+test('previews configuration without requiring an existing service', function (): void {
+    $order = createEntity(Order::class, ['id' => 50]);
+    $repo = Mockery::mock(OrderRepository::class);
+    $repo->shouldReceive('find')->once()->with(50)->andReturn($order);
+    $di = container();
+    $di['em'] = serviceHostingAdminEmWith([Order::class => $repo]);
+    $service = Mockery::mock(Service::class);
+    $preview = ['current' => [], 'proposed' => [], 'can_refresh' => false, 'has_saved_username' => true];
+    $service->shouldReceive('previewProductConfiguration')->once()->with($order)->andReturn($preview);
+    $api = apiEndpoint(new Admin());
+    $api->setDi($di);
+    $api->setService($service);
+    expect($api->refresh_product_config_preview(['order_id' => 50]))->toBe($preview);
 });

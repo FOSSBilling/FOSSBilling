@@ -21,6 +21,7 @@ use Doctrine\ORM\Event\PostFlushEventArgs;
 use Doctrine\ORM\Events;
 use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
 
 class ExtensionRepository extends EntityRepository
 {
@@ -68,9 +69,10 @@ class ExtensionRepository extends EntityRepository
                 ->setParameter('status', $data['status']);
         }
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('e.name LIKE :search')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('e.name LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
         $qb->orderBy('e.type', \SortDirection::Ascending)

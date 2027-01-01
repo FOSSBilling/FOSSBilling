@@ -20,7 +20,7 @@ function subscriptionSearchEntityManager(): EntityManager
 {
     $config = ORMSetup::createAttributeMetadataConfig([Path::join(__DIR__, '..', '..', '..', 'Entity')], true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
 
     return new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]), $config);
 }
@@ -29,6 +29,28 @@ test('getSearchQueryBuilder orders by id descending with no filters', function (
     $dql = subscriptionSearchEntityManager()->getRepository(Subscription::class)->getSearchQueryBuilder([])->getDQL();
 
     expect($dql)->toBe('SELECT s FROM ' . Subscription::class . ' s ORDER BY s.id DESC');
+});
+
+test('getSearchQueryBuilder accepts timestamps and ignores malformed dates', function (): void {
+    $em = subscriptionSearchEntityManager();
+
+    $valid = $em->getRepository(Subscription::class)
+        ->getSearchQueryBuilder(['date_from' => '2026-01-01', 'date_to' => '2026-01-15'])
+        ->getQuery();
+    expect($valid->getParameter('date_from')->getValue())->toBe('2026-01-01 00:00:00')
+        ->and($valid->getParameter('date_to')->getValue())->toBe('2026-01-15 23:59:59');
+
+    $stamped = $em->getRepository(Subscription::class)
+        ->getSearchQueryBuilder(['date_from' => (string) strtotime('2026-01-01'), 'date_to' => strtotime('2026-01-15 10:30:00')])
+        ->getQuery();
+    expect($stamped->getParameter('date_from')->getValue())->toBe('2026-01-01 00:00:00')
+        ->and($stamped->getParameter('date_to')->getValue())->toBe('2026-01-15 10:30:00');
+
+    $dql = $em->getRepository(Subscription::class)
+        ->getSearchQueryBuilder(['date_from' => '2026-02-30', 'date_to' => 'garbage'])
+        ->getDQL();
+    expect($dql)->not->toContain(':date_from')
+        ->and($dql)->not->toContain(':date_to');
 });
 
 test('getSearchQueryBuilder sorts by allowlisted columns', function (array $data, string $expectedOrderBy, bool $expectsTieBreak): void {

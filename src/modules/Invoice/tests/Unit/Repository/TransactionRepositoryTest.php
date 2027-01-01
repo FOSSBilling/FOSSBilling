@@ -17,15 +17,16 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMSetup;
 use Doctrine\ORM\Tools\SchemaTool;
-use FOSSBilling\Pagination;
-use FOSSBilling\PaginationOptions;
+use FOSSBilling\Core\Pagination\Options;
+use FOSSBilling\Core\Pagination\Service;
 use Symfony\Component\Filesystem\Path;
 
 function transactionEntityManager(): EntityManager
 {
     $config = ORMSetup::createAttributeMetadataConfig([Path::join(__DIR__, '..', '..', '..', 'Entity')], true);
+    $config->setUseSchemaEditorApi(true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
 
     return new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]), $config);
 }
@@ -150,14 +151,22 @@ test('getSearchQueryBuilder applies date_from and date_to with end-of-day date_t
         ->and($query->getParameter('date_to')->getValue())->toBe('2026-01-15 23:59:59');
 });
 
+test('getSearchQueryBuilder ignores malformed dates', function (): void {
+    $query = transactionSearchQuery(['date_from' => '2026-02-30', 'date_to' => 'garbage']);
+
+    $dql = $query->getDQL();
+    expect($dql)->not->toContain(':date_from')
+        ->and($dql)->not->toContain(':date_to');
+});
+
 test('getSearchQueryBuilder applies the search filter on note, invoice id, txn id and ipn', function (): void {
     $query = transactionSearchQuery(['search' => 'keyword']);
 
     $dql = $query->getDQL();
-    expect($dql)->toContain('t.note LIKE :note')
-        ->and($dql)->toContain('IDENTITY(t.invoice) LIKE :search_invoice_id')
-        ->and($dql)->toContain('t.txnId LIKE :search_txn_id')
-        ->and($dql)->toContain('t.ipn LIKE :ipn');
+    expect($dql)->toContain('t.note LIKE :note ESCAPE \'!\'')
+        ->and($dql)->toContain("CONCAT(IDENTITY(t.invoice), '') LIKE :search_invoice_id ESCAPE '!'")
+        ->and($dql)->toContain('t.txnId LIKE :search_txn_id ESCAPE \'!\'')
+        ->and($dql)->toContain("LOWER(CONCAT(t.ipn, '')) LIKE :ipn ESCAPE '!'");
 
     expect($query->getParameter('note')->getValue())->toBe('%keyword%')
         ->and($query->getParameter('search_invoice_id')->getValue())->toBe('%keyword%')
@@ -167,8 +176,9 @@ test('getSearchQueryBuilder applies the search filter on note, invoice id, txn i
 
 test('paginateMappedQuery yields gateway-aware mixed rows', function (): void {
     $config = ORMSetup::createAttributeMetadataConfig([Path::join(__DIR__, '..', '..', '..', 'Entity')], true);
+    $config->setUseSchemaEditorApi(true);
     $config->setProxyDir(sys_get_temp_dir());
-    $config->setProxyNamespace('FOSSBilling\\Tests\\DoctrineProxies');
+    $config->setProxyNamespace('FOSSBilling\\Core\\Tests\\DoctrineProxies');
     $entityManager = new EntityManager(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]), $config);
 
     $metadata = array_map(
@@ -193,9 +203,9 @@ test('paginateMappedQuery yields gateway-aware mixed rows', function (): void {
     $entityManager->flush();
 
     $qb = $entityManager->getRepository(Transaction::class)->getSearchQueryBuilder([]);
-    $result = (new Pagination())->paginateMappedQuery(
+    $result = (new Service())->paginateMappedQuery(
         $qb,
-        new PaginationOptions(perPage: 25),
+        new Options(perPage: 25),
         static fn ($row): array => [$row[0]::class, $row['gateway'] ?? null],
     );
 
@@ -249,7 +259,7 @@ test('detachFromInvoice keeps personal data unless anonymizing', function (): vo
             ->setAmount(100.0)
             ->setCurrency('EUR')
             ->setIp('203.0.113.7')
-            ->setIpn('payer_email=client@example.com')
+            ->setIpn(['payer_email' => 'client@example.com'])
             ->setNote('admin note')
             ->setError('gateway said no')
             ->setOutput('raw output');
@@ -276,7 +286,7 @@ test('detachFromInvoice keeps personal data unless anonymizing', function (): vo
     $plain = $read($plainId);
     expect($plain->getInvoice())->toBeNull()
         ->and($plain->getIp())->toBe('203.0.113.7')
-        ->and($plain->getIpn())->toBe('payer_email=client@example.com')
+        ->and($plain->getIpn())->toBe(['payer_email' => 'client@example.com'])
         ->and($plain->getNote())->toBe('admin note');
 
     // Erasure: detached, personal data scrubbed, financial record kept.

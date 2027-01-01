@@ -232,3 +232,33 @@ test('a failing extension saved hook cannot leave the form disabled or busy', ()
     assert.deepEqual(states, [true, false]);
   } finally {delete ui.formSaved; delete ui.formLoading;}
 });
+
+test('API forms forward configured timeouts and default to 30 seconds', () => {
+  for (const [options, timeout, message] of [
+    [{ timeoutMs: 120000, timeoutMessage: 'Slow provisioning' }, 120000, 'Slow provisioning'],
+    [{}, 30000, null],
+  ]) {
+    const fixture = formFixture();
+    Object.assign(fixture.form.dataset, { fbApi: JSON.stringify(options) });
+    let seen: any[] = [];
+    api.makeRequest = (...args: any[]) => { seen = args; };
+    fixture.submit();
+
+    assert.equal(seen[0], 'post');
+    assert.equal(seen[1], 'https://billing.example/api/admin/invoice/gateway_update');
+    assert.equal(seen[6], timeout);
+    assert.equal(seen[7], message);
+  }
+});
+
+test('role API methods forward custom timeouts to makeRequest', () => {
+  const api = testGlobal.window.FOSSBilling.api;
+  let seen: any[] = [];
+  api.makeRequest = (...args: any[]) => { seen = args; };
+
+  api.admin.post('https://billing.example/api/admin/order/activate', { id: 1 }, () => {}, () => {}, true, 120000, 'Slow provisioning');
+
+  assert.equal(seen[0], 'POST');
+  assert.equal(seen[6], 120000);
+  assert.equal(seen[7], 'Slow provisioning');
+});

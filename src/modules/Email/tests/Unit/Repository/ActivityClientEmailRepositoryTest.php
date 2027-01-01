@@ -52,3 +52,99 @@ test('sorts email search query', function (array $data, string $expectedOrder, S
     'invalid sort falls back to default' => [['sort' => 'e.subject; DROP TABLE activity_client_email'], 'e.id', SortDirection::Descending, null],
     'invalid direction falls back to ascending' => [['sort' => 'subject', 'direction' => 'sideways'], 'e.subject', SortDirection::Ascending, SortDirection::Ascending],
 ]);
+
+/**
+ * A query builder that records the conditions and parameters the repository adds.
+ *
+ * @return array{0: ActivityClientEmailRepository, 1: ArrayObject<int, string>, 2: ArrayObject<string, mixed>}
+ */
+function activityClientEmailRepositoryRecordingFilters(): array
+{
+    $where = new ArrayObject();
+    $parameters = new ArrayObject();
+
+    $queryBuilder = Mockery::mock(QueryBuilder::class);
+    $queryBuilder->shouldReceive('select')->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('andWhere')->andReturnUsing(function (string $condition) use ($where, $queryBuilder) {
+        $where->append($condition);
+
+        return $queryBuilder;
+    });
+    $queryBuilder->shouldReceive('setParameter')->andReturnUsing(function (string $name, mixed $value) use ($parameters, $queryBuilder) {
+        $parameters[$name] = $value;
+
+        return $queryBuilder;
+    });
+    $queryBuilder->shouldReceive('orderBy')->andReturn($queryBuilder);
+    $queryBuilder->shouldReceive('addOrderBy')->andReturn($queryBuilder);
+
+    $repository = Mockery::mock(ActivityClientEmailRepository::class)->makePartial();
+    $repository->shouldReceive('createQueryBuilder')->with('e')->andReturn($queryBuilder);
+
+    return [$repository, $where, $parameters];
+}
+
+test('applies every filter the email history search sends', function (): void {
+    [$repository, $where, $parameters] = activityClientEmailRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder([
+        'id' => '42',
+        'client_id' => '7',
+        'sender' => ' sender@example.com ',
+        'recipient' => 'client@example.com',
+        'subject' => 'Invoice',
+        'search' => 'overdue',
+        'date_from' => '2026-12-01',
+        'date_to' => '2026-12-03',
+    ]);
+
+    expect($where->getArrayCopy())->toBe([
+        'e.id = :id',
+        'e.clientId = :client_id',
+        'e.sender LIKE :sender ESCAPE \'!\'',
+        'e.recipients LIKE :recipient ESCAPE \'!\'',
+        'e.subject LIKE :subject ESCAPE \'!\'',
+        '(e.subject LIKE :search ESCAPE \'!\' OR e.sender LIKE :search ESCAPE \'!\' OR e.recipients LIKE :search ESCAPE \'!\' OR e.contentText LIKE :search ESCAPE \'!\' OR e.contentHtml LIKE :search ESCAPE \'!\')',
+        'e.createdAt >= :date_from',
+        'e.createdAt <= :date_to',
+    ]);
+    expect($parameters['id'])->toBe(42);
+    expect($parameters['client_id'])->toBe(7);
+    expect($parameters['sender'])->toBe('%sender@example.com%');
+    expect($parameters['recipient'])->toBe('%client@example.com%');
+    expect($parameters['subject'])->toBe('%Invoice%');
+    expect($parameters['search'])->toBe('%overdue%');
+    expect($parameters['date_from']->format('Y-m-d H:i:s'))->toBe('2026-12-01 00:00:00');
+    expect($parameters['date_to']->format('Y-m-d H:i:s'))->toBe('2026-12-03 23:59:59');
+});
+
+test('ignores empty and malformed email history filters', function (array $data): void {
+    [$repository, $where] = activityClientEmailRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder($data);
+
+    expect($where->getArrayCopy())->toBe([]);
+})->with([
+    'empty strings' => [['id' => '', 'sender' => '  ', 'recipient' => '', 'subject' => '', 'search' => '', 'date_from' => '', 'date_to' => '']],
+    'non-numeric id' => [['id' => 'abc']],
+    'zero id' => [['id' => '0']],
+    'non-numeric client_id' => [['client_id' => 'abc']],
+    'arrays instead of text' => [['sender' => ['a'], 'recipient' => ['b'], 'subject' => ['c'], 'search' => ['d']]],
+    'impossible or wrongly formatted dates' => [['date_from' => '2026-02-30', 'date_to' => '03/12/2026']],
+]);
+
+test('escapes LIKE wildcards in the email history search', function (): void {
+    [$repository, $where, $parameters] = activityClientEmailRepositoryRecordingFilters();
+
+    $repository->getSearchQueryBuilder([
+        'sender' => '100%_sender!@example.com',
+        'search' => '50% off_sale!',
+    ]);
+
+    expect($where->getArrayCopy())->toBe([
+        'e.sender LIKE :sender ESCAPE \'!\'',
+        '(e.subject LIKE :search ESCAPE \'!\' OR e.sender LIKE :search ESCAPE \'!\' OR e.recipients LIKE :search ESCAPE \'!\' OR e.contentText LIKE :search ESCAPE \'!\' OR e.contentHtml LIKE :search ESCAPE \'!\')',
+    ]);
+    expect($parameters['sender'])->toBe('%100!%!_sender!!@example.com%');
+    expect($parameters['search'])->toBe('%50!% off!_sale!!%');
+});

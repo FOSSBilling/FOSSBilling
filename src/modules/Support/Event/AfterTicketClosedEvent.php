@@ -9,13 +9,15 @@ declare(strict_types=1);
 
 namespace Box\Mod\Support\Event;
 
-use FOSSBilling\Events\Event;
+use FOSSBilling\Core\Events\Event;
 
 final class AfterTicketClosedEvent extends Event
 {
     public function __construct(
         public readonly int $ticketId,
         public readonly TicketActorRole $actor,
+        public readonly ?int $actorId = null,
+        public readonly ?string $deliveryId = null,
     ) {
     }
 }

@@ -10,6 +10,8 @@
 
 declare(strict_types=1);
 
+// cspell:ignore gatewayfees
+
 use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Client\Repository\ClientRepository;
@@ -20,6 +22,7 @@ use Box\Mod\Currency\Repository\CurrencyRepository;
 use Box\Mod\Currency\Service as CurrencyService;
 use Box\Mod\Email\Service as EmailService;
 use Box\Mod\Invoice\Entity\Invoice;
+use Box\Mod\Invoice\Entity\InvoiceCredit;
 use Box\Mod\Invoice\Entity\InvoiceEvent;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Box\Mod\Invoice\Entity\PayGateway;
@@ -49,6 +52,9 @@ use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendReminderEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceSendRemindersEvent;
 use Box\Mod\Invoice\Event\BeforeAdminInvoiceUpdateEvent;
 use Box\Mod\Invoice\Event\BeforeInvoiceIsDueEvent;
+use Box\Mod\Invoice\Event\BeforeInvoicePdfRenderEvent;
+use Box\Mod\Invoice\InvoiceOperation;
+use Box\Mod\Invoice\Repository\InvoiceCreditRepository;
 use Box\Mod\Invoice\Repository\InvoiceEventRepository;
 use Box\Mod\Invoice\Repository\InvoiceItemRepository;
 use Box\Mod\Invoice\Repository\InvoiceRepository;
@@ -67,6 +73,7 @@ use Box\Mod\Order\Service as OrderService;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Service as ProductService;
 use Box\Mod\System\Service as SystemService;
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 
@@ -85,11 +92,30 @@ function invoiceItemEmAndRepo(): array
     $invoiceRepo->shouldReceive('lockAndGetState')
         ->byDefault()
         ->andReturn(['status' => Invoice::STATUS_UNPAID, 'issued' => false]);
+    $txRepo = Mockery::mock(TransactionRepository::class)->shouldIgnoreMissing();
+    $txRepo->shouldReceive('getProcessedSumsByInvoiceIds')
+        ->byDefault()
+        ->andReturn([]);
+    $creditRepo = Mockery::mock(InvoiceCreditRepository::class)->shouldIgnoreMissing();
+    $creditRepo->shouldReceive('getSumsByInvoiceIds')
+        ->byDefault()
+        ->andReturn([]);
+    $creditRepo->shouldReceive('getSumByInvoiceId')
+        ->byDefault()
+        ->andReturn(0.0);
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($repo);
     $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->byDefault()->andReturn($txRepo);
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->byDefault()->andReturn($creditRepo);
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
     $em->shouldReceive('refresh')->byDefault();
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $conn->shouldReceive('transactional')->byDefault()->andReturnUsing(fn (callable $callback): mixed => $callback($conn));
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($conn);
 
     return [$em, $repo];
 }
@@ -108,6 +134,15 @@ function invoiceLockingRepository(array $state = []): InvoiceRepository
         ]);
 
     return $repository;
+}
+
+function noPendingPaymentConnection(): Mockery\MockInterface
+{
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
+
+    return $connection;
 }
 
 test('gets dependency injection container', function (): void {
@@ -144,7 +179,7 @@ test('converts to api array', function (): void {
         ->atLeast()->once()
         ->andReturn([$invoiceItemModel]);
 
-    $periodMock = Mockery::mock(FOSSBilling\Period::class);
+    $periodMock = Mockery::mock(FOSSBilling\Core\Period::class);
     $periodMock->shouldReceive('getUnit');
     $periodMock->shouldReceive('getQty');
 
@@ -172,7 +207,73 @@ test('converts to api array', function (): void {
     expect($result)->toBeArray();
     expect($result['currency_rate'])->toBe(1);
     expect($result['paid_at'])->toBeNull();
+    expect($result['amount_paid'])->toBe(0.0);
+    expect($result['balance_due'])->toBe(0.0);
+    expect($result['credit_applied'])->toBe(0.0);
 });
+
+test('reports unknown income for refunds with unknown tax', function (?string $refund, ?string $baseRefundTax, ?string $baseRefund, mixed $expectedIncome): void {
+    $service = new Service();
+    $invoiceModel = createEntity(Invoice::class);
+
+    $invoiceModel->hash = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+    $invoiceModel->base_income = '100.00';
+    $invoiceModel->base_refund = $baseRefund;
+    $invoiceModel->base_refund_tax = $baseRefundTax;
+    $invoiceModel->refund = $refund;
+
+    $invoiceItemModel = createEntity(InvoiceItem::class, []);
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getCompany')
+        ->atLeast()->once();
+    $systemService->shouldReceive('getParamValue')
+        ->atLeast()->once()
+        ->andReturn(5);
+
+    $subscriptionServiceMock = Mockery::mock(ServiceSubscription::class);
+    $subscriptionServiceMock->shouldReceive('getSubscriptionPeriod')
+        ->byDefault()
+        ->andReturn('1W');
+    $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')
+        ->atLeast()->once()
+        ->andReturn([$invoiceItemModel]);
+
+    $periodMock = Mockery::mock(FOSSBilling\Core\Period::class);
+    $periodMock->shouldReceive('getUnit');
+    $periodMock->shouldReceive('getQty');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(function ($serviceName, $sub = '') use ($systemService, $subscriptionServiceMock, $invoiceItemServiceMock) {
+        $service = null;
+        if ($sub == 'InvoiceItem') {
+            $service = $invoiceItemServiceMock;
+        }
+        if (is_string($serviceName) && strtolower($serviceName) === 'system') {
+            $service = $systemService;
+        }
+        if ($sub === 'Subscription') {
+            $service = $subscriptionServiceMock;
+        }
+
+        return $service;
+    });
+    $di['period'] = $di->protect(fn (): Mockery\MockInterface => $periodMock);
+
+    $service->setDi($di);
+
+    $result = $service->toApiArray($invoiceModel);
+    expect($result['income'])->toBe($expectedIncome);
+    expect($result['refund_tax'])->toBe($baseRefundTax);
+})->with([
+    'unknown tax leaves income unknown' => ['120.00', null, '120.00', null],
+    'known tax nets out of income' => ['120.00', '20.00', '100.00', 0.0],
+    'no refund keeps income whole' => [null, null, null, 100.0],
+]);
 
 test('issued invoices show the frozen seller snapshot, drafts show live settings', function (): void {
     $service = new Service();
@@ -216,7 +317,7 @@ test('issued invoices show the frozen seller snapshot, drafts show live settings
         ->byDefault()
         ->andReturn('1W');
 
-    $periodMock = Mockery::mock(FOSSBilling\Period::class);
+    $periodMock = Mockery::mock(FOSSBilling\Core\Period::class);
     $periodMock->shouldReceive('getUnit');
     $periodMock->shouldReceive('getQty');
 
@@ -392,7 +493,7 @@ test('ensure valid hash regenerates a missing hash', function (): void {
     expect(strlen($invoiceModel->hash))->toBeGreaterThanOrEqual(30);
     expect(strlen($invoiceModel->hash))->toBeLessThanOrEqual(60);
     expect($invoiceModel->hash)->toMatch('/^[a-f0-9]+$/');
-    expect($invoiceModel->hash_expires_at)->toBeInstanceOf(DateTime::class);
+    expect($invoiceModel->hash_expires_at)->toBeInstanceOf(DateTimeImmutable::class);
 });
 
 test('ensure valid hash regenerates a legacy format hash', function (): void {
@@ -458,7 +559,7 @@ test('to api array self-heals invoice with missing hash', function (): void {
     $em->shouldReceive('flush')
         ->atLeast()->once();
 
-    $periodMock = Mockery::mock(FOSSBilling\Period::class);
+    $periodMock = Mockery::mock(FOSSBilling\Core\Period::class);
     $periodMock->shouldReceive('getUnit');
     $periodMock->shouldReceive('getQty');
 
@@ -639,7 +740,9 @@ test('handles event after invoice is due', function (): void {
 
     $invoiceModel = createEntity(Invoice::class);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
     $connection->shouldReceive('executeStatement')
         ->once()
         ->with(Mockery::type('string'), Mockery::on(fn (array $params): bool => $params['id'] === 1 && isset($params['now'])))
@@ -676,7 +779,9 @@ test('skips overdue invoice reminder when the invoice was already claimed', func
     $emailService->shouldReceive('sendTemplate')
         ->never();
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
     $connection->shouldReceive('executeStatement')
         ->once()
         ->with(Mockery::type('string'), Mockery::on(fn (array $params): bool => $params['id'] === 1 && isset($params['now'])))
@@ -723,7 +828,9 @@ test('releases the claim when sending the overdue invoice email fails', function
 
     $invoiceModel = createEntity(Invoice::class);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
     $connection->shouldReceive('executeStatement')
         ->once()
         ->with(Mockery::type('string'), Mockery::on(fn (array $params): bool => $params['id'] === 1 && isset($params['now'])))
@@ -771,7 +878,9 @@ test('releases the overdue reminder claim when invoice client data is unavailabl
 
     $invoiceModel = createEntity(Invoice::class);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
     $connection->shouldReceive('executeStatement')
         ->once()
         ->with(Mockery::type('string'), Mockery::on(fn (array $params): bool => $params['id'] === 1 && isset($params['now'])))
@@ -814,7 +923,9 @@ test('handles event before invoice is due', function (): void {
 
     $invoiceModel = createEntity(Invoice::class);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
     $connection->shouldReceive('executeStatement')
         ->once()
         ->with(Mockery::type('string'), Mockery::on(fn (array $params): bool => $params['id'] === 1 && isset($params['now'])))
@@ -848,7 +959,9 @@ test('releases the claim when sending the before-due invoice reminder fails', fu
 
     $invoiceModel = createEntity(Invoice::class);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
     $connection->shouldReceive('executeStatement')
         ->once()
         ->with(Mockery::type('string'), Mockery::on(fn (array $params): bool => $params['id'] === 1 && isset($params['now'])))
@@ -886,7 +999,9 @@ test('skips before due invoice reminder when the invoice was already claimed', f
 
     $eventMock = new BeforeInvoiceIsDueEvent(1, 7, [7]);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(false);
     $connection->shouldReceive('executeStatement')
         ->once()
         ->with(Mockery::type('string'), Mockery::on(fn (array $params): bool => $params['id'] === 1 && isset($params['now'])))
@@ -966,6 +1081,7 @@ test('marks invoice as paid', function (): void {
     $itemInvoiceServiceMock = Mockery::mock(ServiceInvoiceItem::class);
     $itemInvoiceServiceMock->shouldReceive('markAsPaid')
         ->atLeast()->once();
+    $itemInvoiceServiceMock->shouldReceive('queuePaidHostingActivation')->once()->with($invoiceItemModel)->andReturnFalse();
     $itemInvoiceServiceMock->shouldReceive('executeTask')
         ->atLeast()->once();
 
@@ -988,7 +1104,7 @@ test('marks invoice as paid', function (): void {
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -1136,7 +1252,7 @@ test('markAsPaid throws when the invoice currency rate is not configured', funct
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->markAsPaid($invoiceModel))
-        ->toThrow(FOSSBilling\Exception::class, "Currency rate for code 'CHF' is not configured");
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, "Currency rate for code 'CHF' is not configured");
 });
 
 test('markAsPaidByAdmin refuses canceled and replaced invoices before any write', function (): void {
@@ -1161,7 +1277,7 @@ test('markAsPaidByAdmin refuses canceled and replaced invoices before any write'
         $service->setDi($di);
 
         expect(fn () => $service->markAsPaidByAdmin($invoice, []))
-            ->toThrow(FOSSBilling\InformationException::class, 'canceled and cannot be marked as paid');
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'canceled and cannot be marked as paid');
     }
 });
 
@@ -1183,7 +1299,7 @@ test('markAsPaid refuses invoices canceled while waiting on the lock', function 
     $service->setDi($di);
 
     expect(fn () => $service->markAsPaid($invoice))
-        ->toThrow(FOSSBilling\InformationException::class, 'canceled and cannot be marked as paid');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'canceled and cannot be marked as paid');
 });
 
 test('admin mark as paid with custom gateway records transaction and marks invoice paid', function (): void {
@@ -1197,9 +1313,13 @@ test('admin mark as paid with custom gateway records transaction and marks invoi
         ->with(Mockery::type(Invoice::class))
         ->andReturn(42.50);
     $serviceMock->shouldReceive('isInvoiceTypeDeposit')
-        ->once()
+        ->atLeast()->once()
         ->with(Mockery::type(Invoice::class))
         ->andReturn(false);
+    $serviceMock->shouldReceive('getAmountPaid')
+        ->once()
+        ->with(Mockery::type(Invoice::class))
+        ->andReturn(0.0);
 
     $gatewayModel = createEntity(PayGateway::class, [
         'id' => 5,
@@ -1229,12 +1349,24 @@ test('admin mark as paid with custom gateway records transaction and marks invoi
     $transactionServiceMock->shouldNotReceive('processTransaction');
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
     $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
     $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactionRepo = Mockery::mock(TransactionRepository::class));
+
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
     $transactionRepo->shouldReceive('find')->once()->with(20)->andReturn($transactionModel);
     $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($invoiceItemRepo = Mockery::mock(InvoiceItemRepository::class));
     $invoiceItemRepo->shouldReceive('findByInvoiceId')->once()->with(10)->andReturn([$invoiceItemModel = createEntity(InvoiceItem::class)]);
@@ -1243,7 +1375,7 @@ test('admin mark as paid with custom gateway records transaction and marks invoi
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -1287,11 +1419,11 @@ test('admin mark as paid credits client balance for a deposit invoice with custo
         ->with(Mockery::type(Invoice::class), false, false, true, null, Mockery::any())
         ->andReturn(true);
     $serviceMock->shouldReceive('getTotalWithTax')
-        ->once()
+        ->twice()
         ->with(Mockery::type(Invoice::class))
         ->andReturn(10.00);
     $serviceMock->shouldReceive('isInvoiceTypeDeposit')
-        ->once()
+        ->atLeast()->once()
         ->with(Mockery::type(Invoice::class))
         ->andReturn(true);
 
@@ -1323,12 +1455,26 @@ test('admin mark as paid credits client balance for a deposit invoice with custo
         ->andReturn(true);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
     $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
     $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactionRepo = Mockery::mock(TransactionRepository::class));
+
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
+    $transactionRepo->shouldReceive('getProcessedSumsByInvoiceIds')->andReturn([]);
+    $creditRepo->shouldReceive('getSumsByInvoiceIds')->andReturn([]);
     $transactionRepo->shouldReceive('find')->once()->with(21)->andReturn($transactionModel);
     $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($invoiceItemRepo = Mockery::mock(InvoiceItemRepository::class));
     $invoiceItemRepo->shouldReceive('findByInvoiceId')->once()->with(11)->andReturn([createEntity(InvoiceItem::class, ['type' => InvoiceItem::TYPE_DEPOSIT])]);
@@ -1339,7 +1485,7 @@ test('admin mark as paid credits client balance for a deposit invoice with custo
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -1374,7 +1520,7 @@ test('admin mark as paid credits client balance for a deposit invoice with a non
         ->with(Mockery::type(Invoice::class), false, false, true, null, Mockery::any())
         ->andReturn(true);
     $serviceMock->shouldReceive('isInvoiceTypeDeposit')
-        ->once()
+        ->atLeast()->once()
         ->with(Mockery::type(Invoice::class))
         ->andReturn(true);
     $serviceMock->shouldReceive('getTotalWithTax')
@@ -1405,6 +1551,13 @@ test('admin mark as paid credits client balance for a deposit invoice with a non
         ->andReturn(true);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(6)->andReturn($gatewayModel);
@@ -1418,7 +1571,7 @@ test('admin mark as paid credits client balance for a deposit invoice with a non
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -1426,6 +1579,10 @@ test('admin mark as paid credits client balance for a deposit invoice with a non
         }
     };
 
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
     $di = container();
     $di['em'] = $em;
     $di['mod_service'] = $di->protect(moduleService([
@@ -1449,13 +1606,15 @@ test('admin mark as paid credits only deposit lines on a mixed invoice', functio
         ->with(Mockery::type(Invoice::class), false, false, true, null, Mockery::any())
         ->andReturn(true);
     $serviceMock->shouldReceive('isInvoiceTypeDeposit')
-        ->once()
+        ->atLeast()->once()
         ->with(Mockery::type(Invoice::class))
         ->andReturn(true);
-    // Full invoice total covers both lines; only the deposit line is credited.
+    // Deposit portion derived as invoice total minus non-deposit lines so
+    // per-item rounding cannot drift it from what the client was shown.
     $serviceMock->shouldReceive('getTotalWithTax')
-        ->never()
-        ->with(Mockery::type(Invoice::class));
+        ->once()
+        ->with(Mockery::type(Invoice::class))
+        ->andReturn(25.00);
 
     $gatewayModel = createEntity(PayGateway::class, [
         'id' => 6,
@@ -1472,15 +1631,11 @@ test('admin mark as paid credits only deposit lines on a mixed invoice', functio
     $invoiceModel->status = Invoice::STATUS_UNPAID;
 
     $depositItem = createEntity(InvoiceItem::class, ['type' => InvoiceItem::TYPE_DEPOSIT]);
-    $otherItem = createEntity(InvoiceItem::class, ['type' => InvoiceItem::TYPE_CUSTOM]);
+    $otherItem = createEntity(InvoiceItem::class, ['type' => InvoiceItem::TYPE_CUSTOM, 'price' => 15.00, 'quantity' => 1]);
 
     $clientModel = createEntity(Client::class, ['id' => 20]);
 
     $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
-    $invoiceItemServiceMock->shouldReceive('getTotalWithTax')
-        ->once()
-        ->with($depositItem)
-        ->andReturn(10.00);
 
     $clientServiceMock = Mockery::mock(ClientService::class);
     $clientServiceMock->shouldReceive('addFunds')
@@ -1489,6 +1644,13 @@ test('admin mark as paid credits only deposit lines on a mixed invoice', functio
         ->andReturn(true);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(6)->andReturn($gatewayModel);
@@ -1502,7 +1664,7 @@ test('admin mark as paid credits only deposit lines on a mixed invoice', functio
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -1510,6 +1672,10 @@ test('admin mark as paid credits only deposit lines on a mixed invoice', functio
         }
     };
 
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
     $di = container();
     $di['em'] = $em;
     $di['mod_service'] = $di->protect(moduleService([
@@ -1536,7 +1702,7 @@ test('admin mark as paid threads the paid_at override into the payment transacti
             false,
             false,
             true,
-            Mockery::on(fn ($value): bool => $value instanceof DateTime && $value->format('Y-m-d') === '2024-05-06'),
+            Mockery::on(fn ($value): bool => $value instanceof DateTimeInterface && $value->format('Y-m-d') === '2024-05-06'),
             Mockery::any()
         )
         ->andReturn(true);
@@ -1564,6 +1730,13 @@ test('admin mark as paid threads the paid_at override into the payment transacti
     $invoiceModel->status = Invoice::STATUS_UNPAID;
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
@@ -1571,6 +1744,10 @@ test('admin mark as paid threads the paid_at override into the payment transacti
     $em->shouldNotReceive('persist');
     $em->shouldNotReceive('flush');
 
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
     $di = container();
     $di['em'] = $em;
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -1591,6 +1768,14 @@ test('admin mark as paid with custom gateway rejects transaction linked to anoth
         ->once()
         ->with(Mockery::type(Invoice::class))
         ->andReturn(42.50);
+    $serviceMock->shouldReceive('isInvoiceTypeDeposit')
+        ->atLeast()->once()
+        ->with(Mockery::type(Invoice::class))
+        ->andReturn(false);
+    $serviceMock->shouldReceive('getAmountPaid')
+        ->once()
+        ->with(Mockery::type(Invoice::class))
+        ->andReturn(0.0);
 
     $gatewayModel = createEntity(PayGateway::class, [
         'id' => 5,
@@ -1615,12 +1800,24 @@ test('admin mark as paid with custom gateway rejects transaction linked to anoth
         ->andReturn(20);
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
     $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
     $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactionRepo = Mockery::mock(TransactionRepository::class));
+
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
     $transactionRepo->shouldReceive('find')->once()->with(20)->andReturn($transactionModel);
     $em->shouldNotReceive('flush');
 
@@ -1634,7 +1831,7 @@ test('admin mark as paid with custom gateway rejects transaction linked to anoth
 
     expect(fn () => $serviceMock->markAsPaidByAdmin($invoiceModel, [
         'transactionId' => 'manual-reference-1',
-    ]))->toThrow(FOSSBilling\InformationException::class, 'Transaction ID is already associated with another invoice.');
+    ]))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Transaction ID is already associated with another invoice.');
 });
 
 test('markAsPaidByAdmin applies a payment date override', function (): void {
@@ -1646,7 +1843,7 @@ test('markAsPaidByAdmin applies a payment date override', function (): void {
             false,
             false,
             true,
-            Mockery::on(fn ($value): bool => $value instanceof DateTime && $value->format('Y-m-d H:i:s') === '2026-08-01 10:30:00'),
+            Mockery::on(fn ($value): bool => $value instanceof DateTimeInterface && $value->format('Y-m-d H:i:s') === '2026-08-01 10:30:00'),
             Mockery::any()
         )
         ->andReturn(true);
@@ -1669,6 +1866,13 @@ test('markAsPaidByAdmin applies a payment date override', function (): void {
     $invoiceModel->status = Invoice::STATUS_UNPAID;
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
@@ -1676,6 +1880,10 @@ test('markAsPaidByAdmin applies a payment date override', function (): void {
     $em->shouldNotReceive('persist');
     $em->shouldNotReceive('flush');
 
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->byDefault()->andReturn(0.0);
     $di = container();
     $di['em'] = $em;
 
@@ -1736,6 +1944,7 @@ test('markAsPaid records the paid journal inside the payment transaction', funct
             $journalPaidAt = [$inTransaction, $invoice->getPaidAt()?->format('Y-m-d')];
         });
 
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
     $di = container();
     $di['em'] = $em;
     $di['mod_service'] = $di->protect(moduleService([
@@ -1745,7 +1954,7 @@ test('markAsPaid records the paid journal inside the payment transaction', funct
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
 
-    expect($service->markAsPaid($invoice, true, false, true, new DateTime('2026-08-01 10:30:00')))->toBeTrue()
+    expect($service->markAsPaid($invoice, true, false, true, new DateTimeImmutable('2026-08-01 10:30:00')))->toBeTrue()
         // Recorded while the payment transaction was still open, carrying
         // the admin-supplied paid_at date rather than the payment time.
         ->and($journalPaidAt)->toBe([true, '2026-08-01']);
@@ -1753,6 +1962,7 @@ test('markAsPaid records the paid journal inside the payment transaction', funct
 
 test('issueInvoice still issues when the journal snapshot fails', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
     $serviceMock->shouldReceive('getNextInvoiceNumber')->once()->andReturn(42);
     // The snapshot build blows up; the swallowed journal must not fail the issuance.
     $serviceMock->shouldReceive('toApiArray')->andThrow(new RuntimeException('snapshot boom'));
@@ -1771,7 +1981,7 @@ test('issueInvoice still issues when the journal snapshot fails', function (): v
     $em->shouldReceive('flush')->atLeast()->once();
 
     $eventDispatcher = new class {
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             return $event;
         }
@@ -1792,6 +2002,7 @@ test('issueInvoice still issues when the journal snapshot fails', function (): v
         'email' => '',
     ]);
 
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
     $di = container();
     $di['em'] = $em;
     $di['event_dispatcher'] = $eventDispatcher;
@@ -1824,6 +2035,13 @@ test('markAsPaidByAdmin rejects an invalid payment date before any write', funct
     $invoiceModel->status = Invoice::STATUS_UNPAID;
 
     $em = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
     $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
     $em->shouldNotReceive('persist');
@@ -1835,7 +2053,7 @@ test('markAsPaidByAdmin rejects an invalid payment date before any write', funct
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->markAsPaidByAdmin($invoiceModel, ['paid_at' => 'not-a-date']))
-        ->toThrow(FOSSBilling\InformationException::class, 'Invalid date format for paid_at');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Invalid date format for paid_at');
 });
 
 test('validateAdminMarkAsPaidRequest requires a gateway when neither request nor invoice has one', function (): void {
@@ -1843,7 +2061,11 @@ test('validateAdminMarkAsPaidRequest requires a gateway when neither request nor
     $invoiceModel->status = Invoice::STATUS_UNPAID;
 
     $em = Mockery::mock(EntityManagerInterface::class);
-    $em->shouldNotReceive('getRepository');
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
+    $gatewayRepo->shouldReceive('findEnabledOrderedByIdDesc')->once()->andReturn([
+        createEntity(PayGateway::class, ['id' => 5, 'gateway' => 'Stripe', 'enabled' => true]),
+        createEntity(PayGateway::class, ['id' => 7, 'gateway' => 'PayPal', 'enabled' => true]),
+    ]);
 
     $di = container();
     $di['em'] = $em;
@@ -1852,7 +2074,49 @@ test('validateAdminMarkAsPaidRequest requires a gateway when neither request nor
     $service->setDi($di);
 
     expect(fn () => $service->validateAdminMarkAsPaidRequest([], $invoiceModel))
-        ->toThrow(FOSSBilling\InformationException::class, 'Payment gateway is required when marking an invoice as paid.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Payment gateway is required when marking an invoice as paid.');
+});
+
+test('validateAdminMarkAsPaidRequest falls back to the only enabled gateway', function (): void {
+    $gatewayModel = createEntity(PayGateway::class, [
+        'id' => 5,
+        'gateway' => 'PayPal',
+        'enabled' => true,
+    ]);
+
+    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel->status = Invoice::STATUS_UNPAID;
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
+    $gatewayRepo->shouldReceive('findEnabledOrderedByIdDesc')->once()->andReturn([$gatewayModel]);
+    $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
+
+    $di = container();
+    $di['em'] = $em;
+
+    $service = new Service();
+    $service->setDi($di);
+
+    expect($service->validateAdminMarkAsPaidRequest([], $invoiceModel))->toBe($gatewayModel);
+});
+
+test('validateAdminMarkAsPaidRequest requires a gateway when none is enabled', function (): void {
+    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel->status = Invoice::STATUS_UNPAID;
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
+    $gatewayRepo->shouldReceive('findEnabledOrderedByIdDesc')->once()->andReturn([]);
+
+    $di = container();
+    $di['em'] = $em;
+
+    $service = new Service();
+    $service->setDi($di);
+
+    expect(fn () => $service->validateAdminMarkAsPaidRequest([], $invoiceModel))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Payment gateway is required when marking an invoice as paid.');
 });
 
 test('validateAdminMarkAsPaidRequest rejects a disabled gateway', function (): void {
@@ -1876,7 +2140,7 @@ test('validateAdminMarkAsPaidRequest rejects a disabled gateway', function (): v
     $service->setDi($di);
 
     expect(fn () => $service->validateAdminMarkAsPaidRequest(['gateway_id' => 5], $invoiceModel))
-        ->toThrow(FOSSBilling\InformationException::class, 'Payment gateway is not enabled');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Payment gateway is not enabled');
 });
 
 test('validateAdminMarkAsPaidRequest accepts an explicit gateway for a gateway-less issued invoice', function (): void {
@@ -1923,6 +2187,13 @@ test('admin mark as paid creates no transaction when the invoice is canceled und
     $transactionServiceMock->shouldNotReceive('create');
 
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->byDefault()->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('fetchAllAssociative')->byDefault()->andReturn([]);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->byDefault()->andReturn(invoiceLockingRepository());
+    $em->shouldReceive('refresh')->byDefault();
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_CANCELED, 'issued' => true]));
     $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
@@ -1941,7 +2212,7 @@ test('admin mark as paid creates no transaction when the invoice is canceled und
     expect(fn () => $serviceMock->markAsPaidByAdmin($invoiceModel, [
         'gateway_id' => 5,
         'transactionId' => 'manual-reference-1',
-    ]))->toThrow(FOSSBilling\InformationException::class, 'canceled and cannot be marked as paid');
+    ]))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'canceled and cannot be marked as paid');
 });
 
 test('counts income', function (): void {
@@ -2045,6 +2316,132 @@ test('stays silent when base-currency values are unchanged', function (): void {
     expect($infoCalls)->toBe([]);
 });
 
+test('counts the refund without tax so income nets out on a refunded invoice', function (string $refund, array $lines, array $creditNotes, float $expectedIncome, float $expectedRefund, float $expectedRefundTax): void {
+    $service = new Service();
+
+    $makeLines = function (array $rows): array {
+        $items = [];
+        foreach ($rows as [$price, $taxed]) {
+            $item = new InvoiceItem();
+            $item->setPrice($price);
+            $item->setQuantity(1);
+            $item->setTaxed($taxed);
+            $items[] = $item;
+        }
+
+        return $items;
+    };
+
+    $invoice = setEntityId(new Invoice(), 30);
+    $invoice->setCurrency('USD');
+    $invoice->setTaxrate('20');
+    $invoice->setRefund($refund);
+
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('toBaseCurrency')->andReturnUsing(fn (string $code, float|int $amount): float => (float) $amount);
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->with(30)->andReturn($makeLines($lines));
+
+    $creditNoteEntities = [];
+    foreach ($creditNotes as $index => $creditLines) {
+        $creditNote = setEntityId(new Invoice(), 31 + $index);
+        $creditNote->setCurrency('USD');
+        $creditNote->setTaxrate('20');
+        $creditNote->setCreditNoteForInvoiceId(30);
+        $creditNoteEntities[] = $creditNote;
+        $invoiceItemRepo->shouldReceive('findByInvoiceId')->with(31 + $index)->andReturn($makeLines($creditLines));
+    }
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findBy')->with(['creditNoteForInvoiceId' => 30])->andReturn($creditNoteEntities);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService([
+        'currency' => $currencyService,
+        'invoice:invoiceitem' => new ServiceInvoiceItem(),
+    ]));
+
+    $service->setDi($di);
+    $service->countIncome($invoice);
+
+    expect((float) $invoice->getBaseIncome())->toBe($expectedIncome)
+        ->and((float) $invoice->getBaseRefund())->toBe($expectedRefund)
+        ->and((float) $invoice->getBaseRefundTax())->toBe($expectedRefundTax);
+})->with([
+    'full refund of a taxed line' => ['120.00', [['100.00', true]], [[['-100.00', true]]], 100.0, 100.0, 20.0],
+    'partial refund over two credit notes, taxed and untaxed lines' => ['110.00', [['100.00', true], ['50.00', false]], [[['-50.00', true]], [['-50.00', false]]], 150.0, 100.0, 10.0],
+    'full refund with a taxed discount' => ['78.00', [['90.00', false], ['-10.00', true]], [[['-90.00', false], ['10.00', true]]], 80.0, 80.0, -2.0],
+    'full refund of untaxed lines' => ['50.00', [['50.00', false]], [[['-50.00', false]]], 50.0, 50.0, 0.0],
+]);
+
+test('leaves refund tax unknown when prior refunds predate linked notes', function (string $refund, array $lines, array $creditNotes, float $expectedIncome, float $expectedRefund): void {
+    $service = new Service();
+
+    $makeLines = function (array $rows): array {
+        $items = [];
+        foreach ($rows as [$price, $taxed]) {
+            $item = new InvoiceItem();
+            $item->setPrice($price);
+            $item->setQuantity(1);
+            $item->setTaxed($taxed);
+            $items[] = $item;
+        }
+
+        return $items;
+    };
+
+    $invoice = setEntityId(new Invoice(), 30);
+    $invoice->setCurrency('USD');
+    $invoice->setTaxrate('20');
+    $invoice->setRefund($refund);
+    // A legacy row already carrying an unknown tax stays unknown on recount.
+    $invoice->setBaseRefund('60.00');
+    $invoice->setBaseRefundTax(null);
+
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('toBaseCurrency')->andReturnUsing(fn (string $code, float|int $amount): float => (float) $amount);
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->with(30)->andReturn($makeLines($lines));
+
+    $creditNoteEntities = [];
+    foreach ($creditNotes as $index => $creditLines) {
+        $creditNote = setEntityId(new Invoice(), 31 + $index);
+        $creditNote->setCurrency('USD');
+        $creditNote->setTaxrate('20');
+        $creditNote->setCreditNoteForInvoiceId(30);
+        $creditNoteEntities[] = $creditNote;
+        $invoiceItemRepo->shouldReceive('findByInvoiceId')->with(31 + $index)->andReturn($makeLines($creditLines));
+    }
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findBy')->with(['creditNoteForInvoiceId' => 30])->andReturn($creditNoteEntities);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService([
+        'currency' => $currencyService,
+        'invoice:invoiceitem' => new ServiceInvoiceItem(),
+    ]));
+
+    $service->setDi($di);
+    $service->countIncome($invoice);
+
+    expect((float) $invoice->getBaseIncome())->toBe($expectedIncome)
+        ->and((float) $invoice->getBaseRefund())->toBe($expectedRefund)
+        ->and($invoice->getBaseRefundTax())->toBeNull();
+})->with([
+    // No linked note establishes the tax: the gross base is kept, tax stays unknown.
+    'older refund with no linked credit note' => ['60.00', [['100.00', true]], [], 100.0, 60.0],
+    // A new linked refund on top of an unlinked legacy one: only the new note is
+    // covered, so the cumulative tax basis stays unresolved.
+    'new refund on top of an unlinked legacy refund' => ['180.00', [['150.00', true]], [[['-100.00', true]]], 150.0, 180.0],
+]);
+
 test('prepares invoice with undefined currency', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('setInvoiceDefaults')
@@ -2104,13 +2501,17 @@ test('prepares invoice with undefined currency', function (): void {
     expect($result->getCurrency())->toBe($defaultCurrencyCode);
 });
 
-test('prepareInvoice with instant issue reports issuance failures instead of returning a draft', function (): void {
+test('prepareInvoice with instant issue reports issuance failures instead of returning a draft', function (bool $throws): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('setInvoiceDefaults')->once();
     $serviceMock->shouldReceive('recordJournalEvent')->once();
-    $serviceMock->shouldReceive('issueInvoice')
-        ->once()
-        ->andThrow(new FOSSBilling\InformationException('Only unpaid draft invoices can be issued.'));
+    $message = $throws ? 'Only unpaid draft invoices can be issued.' : 'Invoice issuance was deferred because an order is awaiting recovery.';
+    $issue = $serviceMock->shouldReceive('issueInvoice')->once();
+    if ($throws) {
+        $issue->andThrow(new FOSSBilling\Core\Exception\InformationException($message));
+    } else {
+        $issue->andReturn(false);
+    }
 
     $clientModel = createEntity(Client::class, ['currency' => 'EUR']);
 
@@ -2128,12 +2529,12 @@ test('prepareInvoice with instant issue reports issuance failures instead of ret
     // The prepared draft persists, but the caller asked for an issued invoice:
     // the failure surfaces instead of a silent draft.
     expect(fn () => $serviceMock->prepareInvoice($clientModel, ['issue' => true]))
-        ->toThrow(FOSSBilling\InformationException::class, 'could not be issued');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'could not be issued');
     expect($logger->calls)->toContain([
         'method' => 'warning',
-        'params' => ['Instant issue of prepared invoice #{invoice_id} failed: {message}', ['invoice_id' => null, 'message' => 'Only unpaid draft invoices can be issued.']],
+        'params' => ['Instant issue of prepared invoice #{invoice_id} failed: {message}', ['invoice_id' => null, 'message' => $message]],
     ]);
-});
+})->with([false, true]);
 
 test('sets invoice defaults', function (): void {
     $service = new Service();
@@ -2244,11 +2645,12 @@ test('getNextInvoiceNumber throws when no number can be determined', function ()
     $service->setDi($di);
 
     expect(fn (): int => $service->getNextInvoiceNumber())
-        ->toThrow(FOSSBilling\Exception::class, 'Unable to determine the next invoice number');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Unable to determine the next invoice number');
 });
 
 test('issues an invoice', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
     $steps = [];
     $serviceMock->shouldReceive('tryPayWithCredits')
         ->once()
@@ -2271,7 +2673,7 @@ test('issues an invoice', function (): void {
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->steps[] = $event;
 
@@ -2351,7 +2753,7 @@ test('zero-total invoices skip payment and issue emails', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('toApiArray')
         ->andReturn(['id' => 20, 'total' => 0, 'status' => Invoice::STATUS_UNPAID]);
-    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->atLeast()->once();
+    $serviceMock->shouldNotReceive('extendInvoiceHashLifetime');
     $serviceMock->setDi($di);
 
     // Zero-total invoices have nothing to pay and nothing to announce.
@@ -2380,7 +2782,7 @@ test('issued invoices that are already paid skip the created email', function ()
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('toApiArray')
         ->andReturn(['id' => 21, 'total' => 50.0, 'status' => Invoice::STATUS_PAID, 'client' => ['id' => 3]]);
-    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
+    $serviceMock->shouldNotReceive('extendInvoiceHashLifetime');
     $serviceMock->setDi($di);
 
     // The client already paid (e.g. instant credit cover during issuance);
@@ -2388,7 +2790,7 @@ test('issued invoices that are already paid skip the created email', function ()
     $serviceMock->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(21));
 });
 
-test('typed invoice issue listener emails an unpaid invoice and extends its link', function (): void {
+test('typed invoice issue listener emails an unpaid invoice', function (): void {
     $invoice = createEntity(Invoice::class, ['id' => 14]);
     $invoiceData = ['id' => 14, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
 
@@ -2400,13 +2802,13 @@ test('typed invoice issue listener emails an unpaid invoice and extends its link
     $emailService = Mockery::mock(EmailService::class);
     $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
         && $email['code'] === 'mod_invoice_created'
-        && $email['invoice'] === $invoiceData));
+        && $email['invoice'] === $invoiceData))->andReturn(true);
 
     $service = Mockery::mock(Service::class)->makePartial();
     $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
     $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
     $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
-    $service->shouldReceive('extendInvoiceHashLifetime')->once()->with($invoice);
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
 
     $di = container();
     $di['em'] = $em;
@@ -2416,6 +2818,226 @@ test('typed invoice issue listener emails an unpaid invoice and extends its link
 
     $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(14));
 });
+
+test('created invoice email includes guest and authenticated routes', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 17]);
+    $invoice->setHashExpiresAt(new DateTimeImmutable('+1 hour'));
+    $invoiceData = ['id' => 17, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(17)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
+        && $email['code'] === 'mod_invoice_created'
+        && $email['invoice'] === $invoiceData
+        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
+
+    $url = Mockery::mock(FOSSBilling\Core\Url::class);
+    $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+    $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
+    $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(17));
+});
+
+test('editing an issued invoice does not bypass a held first notification', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 18, 'clientId' => 8]);
+    $invoice->setIssued(true)->setStatus(Invoice::STATUS_UNPAID)->setIssueNotificationState(2 | 8);
+    $invoice->setIssueNotificationNotBefore(new DateTimeImmutable('+1 hour'));
+    $invoiceData = ['id' => 18, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldNotReceive('sendTemplate');
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('toApiArray')->once()->with($invoice)->andReturn($invoiceData);
+    $service->shouldReceive('extendInvoiceHashLifetime')->once()->with($invoice);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    (new ReflectionMethod($service, 'resendUpdatedInvoice'))->invoke($service, $invoice);
+
+    expect($invoice->getIssueNotificationState())->toBe(2 | 8);
+});
+
+test('expired invoice link is rotated for the created email', function (): void {
+    $oldHash = str_repeat('c', 40);
+    $invoice = createEntity(Invoice::class, ['id' => 15]);
+    $invoice->setHash($oldHash)->setHashExpiresAt(new DateTimeImmutable('-1 day'));
+    $invoiceData = ['id' => 15, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(15)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+    $em->shouldReceive('persist')->once()->with($invoice);
+    $em->shouldReceive('flush')->once();
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once()->with(Mockery::on(static fn (array $email): bool => $email['to_client'] === 8
+        && $email['code'] === 'mod_invoice_created'
+        && $email['invoice']['hash'] !== $oldHash
+        && $email['invoice_url'] === 'https://billing.example/invoice'))->andReturn(true);
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn('30');
+
+    $url = Mockery::mock(FOSSBilling\Core\Url::class);
+    $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturnUsing(function () use ($invoice, $invoiceData): array {
+        $invoiceData['hash'] = $invoice->getHash();
+
+        return $invoiceData;
+    });
+    $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
+    $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService, 'system' => $systemService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(15));
+
+    expect($invoice->getHash())->not->toBe($oldHash);
+});
+
+test('expired invoice notice stays unqueued when the link policy cannot be read', function (): void {
+    $oldHash = str_repeat('d', 40);
+    $oldExpiry = new DateTimeImmutable('-1 day');
+    $invoice = createEntity(Invoice::class, ['id' => 19]);
+    $invoice->setHash($oldHash)->setHashExpiresAt($oldExpiry);
+    $invoiceData = ['id' => 19, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(19)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+    $em->shouldNotReceive('persist');
+    $em->shouldNotReceive('flush');
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldNotReceive('sendTemplate');
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andThrow(new RuntimeException('settings unavailable'));
+
+    $url = Mockery::mock(FOSSBilling\Core\Url::class);
+    $url->shouldNotReceive('link');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+    $service->shouldNotReceive('withBillingRecipient');
+    $service->shouldNotReceive('getInvoicePdfAttachment');
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService, 'system' => $systemService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(19));
+
+    expect($invoice->getHash())->toBe($oldHash)
+        ->and($invoice->getHashExpiresAt()?->format('Y-m-d H:i:s'))->toBe($oldExpiry->format('Y-m-d H:i:s'));
+});
+
+test('expired invoice link rotation is rolled back when no message is queued', function (): void {
+    $oldHash = str_repeat('e', 40);
+    $oldExpiry = new DateTimeImmutable('-1 day');
+    $invoice = createEntity(Invoice::class, ['id' => 20]);
+    $invoice->setHash($oldHash)->setHashExpiresAt($oldExpiry);
+    $invoiceData = ['id' => 20, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(20)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+    $em->shouldReceive('isOpen')->once()->andReturnTrue();
+    $em->shouldReceive('flush')->once();
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once()->andReturn(false);
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn('30');
+
+    $url = Mockery::mock(FOSSBilling\Core\Url::class);
+    $url->shouldReceive('link')->once()->with('invoice')->andReturn('https://billing.example/invoice');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+    $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
+    $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService, 'system' => $systemService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(20));
+
+    expect($invoice->getHash())->toBe($oldHash)
+        ->and($invoice->getHashExpiresAt()?->format('Y-m-d H:i:s'))->toBe($oldExpiry->format('Y-m-d H:i:s'));
+});
+
+test('created invoice email respects or bypasses the held deadline by event flag', function (bool $ignoreNotBefore): void {
+    $invoice = createEntity(Invoice::class, ['id' => 16]);
+    $invoice->setIssueNotificationNotBefore((new DateTimeImmutable())->modify('+1 hour'));
+    $invoiceData = ['id' => 16, 'total' => 25.0, 'status' => Invoice::STATUS_UNPAID, 'client' => ['id' => 8]];
+
+    $invoiceRepository = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepository->shouldReceive('find')->once()->with(16)->andReturn($invoice);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->once()->with(Invoice::class)->andReturn($invoiceRepository);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $service = Mockery::mock(Service::class)->makePartial();
+    if ($ignoreNotBefore) {
+        $emailService->shouldReceive('sendTemplate')->once()->andReturn(true);
+        $service->shouldReceive('toApiArray')->once()->with($invoice, true, null, true)->andReturn($invoiceData);
+        $service->shouldReceive('withBillingRecipient')->once()->andReturnUsing(static fn (array $email): array => $email);
+        $service->shouldReceive('getInvoicePdfAttachment')->once()->with($invoice)->andReturnNull();
+    } else {
+        $emailService->shouldNotReceive('sendTemplate');
+        $service->shouldNotReceive('toApiArray');
+    }
+    $service->shouldNotReceive('extendInvoiceHashLifetime');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService(['email' => $emailService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $service->sendIssuedInvoiceEmail(new AfterAdminInvoiceIssueEvent(16, false, false, false, $ignoreNotBefore));
+})->with([
+    'held' => [false],
+    'released' => [true],
+]);
 
 test('gets total with tax', function (): void {
     $service = new Service();
@@ -2457,7 +3079,7 @@ test('pays a zero-total invoice without recording a balance transaction', functi
     $di = container();
     $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository());
     $di['em']->shouldNotReceive('flush');
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeTrue();
@@ -2493,7 +3115,7 @@ test('records a balance transaction for a one-cent invoice', function (): void {
             && $balance->getAmount() === '-0.01')
     );
     $di['em']->shouldReceive('flush')->once();
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeTrue();
@@ -2530,7 +3152,7 @@ test('pays an invoice with credits and records a balance transaction', function 
             && $balance->getAmount() === '-50')
     );
     $di['em']->shouldReceive('flush')->once();
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeTrue();
@@ -2559,7 +3181,7 @@ test('locks the invoice before checking the client balance', function (): void {
     // The paid journal row is written by markAsPaid() inside the credit transaction, not here.
     $service->shouldNotReceive('recordJournalEvent');
 
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeTrue();
@@ -2583,7 +3205,7 @@ test('does not deduct credits when the invoice was paid concurrently before the 
     $di['em']->getRepository(Invoice::class)->shouldReceive('lockAndGetState')->with(10)
         ->andReturn(['status' => Invoice::STATUS_PAID, 'issued' => true]);
     $di['em']->shouldNotReceive('persist');
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeFalse();
@@ -2608,7 +3230,7 @@ test('does not deduct credits when the locked balance is insufficient', function
     $di['em']->getRepository(Invoice::class)->shouldReceive('lockAndGetState')->with(10)
         ->andReturn(['status' => Invoice::STATUS_UNPAID, 'issued' => true]);
     $di['em']->shouldNotReceive('persist');
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeFalse();
@@ -2644,7 +3266,7 @@ test('pays a fully funded invoice despite floating-point rounding dust', functio
             && round((float) $balance->getAmount(), 2) === -0.30)
     );
     $di['em']->shouldReceive('flush')->once();
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeTrue();
@@ -2668,7 +3290,7 @@ test('does not pay a one-cent invoice with a zero credit balance', function (): 
     $di['em']->getRepository(Invoice::class)->shouldReceive('lockAndGetState')->with(10)
         ->andReturn(['status' => Invoice::STATUS_UNPAID, 'issued' => true]);
     $di['em']->shouldNotReceive('persist');
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $balanceService);
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
     $service->setDi($di);
 
     expect($service->tryPayWithCredits($invoice))->toBeFalse();
@@ -2739,7 +3361,7 @@ test('refunds invoice with negative invoice logic', function (): void {
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -2853,7 +3475,7 @@ test('refunds invoice with credit note logic and reserved numbering', function (
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -2992,7 +3614,7 @@ test('refundInvoice keeps the refund successful when notification delivery fails
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -3056,7 +3678,7 @@ test('refundInvoice in manual mode records an offline refund document', function
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -3101,7 +3723,16 @@ test('refundInvoice in manual mode records an offline refund document', function
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $creditNote = null;
     $journalStatements = [];
-    $journalConnection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $journalConnection = Mockery::mock(Connection::class);
+    $journalConnection->shouldReceive('fetchAssociative')->byDefault()->andReturn(false);
+    $journalConnection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $journalConnection->shouldReceive('getDatabasePlatform')
+        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+    $journalConnection->shouldReceive('fetchOne')
+        ->andReturn(1);
+    $journalConnection->shouldReceive('executeStatement')
+        ->with('SELECT RELEASE_LOCK(:name)', Mockery::any())
+        ->andReturn(1);
     $journalConnection->shouldReceive('transactional')
         ->atLeast()->once()
         ->andReturnUsing(function (callable $callback) use ($journalConnection, &$journalStatements): void {
@@ -3186,7 +3817,7 @@ test('refundInvoice refuses invoices that are not paid', function (): void {
         $service->setDi($di);
 
         expect(fn () => $service->refundInvoice($invoice))
-            ->toThrow(FOSSBilling\InformationException::class, 'Only paid invoices can be refunded');
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only paid invoices can be refunded');
     }
 });
 
@@ -3231,7 +3862,7 @@ test('updates an invoice', function (): void {
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -3290,7 +3921,7 @@ test('removes an invoice', function (): void {
 
     $invoiceItemModel = createEntity(InvoiceItem::class, []);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('executeStatement')
         ->atLeast()->once();
     [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
@@ -3324,6 +3955,122 @@ test('removes an invoice', function (): void {
     expect($result)->toBeTrue();
 });
 
+test('rmInvoice keeps an unpaid invoice a paid linked order still points at', function (bool $issued): void {
+    $service = new Service();
+    $invoiceModel = createEntity(Invoice::class);
+    setEntityId($invoiceModel, 55);
+    $invoiceModel->setStatus(Invoice::STATUS_UNPAID);
+    $invoiceModel->setIssued($issued);
+
+    [$em] = invoiceItemEmAndRepo();
+
+    $connection = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $connection->shouldReceive('fetchFirstColumn')
+        ->once()
+        ->globally()->ordered()
+        ->withArgs(fn (string $sql, array $params): bool => str_contains($sql, 'unpaid_invoice_id') && $params === ['invoice_id' => 55])
+        ->andReturn([7, 8]);
+    $em->shouldReceive('getConnection')->andReturn($connection);
+    $systemService = Mockery::mock(SystemService::class);
+    if ($issued) {
+        $systemService->shouldReceive('getParamValue')->once()->globally()->ordered()->with('invoice_immutability', null)->andReturn('relaxed');
+    }
+
+    // The second linked order is the one with money against it; the check must
+    // look past the first, and the refusal must stop the removal outright.
+    $orderRepository = Mockery::mock(OrderRepository::class);
+    $orderRepository->shouldReceive('hasPaidInvoiceItem')->once()->globally()->ordered()->with(7)->andReturn(false);
+    $orderRepository->shouldReceive('hasPaidInvoiceItem')->once()->globally()->ordered()->with(8)->andReturn(true);
+    $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepository);
+
+    $em->shouldNotReceive('remove');
+    $em->shouldNotReceive('flush');
+    // The guard runs before any deletion effect: the unpaid_invoice_id links
+    // and the journal must be untouched, not just the ORM removals.
+    $connection->shouldNotReceive('executeStatement');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService(['system' => $systemService]));
+
+    $service->setDi($di);
+
+    expect($service->rmInvoice($invoiceModel, true, false, true))->toBeFalse();
+})->with(['unissued draft' => false, 'issued invoice in relaxed mode' => true]);
+
+test('rmInvoice distinguishes invoice-wide and order-specific cutoff refusals', function (?string $dueAt, string $orderCreatedAt, ?bool $expected): void {
+    $invoice = createEntity(Invoice::class, ['id' => 55, 'status' => Invoice::STATUS_UNPAID]);
+    $invoice->setDueAt(new DateTimeImmutable('2026-01-01'));
+
+    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $connection->executeStatement('CREATE TABLE invoice (id INTEGER PRIMARY KEY, status TEXT, due_at TEXT)');
+    $connection->executeStatement('CREATE TABLE client_order (id INTEGER PRIMARY KEY, unpaid_invoice_id INTEGER, status TEXT, created_at TEXT)');
+    $connection->insert('invoice', ['id' => 55, 'status' => Invoice::STATUS_UNPAID, 'due_at' => $dueAt]);
+    $connection->insert('client_order', ['id' => 7, 'unpaid_invoice_id' => 55, 'status' => Order::STATUS_PENDING_SETUP, 'created_at' => $orderCreatedAt]);
+
+    [$em] = invoiceItemEmAndRepo();
+    $em->shouldReceive('getConnection')->andReturn($connection);
+    $em->shouldReceive('refresh')->once()->with($invoice, Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE)->andReturnUsing(static function (Invoice $invoice) use ($dueAt): void {
+        $invoice->setDueAt($dueAt === null ? null : new DateTimeImmutable($dueAt));
+    });
+    $em->shouldNotReceive('remove', 'flush');
+
+    $di = container();
+    $di['em'] = $em;
+    $service = new Service();
+    $service->setDi($di);
+
+    $detachedOrderIds = null;
+    $staleOrder = ['id' => 7, 'cutoff' => new DateTimeImmutable('2026-02-01')];
+    expect($service->deleteInvoiceByAdmin($invoice, true, $detachedOrderIds, $staleOrder))->toBe($expected)
+        ->and($detachedOrderIds)->toBeNull()
+        ->and($connection->fetchOne('SELECT unpaid_invoice_id FROM client_order WHERE id = 7'))->toBe(55);
+})->with([
+    'due date extended' => ['2026-02-02 00:00:00', '2026-01-01 00:00:00', false],
+    'due date removed and order is recent' => [null, '2026-02-02 00:00:00', null],
+]);
+
+test('rmInvoice deletes a draft when no linked order has a paid item', function (): void {
+    $service = new Service();
+    $invoiceModel = createEntity(Invoice::class);
+    setEntityId($invoiceModel, 55);
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+
+    $connection = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $connection->shouldReceive('fetchFirstColumn')->once()->andReturn([7]);
+    $connection->shouldReceive('fetchOne')->once()->withArgs(fn (string $sql, array $params): bool => str_contains($sql, 'COALESCE(i.due_at, o.created_at) < :cutoff')
+        && $params['order_id'] === 7 && $params['cutoff'] === '2026-02-01 00:00:00')->andReturn(1);
+    $connection->shouldReceive('executeStatement')->atLeast()->once();
+    $em->shouldReceive('getConnection')->andReturn($connection);
+
+    $orderRepository = Mockery::mock(OrderRepository::class);
+    $orderRepository->shouldReceive('hasPaidInvoiceItem')->once()->with(7)->andReturn(false);
+    $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepository);
+
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->atLeast()->once()->andReturn([]);
+    $em->shouldReceive('remove')->atLeast()->once();
+    $em->shouldReceive('flush')->atLeast()->once();
+
+    $transactionRepo = Mockery::mock(TransactionRepository::class);
+    $transactionRepo->shouldReceive('detachFromInvoice')->once()->with(55, false);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactionRepo);
+
+    $journalRepo = Mockery::mock(InvoiceEventRepository::class);
+    $journalRepo->shouldReceive('deleteByInvoiceId')->once()->with(55);
+    $em->shouldReceive('getRepository')->with(InvoiceEvent::class)->andReturn($journalRepo);
+
+    $di = container();
+    $di['em'] = $em;
+
+    $service->setDi($di);
+
+    $detachedOrderIds = null;
+    $staleOrder = ['id' => 7, 'cutoff' => new DateTimeImmutable('2026-02-01')];
+    expect($service->rmInvoice($invoiceModel, true, false, true, $detachedOrderIds, $staleOrder))->toBeTrue()
+        ->and($detachedOrderIds)->toBe([7]);
+});
+
 test('removing an issued invoice keeps its journal as the audit trail', function (): void {
     $service = new Service();
     $invoiceModel = createEntity(Invoice::class);
@@ -3332,7 +4079,7 @@ test('removing an issued invoice keeps its journal as the audit trail', function
 
     $invoiceItemModel = createEntity(InvoiceItem::class, []);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('executeStatement')
         ->atLeast()->once();
     [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
@@ -3402,14 +4149,15 @@ test('rmByClient erases invoices in any state, bypassing deletion guards', funct
 test('deletes invoice by admin', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('rmInvoice')
-        ->once();
+        ->once()
+        ->andReturn(true);
 
     $invoiceModel = createEntity(Invoice::class);
 
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -3450,7 +4198,7 @@ test('renews an invoice', function (): void {
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -3503,6 +4251,10 @@ test('processes batch pay with credits', function (): void {
     $invoiceRepo = $di['em']->getRepository(Invoice::class);
     $invoiceRepo->shouldReceive('findBy')
         ->andReturn([$invoiceModel, $failingModel, $skippedModel]);
+    $invoiceRepo->shouldReceive('find')->with(1)->andReturn($invoiceModel);
+    $invoiceRepo->shouldReceive('find')->with(2)->andReturn($failingModel);
+    $invoiceRepo->shouldReceive('find')->with(3)->andReturn($skippedModel);
+    $di['em']->shouldReceive('isOpen')->andReturn(true);
     $logger = new Tests\Helpers\TestLogger();
     $di['logger'] = $logger;
 
@@ -3565,7 +4317,7 @@ test('pay with credits reports failure instead of claiming success', function ()
     expect($result)->toBeFalse()
         ->and($logger->calls)->toContain([
             'method' => 'warning',
-            'params' => ['Could not cover invoice #{id} with client credits: insufficient balance, or the invoice is unissued or already paid.', ['id' => 1]],
+            'params' => ['Could not cover invoice #{id} with client credits: insufficient balance, or the invoice is unissued, already paid, or awaiting order deletion recovery.', ['id' => 1]],
         ]);
 });
 
@@ -3578,6 +4330,7 @@ test('returns existing invoice when generating for order with unpaid invoice', f
     $invoiceModel->status = Invoice::STATUS_UNPAID;
 
     $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
     $invoiceRepo = $di['em']->getRepository(Invoice::class);
     $invoiceRepo->shouldReceive('find')
         ->with(2)
@@ -3617,6 +4370,7 @@ test('clears stale paid invoice reference when generating for order', function (
         ->once();
 
     $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
     $invoiceRepo = $di['em']->getRepository(Invoice::class);
     $invoiceRepo->shouldReceive('find')
         ->with(2)
@@ -3657,6 +4411,7 @@ test('generates invoice for order', function (): void {
         ->atLeast()->once();
 
     $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
     $di['em']->shouldReceive('persist')->atLeast()->once();
     $di['em']->shouldReceive('flush')->atLeast()->once();
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $invoiceItemServiceMock);
@@ -3699,6 +4454,7 @@ test('generates invoice for active order using the order price, not the product 
         ->once();
 
     $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
     $di['em']->shouldReceive('persist')->atLeast()->once();
     $di['em']->shouldReceive('flush')->atLeast()->once();
     $di['mod_service'] = $di->protect(function (string $module) use ($productService, $invoiceItemServiceMock): Mockery\MockInterface {
@@ -3728,7 +4484,7 @@ test('generates domain renewal invoice with renewal title containing the domain'
         'price' => 25,
         'quantity' => 1,
         'title' => 'Domain registration (example.com)',
-        'config' => json_encode($orderConfig),
+        'config' => $orderConfig,
     ]);
 
     $product = Mockery::mock(Product::class)->makePartial();
@@ -3741,10 +4497,15 @@ test('generates domain renewal invoice with renewal title containing the domain'
         ->andReturn('Domain renewal (example.com)');
 
     $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('hasFreeDomainRenewal')->byDefault()->andReturnFalse();
     $productService->shouldReceive('findProductById')
         ->with(5)
         ->once()
         ->andReturn($product);
+    $productService->shouldReceive('getDomainRenewalConfig')
+        ->with($orderModel)
+        ->once()
+        ->andReturn($orderConfig);
     $productService->shouldReceive('getProductRenewalLineConfig')
         ->with($product, $orderConfig)
         ->once()
@@ -3753,6 +4514,10 @@ test('generates domain renewal invoice with renewal title containing the domain'
         ->with($product)
         ->once()
         ->andReturn($domainService);
+    $productService->shouldReceive('hasFreeDomainRenewal')
+        ->once()
+        ->andReturn(false);
+    $productService->shouldReceive('isFreeDomainRenewalOffered')->once()->andReturn(false);
 
     $currencyServiceMock = Mockery::mock(CurrencyService::class);
     $currencyRepository = Mockery::mock(CurrencyRepository::class);
@@ -3765,6 +4530,89 @@ test('generates domain renewal invoice with renewal title containing the domain'
         ->once();
 
     $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
+    $di['em']->shouldReceive('persist')->atLeast()->once();
+    $di['em']->shouldReceive('flush')->atLeast()->once();
+    $di['mod_service'] = $di->protect(function (string $module, ?string $sub = null) use ($productService, $currencyServiceMock, $invoiceItemServiceMock): Mockery\MockInterface {
+        if ($module === 'Product') {
+            return $productService;
+        }
+
+        if ($module === 'Currency') {
+            return $currencyServiceMock;
+        }
+
+        return $invoiceItemServiceMock;
+    });
+
+    $serviceMock->setDi($di);
+    $result = $serviceMock->generateForOrder($orderModel);
+    expect($result)->toBeInstanceOf(Invoice::class);
+});
+
+test('bills a domain renewal for the order period, not the period in its config', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('setInvoiceDefaults')
+        ->once();
+
+    $orderConfig = ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com', 'period' => '1Y'];
+    $orderModel = createEntity(Order::class, [
+        'client_id' => 1,
+        'status' => Order::STATUS_ACTIVE,
+        'productId' => 5,
+        'currency' => 'USD',
+        'price' => 25,
+        'quantity' => 1,
+        'period' => '2Y',
+        'title' => 'Domain registration (example.com)',
+        'config' => $orderConfig,
+    ]);
+
+    $product = Mockery::mock(Product::class)->makePartial();
+    $product->shouldReceive('getType')->andReturn(ProductService::DOMAIN);
+
+    $domainService = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $domainService->shouldReceive('getRenewalTitle')
+        ->with(Mockery::type('array'))
+        ->once()
+        ->andReturn('Domain renewal (example.com)');
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('hasFreeDomainRenewal')->byDefault()->andReturnFalse();
+    $productService->shouldReceive('findProductById')
+        ->with(5)
+        ->once()
+        ->andReturn($product);
+    $renewalConfig = ['period' => '2Y'] + $orderConfig;
+    $productService->shouldReceive('getDomainRenewalConfig')
+        ->with($orderModel)
+        ->once()
+        ->andReturn($renewalConfig);
+    $productService->shouldReceive('getProductRenewalLineConfig')
+        ->with($product, $renewalConfig)
+        ->once()
+        ->andReturn(['price' => 12.0, 'quantity' => 2]);
+    $productService->shouldReceive('getProductModuleService')
+        ->with($product)
+        ->once()
+        ->andReturn($domainService);
+    $productService->shouldReceive('hasFreeDomainRenewal')
+        ->once()
+        ->andReturn(false);
+    $productService->shouldReceive('isFreeDomainRenewalOffered')->once()->andReturn(false);
+
+    $currencyServiceMock = Mockery::mock(CurrencyService::class);
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('getRateByCode')->with('USD')->andReturn(1.0);
+    $currencyServiceMock->shouldReceive('getCurrencyRepository')->andReturn($currencyRepository);
+
+    $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
+    $invoiceItemServiceMock->shouldReceive('generateFromOrder')
+        ->with(Mockery::type(Invoice::class), $orderModel, InvoiceItem::TASK_RENEW, 12.0, Mockery::on(fn ($line): bool => ($line['quantity'] ?? null) === 2), true)
+        ->once();
+
+    $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
     $di['em']->shouldReceive('persist')->atLeast()->once();
     $di['em']->shouldReceive('flush')->atLeast()->once();
     $di['mod_service'] = $di->protect(function (string $module, ?string $sub = null) use ($productService, $currencyServiceMock, $invoiceItemServiceMock): Mockery\MockInterface {
@@ -3803,6 +4651,7 @@ test('generates invoice for zero amount order', function (): void {
         ->atLeast()->once();
 
     $di = container();
+    $di['em']->shouldReceive('contains')->byDefault()->with(Mockery::type(Order::class))->andReturn(true);
     $di['em']->shouldReceive('persist')->atLeast()->once();
     $di['em']->shouldReceive('flush')->atLeast()->once();
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $invoiceItemServiceMock);
@@ -3813,11 +4662,84 @@ test('generates invoice for zero amount order', function (): void {
 });
 
 test('throws exception when generating invoice for negative amount order', function (): void {
-    $service = new Service();
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('resetEntityManager')->once();
     $clientOrder = createEntity(Order::class, ['price' => -1, 'quantity' => 1]);
+    $di = container();
+    $di['em']->shouldReceive('contains')->with($clientOrder)->andReturn(true);
+    $service->setDi($di);
 
     expect(fn (): Invoice => $service->generateForOrder($clientOrder))
-        ->toThrow(FOSSBilling\Exception::class, 'Invoices are not generated for negative amount orders.');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Invoices are not generated for negative amount orders.');
+});
+
+test('renewal generation requests deferred email only from cron', function (bool $isCron): void {
+    $order = createEntity(Order::class, ['id' => 1, 'client_id' => 7]);
+    $invoiceModel = createEntity(Invoice::class);
+    $subscriptionService = Mockery::mock(ServiceSubscription::class);
+
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1]]);
+
+    $orderRepoMock = Mockery::mock(OrderRepository::class);
+    $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$order]);
+    $orderRepoMock->shouldReceive('find')->andReturn($order);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->once()->with($order)->andReturn(false);
+    $serviceMock->shouldReceive('generateForOrder')->once()->with($order, null, true, false, Mockery::type('string'))->andReturn($invoiceModel);
+    $serviceMock->shouldReceive('issueInvoice')->once()->with($invoiceModel, Mockery::on(
+        fn (array $data): bool => $data['defer_renewal_notification'] === $isCron
+            && !array_key_exists('issue_notification_not_before', $data)
+    ))->andReturnTrue();
+    $serviceMock->shouldNotReceive('getRenewalInvoiceNotificationNotBefore');
+
+    $di = container();
+    $di['is_cron'] = $isCron;
+    $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
+    $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
+        ['Order', ''] => $orderService,
+        ['Invoice', 'Subscription'] => $subscriptionService,
+        default => throw new RuntimeException("Unexpected service: {$name}/{$sub}"),
+    });
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+    expect($serviceMock->generateInvoicesForExpiringOrders())->toBeTrue();
+})->with([
+    'cron' => [true],
+    'non-cron' => [false],
+]);
+
+test('renewal draft retries defer only the created email before send time', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 5]);
+
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('fetchFirstColumn')->once()->andReturn([5]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->once()->with(5)->andReturn($invoice);
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getSoonExpiringActiveOrders')->once()->andReturn([]);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('issueInvoice')->once()->with($invoice, Mockery::on(
+        fn (array $data): bool => $data['defer_renewal_notification'] === true
+            && !array_key_exists('issue_notification_not_before', $data)
+    ))->andReturnTrue();
+    $serviceMock->shouldNotReceive('getRenewalInvoiceNotificationNotBefore');
+
+    $di = container();
+    $di['is_cron'] = true;
+    $di['em']->shouldReceive('getConnection')->andReturn($connection);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $di['mod_service'] = $di->protect(fn ($name) => match ($name) {
+        'Order' => $orderService,
+        default => throw new RuntimeException("Unexpected service: {$name}"),
+    });
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+    expect($serviceMock->generateInvoicesForExpiringOrders())->toBeTrue();
 });
 
 test('returns true when no expiring orders found', function (): void {
@@ -3857,7 +4779,7 @@ test('batch activation continues past an item failure while the manager stays op
         ->twice()
         ->andReturn($first, $second);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
         ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
     $connection->shouldReceive('transactional')
@@ -3912,8 +4834,12 @@ test('generates invoices for expiring orders', function (): void {
     $orderRepoMock->shouldReceive('findBy')
         ->atLeast()->once()
         ->andReturn([$clientOrder]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$clientOrder], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $di = container();
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->andReturn($invoiceModel);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderService);
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -3991,21 +4917,25 @@ test('renewal batch merges mergeable orders sharing a bucket into one invoice', 
     $invoiceModel = createEntity(Invoice::class);
 
     $subscriptionService = Mockery::mock(ServiceSubscription::class);
-    $subscriptionService->shouldReceive('hasActiveSubscriptionForOrder')->twice()->andReturn(false);
+    $subscriptionService->shouldReceive('hasUncanceledSubscriptionForOrder')->twice()->andReturn(false);
 
     $orderService = Mockery::mock(OrderService::class);
     $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1], ['id' => 2]]);
 
     $orderRepoMock = Mockery::mock(OrderRepository::class);
     $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$first, $second]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$first, $second], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->twice()->andReturn(true);
-    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second])->andReturn($invoiceModel);
+    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second], true, Mockery::type('string'))->andReturn($invoiceModel);
     $serviceMock->shouldReceive('issueInvoice')->once();
     $serviceMock->shouldNotReceive('generateForOrder');
 
     $di = container();
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->andReturn($invoiceModel);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
     $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
         ['Order', ''] => $orderService,
@@ -4023,21 +4953,25 @@ test('renewal batch keeps subscription-backed orders on the single-invoice path'
     $invoiceModel = createEntity(Invoice::class);
 
     $subscriptionService = Mockery::mock(ServiceSubscription::class);
-    $subscriptionService->shouldReceive('hasActiveSubscriptionForOrder')->once()->with($order)->andReturn(true);
+    $subscriptionService->shouldReceive('hasUncanceledSubscriptionForOrder')->once()->with($order)->andReturn(true);
 
     $orderService = Mockery::mock(OrderService::class);
     $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1]]);
 
     $orderRepoMock = Mockery::mock(OrderRepository::class);
     $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$order]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$order], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->once()->with($order)->andReturn(true);
-    $serviceMock->shouldReceive('generateForOrder')->once()->with($order)->andReturn($invoiceModel);
+    $serviceMock->shouldReceive('generateForOrder')->once()->with($order, null, true, false, Mockery::type('string'))->andReturn($invoiceModel);
     $serviceMock->shouldReceive('issueInvoice')->once();
     $serviceMock->shouldNotReceive('generateMergedInvoiceForOrders');
 
     $di = container();
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->andReturn($invoiceModel);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
     $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
         ['Order', ''] => $orderService,
@@ -4056,13 +4990,14 @@ test('renewal batch invoices different billing periods separately', function ():
     $invoiceModel = createEntity(Invoice::class);
 
     $subscriptionService = Mockery::mock(ServiceSubscription::class);
-    $subscriptionService->shouldReceive('hasActiveSubscriptionForOrder')->twice()->andReturn(false);
+    $subscriptionService->shouldReceive('hasUncanceledSubscriptionForOrder')->twice()->andReturn(false);
 
     $orderService = Mockery::mock(OrderService::class);
     $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1], ['id' => 2]]);
 
     $orderRepoMock = Mockery::mock(OrderRepository::class);
     $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$monthly, $yearly]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$monthly, $yearly], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->twice()->andReturn(true);
@@ -4071,6 +5006,9 @@ test('renewal batch invoices different billing periods separately', function ():
     $serviceMock->shouldNotReceive('generateMergedInvoiceForOrders');
 
     $di = container();
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->andReturn($invoiceModel);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
     $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
         ['Order', ''] => $orderService,
@@ -4089,21 +5027,25 @@ test('renewal batch retries each order singly when merged generation fails', fun
     $invoiceModel = createEntity(Invoice::class);
 
     $subscriptionService = Mockery::mock(ServiceSubscription::class);
-    $subscriptionService->shouldReceive('hasActiveSubscriptionForOrder')->twice()->andReturn(false);
+    $subscriptionService->shouldReceive('hasUncanceledSubscriptionForOrder')->twice()->andReturn(false);
 
     $orderService = Mockery::mock(OrderService::class);
     $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1], ['id' => 2]]);
 
     $orderRepoMock = Mockery::mock(OrderRepository::class);
     $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$first, $second]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$first, $second], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->twice()->andReturn(true);
-    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second])->andThrow(new Exception('second order has no rate'));
+    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second], true, Mockery::type('string'))->andThrow(new Exception('second order has no rate'));
     $serviceMock->shouldReceive('generateForOrder')->twice()->andReturn($invoiceModel);
     $serviceMock->shouldReceive('issueInvoice')->twice();
 
     $di = container();
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->andReturn($invoiceModel);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
     $di['em']->shouldReceive('isOpen')->andReturn(true);
     $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
@@ -4122,17 +5064,18 @@ test('renewal batch resets the manager and stops when merged generation closes i
     $second = createEntity(Order::class, ['id' => 2, 'client_id' => 7]);
 
     $subscriptionService = Mockery::mock(ServiceSubscription::class);
-    $subscriptionService->shouldReceive('hasActiveSubscriptionForOrder')->twice()->andReturn(false);
+    $subscriptionService->shouldReceive('hasUncanceledSubscriptionForOrder')->twice()->andReturn(false);
 
     $orderService = Mockery::mock(OrderService::class);
     $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1], ['id' => 2]]);
 
     $orderRepoMock = Mockery::mock(OrderRepository::class);
     $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$first, $second]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$first, $second], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->twice()->andReturn(true);
-    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second])->andThrow(new Exception('flush failed'));
+    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second], true, Mockery::type('string'))->andThrow(new Exception('flush failed'));
     $serviceMock->shouldReceive('resetEntityManager')->once();
     $serviceMock->shouldNotReceive('generateForOrder', 'issueInvoice');
 
@@ -4156,21 +5099,25 @@ test('renewal batch does not regenerate when issuance fails', function (): void 
     $invoiceModel = createEntity(Invoice::class);
 
     $subscriptionService = Mockery::mock(ServiceSubscription::class);
-    $subscriptionService->shouldReceive('hasActiveSubscriptionForOrder')->twice()->andReturn(false);
+    $subscriptionService->shouldReceive('hasUncanceledSubscriptionForOrder')->twice()->andReturn(false);
 
     $orderService = Mockery::mock(OrderService::class);
     $orderService->shouldReceive('getSoonExpiringActiveOrders')->atLeast()->once()->andReturn([['id' => 1], ['id' => 2]]);
 
     $orderRepoMock = Mockery::mock(OrderRepository::class);
     $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$first, $second]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$first, $second], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->twice()->andReturn(true);
-    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second])->andReturn($invoiceModel);
+    $serviceMock->shouldReceive('generateMergedInvoiceForOrders')->once()->with([$first, $second], true, Mockery::type('string'))->andReturn($invoiceModel);
     $serviceMock->shouldReceive('issueInvoice')->once()->andThrow(new Exception('gateway credits failed'));
     $serviceMock->shouldNotReceive('generateForOrder');
 
     $di = container();
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->andReturn($invoiceModel);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
     $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
         ['Order', ''] => $orderService,
@@ -4192,14 +5139,18 @@ test('renewal batch falls back to the single-invoice path when the merge check f
 
     $orderRepoMock = Mockery::mock(OrderRepository::class);
     $orderRepoMock->shouldReceive('findBy')->atLeast()->once()->andReturn([$order]);
+    $orderRepoMock->shouldReceive('find')->andReturnUsing(fn ($id) => array_values(array_filter([$order], fn (Order $order): bool => $order->getId() === $id))[0] ?? null);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('shouldMergeRenewalsForOrder')->once()->andThrow(new Exception('meta store unavailable'));
-    $serviceMock->shouldReceive('generateForOrder')->once()->with($order)->andReturn($invoiceModel);
+    $serviceMock->shouldReceive('generateForOrder')->once()->with($order, null, true, false, Mockery::type('string'))->andReturn($invoiceModel);
     $serviceMock->shouldReceive('issueInvoice')->once();
     $serviceMock->shouldNotReceive('generateMergedInvoiceForOrders');
 
     $di = container();
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('find')->andReturn($invoiceModel);
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
     $di['em']->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderService);
     $di['logger'] = new Tests\Helpers\TestLogger();
@@ -4243,7 +5194,10 @@ test('merged renewal invoice carries exactly one line per order and falls due wi
     $serviceMock->shouldReceive('setInvoiceDefaults')->once();
     $serviceMock->shouldReceive('recordJournalEvent')->once();
 
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
     $di = container();
+    $em->shouldReceive('contains')->with(Mockery::type(Order::class))->andReturn(true);
+    $em->shouldReceive('refresh')->with(Mockery::type(Order::class));
     $di['em'] = $em;
     $di['mod_service'] = $di->protect(fn ($name, $sub = '') => match ([$name, $sub]) {
         ['Invoice', 'InvoiceItem'] => $invoiceItemService,
@@ -4267,7 +5221,7 @@ test('merged renewal invoice requires at least one order', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->setDi(container());
 
-    expect(fn (): Invoice => $serviceMock->generateMergedInvoiceForOrders([]))->toThrow(FOSSBilling\InformationException::class);
+    expect(fn (): Invoice => $serviceMock->generateMergedInvoiceForOrders([]))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('merged renewal invoice resolves every line before persisting anything', function (): void {
@@ -4290,13 +5244,16 @@ test('merged renewal invoice resolves every line before persisting anything', fu
     $em->shouldNotReceive('persist', 'wrapInTransaction');
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
     $di = container();
+    $em->shouldReceive('contains')->with(Mockery::type(Order::class))->andReturn(true);
+    $em->shouldReceive('refresh')->with(Mockery::type(Order::class));
     $di['em'] = $em;
     $di['logger'] = new Tests\Helpers\TestLogger();
     $serviceMock->setDi($di);
 
     expect(fn (): Invoice => $serviceMock->generateMergedInvoiceForOrders([$good, $bad]))
-        ->toThrow(FOSSBilling\InformationException::class, 'negative amount');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'negative amount');
 });
 
 test('activates paid invoices in batch', function (): void {
@@ -4315,7 +5272,7 @@ test('activates paid invoices in batch', function (): void {
         ->atLeast()->once()
         ->andReturn($invoiceItemModel);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
         ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
     $connection->shouldReceive('transactional')
@@ -4343,7 +5300,7 @@ test('handles exception during batch paid invoice activation', function (): void
     $itemInvoiceServiceMock = Mockery::mock(ServiceInvoiceItem::class);
     $itemInvoiceServiceMock->shouldReceive('executeTask')
         ->with($invoiceItemModel)
-        ->andThrow(new FOSSBilling\Exception('testing exception..'));
+        ->andThrow(new FOSSBilling\Core\Exception\BaseException('testing exception..'));
     $itemInvoiceServiceMock->shouldReceive('getAllNotExecutePaidItems')
         ->atLeast()->once()
         ->andReturn([['id' => 1]]);
@@ -4353,7 +5310,7 @@ test('handles exception during batch paid invoice activation', function (): void
         ->atLeast()->once()
         ->andReturn($invoiceItemModel);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
         ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
     $connection->shouldReceive('transactional')
@@ -4399,7 +5356,7 @@ test('resets the EntityManager when it closes mid-batch so later consumers keep 
         ->once()
         ->andReturn($invoiceItemModel);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
         ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
     $connection->shouldReceive('transactional')
@@ -4440,7 +5397,7 @@ test('resetEntityManager invalidates both cached repositories so they re-resolve
     $initialEm = Mockery::mock(EntityManagerInterface::class);
     $initialEm->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($initialItemRepo);
     $initialEm->shouldReceive('getRepository')->with(Invoice::class)->andReturn($initialInvoiceRepo);
-    $initialEm->shouldReceive('getConnection')->once()->andReturn(Mockery::mock(Doctrine\DBAL\Connection::class));
+    $initialEm->shouldReceive('getConnection')->once()->andReturn(Mockery::mock(Connection::class));
 
     $replacementItemRepo = Mockery::mock(InvoiceItemRepository::class);
     $replacementInvoiceRepo = Mockery::mock(InvoiceRepository::class);
@@ -4452,7 +5409,7 @@ test('resetEntityManager invalidates both cached repositories so they re-resolve
     $di['em'] = $initialEm;
 
     $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
-    $service->shouldReceive('createEntityManager')->once()->with(Mockery::type(Doctrine\DBAL\Connection::class))->andReturn($replacementEm);
+    $service->shouldReceive('createEntityManager')->once()->with(Mockery::type(Connection::class))->andReturn($replacementEm);
     $service->setDi($di);
 
     // Prime both caches from the initial EM.
@@ -4478,9 +5435,9 @@ test('skips invoice items already finalized by another process during batch acti
     $itemInvoiceServiceMock->shouldNotReceive('executeTask');
 
     [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
-    $invoiceItemRepo->shouldNotReceive('find');
+    $invoiceItemRepo->shouldReceive('find')->once()->andReturn(createEntity(InvoiceItem::class));
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
         ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
     $connection->shouldReceive('transactional')
@@ -4572,9 +5529,9 @@ test('fires due events via the pending reminder fallback when the primary batch 
         ->with('invoice_reminder_after_due_days', '5')
         ->andReturn('5');
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 2, 'days_left' => 7]], []);
@@ -4621,9 +5578,9 @@ test('guards the primary reminder batch throttle while the fallback still dispat
         ->once()
         ->with('invoice_overdue_invoked', Mockery::type('string'));
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->times(4)
         ->andReturn([['id' => 1, 'days_left' => 7]], [], [], []);
@@ -4672,9 +5629,9 @@ test('invokes due event in batch', function (): void {
     $systemService->shouldReceive('setParamValue')
         ->atLeast()->once();
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getDatabasePlatform')
-        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+        ->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
     $connection->shouldReceive('fetchAllAssociative')
         ->twice()
         ->andReturn([['id' => 1, 'days_left' => 7]], [['id' => 2, 'days_passed' => 5]]);
@@ -4785,7 +5742,7 @@ test('counts invoices', function (): void {
         ['status' => Invoice::STATUS_PAID,
             'counter' => 2],
     ];
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('fetchAllAssociative')
         ->atLeast()->once()
         ->andReturn($sqlResult);
@@ -4803,7 +5760,7 @@ test('throws exception when generating funds invoice without active order', func
     $clientModel = createEntity(Client::class);
 
     expect(fn (): Invoice => $service->generateFundsInvoice($clientModel, 10))
-        ->toThrow(FOSSBilling\Exception::class, 'You must have at least one active order before you can add funds so you cannot proceed at the current time!');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'You must have at least one active order before you can add funds so you cannot proceed at the current time!');
 });
 
 test('throws exception when generating funds invoice while the feature is disabled', function (): void {
@@ -4822,7 +5779,7 @@ test('throws exception when generating funds invoice while the feature is disabl
     $service->setDi($di);
 
     expect(fn (): Invoice => $service->generateFundsInvoice($clientModel, 10))
-        ->toThrow(FOSSBilling\Exception::class, 'Adding funds to the account balance is currently disabled');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Adding funds to the account balance is currently disabled');
 });
 
 test('throws exception when generating funds invoice below minimum amount', function (): void {
@@ -4843,7 +5800,7 @@ test('throws exception when generating funds invoice below minimum amount', func
     $service->setDi($di);
 
     expect(fn (): Invoice => $service->generateFundsInvoice($clientModel, $fundsAmount))
-        ->toThrow(FOSSBilling\Exception::class, 'Amount must be at least ' . $minAmount);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Amount must be at least ' . $minAmount);
 });
 
 test('throws exception when generating funds invoice above maximum amount', function (): void {
@@ -4864,7 +5821,7 @@ test('throws exception when generating funds invoice above maximum amount', func
     $service->setDi($di);
 
     expect(fn (): Invoice => $service->generateFundsInvoice($clientModel, $fundsAmount))
-        ->toThrow(FOSSBilling\Exception::class, 'Amount cannot exceed ' . $maxAmount);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Amount cannot exceed ' . $maxAmount);
 });
 
 test('generates funds invoice', function (): void {
@@ -4879,6 +5836,8 @@ test('generates funds invoice', function (): void {
     $serviceMock->shouldReceive('setInvoiceDefaults')
         ->atLeast()->once();
 
+    $serviceMock->shouldReceive('getNextInvoiceNumber')->once()->andReturn(42);
+
     $minAmount = 10;
     $maxAmount = 50;
 
@@ -4887,6 +5846,7 @@ test('generates funds invoice', function (): void {
     $systemService->shouldReceive('getParamValue')->with('funds_min_amount', null)->andReturn($minAmount);
     $systemService->shouldReceive('getParamValue')->with('funds_max_amount', null)->andReturn($maxAmount);
     $systemService->shouldReceive('getParamValue')->with('invoice_auto_issue', true)->andReturn(true);
+    $systemService->shouldReceive('getParamValue')->with('invoice_series')->andReturn('INV');
     $systemService->shouldReceive('getCompany')
         ->atLeast()->once()
         ->andReturn([
@@ -4946,6 +5906,9 @@ test('generates funds invoice', function (): void {
         // Auto-issued funds invoices are born issued, so the parties must be
         // frozen at creation rather than waiting for the issue path.
         ->and($result->isIssued())->toBeTrue()
+        ->and($result->getNr())->toBe('42')
+        ->and($result->getSerie())->toBe('INV')
+        ->and($result->getIssueNotificationState())->toBe(2)
         ->and($result->getSellerCompany())->toBe('Acme')
         ->and($result->getBuyerFirstName())->toBe('John')
         ->and($result->getBuyerEmail())->toBe('john@example.com');
@@ -4997,7 +5960,7 @@ test('throws exception when processing invoice not found', function (): void {
     $service->setDi($di);
 
     expect(fn (): array => $service->processInvoice($data))
-        ->toThrow(FOSSBilling\InformationException::class, 'Invoice not found');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Invoice not found');
 });
 
 test('throws exception when processing invoice with gateway not found', function (): void {
@@ -5023,7 +5986,7 @@ test('throws exception when processing invoice with gateway not found', function
     $service->setDi($di);
 
     expect(fn (): array => $service->processInvoice($data))
-        ->toThrow(FOSSBilling\InformationException::class, 'Payment method not found');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Payment method not found');
 });
 
 test('throws exception when processing invoice with gateway not enabled', function (): void {
@@ -5051,7 +6014,7 @@ test('throws exception when processing invoice with gateway not enabled', functi
     $service->setDi($di);
 
     expect(fn (): array => $service->processInvoice($data))
-        ->toThrow(FOSSBilling\Exception::class, 'Payment method not enabled');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Payment method not enabled');
 });
 
 test('throws exception when processing a canceled or replaced invoice', function (): void {
@@ -5083,7 +6046,7 @@ test('throws exception when processing a canceled or replaced invoice', function
         $service->setDi($di);
 
         expect(fn (): array => $service->processInvoice($data))
-            ->toThrow(FOSSBilling\InformationException::class, $message);
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, $message);
     }
 });
 
@@ -5093,6 +6056,7 @@ test('processes an invoice', function (): void {
     $serviceMock->shouldReceive('getPaymentInvoice')
         ->atLeast()->once()
         ->andReturn(new Payment_Invoice());
+    $serviceMock->shouldReceive('getAmountPaid')->andReturn(0.0);
 
     $data = [
         'hash' => 'hashString',
@@ -5149,8 +6113,11 @@ test('processes an invoice', function (): void {
         if ($sub == 'Subscription') {
             return $subscribeService;
         }
+        if ($sub == 'GatewayFees') {
+            return Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing();
+        }
     });
-    $di['api_admin'] = new FOSSBilling\Api\Proxy(\Tests\Helpers\admin());
+    $di['api_admin'] = new FOSSBilling\Core\Api\Proxy(\Tests\Helpers\admin());
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
@@ -5242,7 +6209,7 @@ test('finds all unpaid invoices', function (): void {
             'nr' => '00',
         ],
     ];
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('fetchAllAssociative')
         ->atLeast()->once()
         ->andReturn($getAllResult);
@@ -5391,7 +6358,7 @@ test('validatePaymentAmount throws on underpayment', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->validatePaymentAmount(40.00, 50.00))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('validatePaymentAmount logs warning on significant overpayment', function (): void {
@@ -5427,7 +6394,7 @@ test('generateRenewalInvoiceForSubscriptionPayment returns null when subscriptio
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
 
-    $result = $service->generateRenewalInvoiceForSubscriptionPayment('I-TEST123', 1);
+    $result = $service->generateRenewalInvoiceForSubscriptionPayment('I-TEST123', 1, 2, 82);
     expect($result)->toBeNull();
 });
 
@@ -5459,109 +6426,9 @@ test('generateRenewalInvoiceForSubscriptionPayment returns null when original or
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
 
-    $result = $service->generateRenewalInvoiceForSubscriptionPayment('I-TEST123', 1);
+    $result = $service->generateRenewalInvoiceForSubscriptionPayment('I-TEST123', 1, 2, 82);
     expect($result)->toBeNull();
 });
-
-test('generateRenewalInvoiceForSubscriptionPayment uses the original order and not a product_id lookup', function (): void {
-    $subscription = createEntity(Subscription::class, ['id' => 7, 'relType' => 'invoice', 'relId' => 82]);
-
-    $invoiceItem = createEntity(InvoiceItem::class, ['rel_id' => 82]);
-
-    $originalOrder = createEntity(Order::class, [
-        'status' => Order::STATUS_ACTIVE,
-        'productId' => 1,
-    ]);
-
-    $renewalInvoice = createEntity(Invoice::class);
-
-    $renewalInvoice->id = 99;
-
-    $orderRepoMock = Mockery::mock(OrderRepository::class);
-    $orderRepoMock->shouldReceive('find')
-        ->with(82)
-        ->andReturn($originalOrder);
-
-    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
-    $invoiceItemRepo->shouldReceive('findOneByInvoiceIdAndType')
-        ->with(82, InvoiceItem::TYPE_ORDER)
-        ->andReturn($invoiceItem);
-    $subscriptionRepo = Mockery::mock(SubscriptionRepository::class);
-    $subscriptionRepo->shouldReceive('findOneBy')->once()->andReturn($subscription);
-    $em->shouldReceive('getRepository')->with(Subscription::class)->andReturn($subscriptionRepo);
-    $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
-
-    $serviceMock = Mockery::mock(Service::class)->makePartial();
-    $serviceMock->shouldReceive('generateForOrder')
-        ->with(Mockery::on(fn ($order): bool => $order === $originalOrder))
-        ->once()
-        ->andReturn($renewalInvoice);
-    $serviceMock->shouldReceive('issueInvoice')
-        ->once();
-
-    $di = container();
-    $di['em'] = $em;
-    $di['logger'] = new Tests\Helpers\TestLogger();
-    $serviceMock->setDi($di);
-
-    $result = $serviceMock->generateRenewalInvoiceForSubscriptionPayment('I-TEST123', 1);
-
-    expect($result)->toBeInstanceOf(Invoice::class);
-    expect($result->id)->toBe(99);
-});
-
-test('generateRenewalInvoiceForSubscriptionPayment still renews an order the batch-suspend cron already suspended', function (string $status): void {
-    // A gateway's subscription-payment IPN can legitimately arrive after the
-    // batch-suspend cron has already suspended the order for missing its
-    // expiry, or after a prior renewal attempt left it failed_renew.
-    $subscription = createEntity(Subscription::class, ['id' => 7, 'relType' => 'invoice', 'relId' => 82]);
-
-    $invoiceItem = createEntity(InvoiceItem::class, ['rel_id' => 82]);
-
-    $originalOrder = createEntity(Order::class, [
-        'status' => $status,
-        'productId' => 1,
-    ]);
-
-    $renewalInvoice = createEntity(Invoice::class);
-
-    $renewalInvoice->id = 99;
-
-    $orderRepoMock = Mockery::mock(OrderRepository::class);
-    $orderRepoMock->shouldReceive('find')
-        ->with(82)
-        ->andReturn($originalOrder);
-
-    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
-    $invoiceItemRepo->shouldReceive('findOneByInvoiceIdAndType')
-        ->with(82, InvoiceItem::TYPE_ORDER)
-        ->andReturn($invoiceItem);
-    $subscriptionRepo = Mockery::mock(SubscriptionRepository::class);
-    $subscriptionRepo->shouldReceive('findOneBy')->once()->andReturn($subscription);
-    $em->shouldReceive('getRepository')->with(Subscription::class)->andReturn($subscriptionRepo);
-    $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepoMock);
-
-    $serviceMock = Mockery::mock(Service::class)->makePartial();
-    $serviceMock->shouldReceive('generateForOrder')
-        ->with(Mockery::on(fn ($order): bool => $order === $originalOrder))
-        ->once()
-        ->andReturn($renewalInvoice);
-    $serviceMock->shouldReceive('issueInvoice')
-        ->once();
-
-    $di = container();
-    $di['em'] = $em;
-    $di['logger'] = new Tests\Helpers\TestLogger();
-    $serviceMock->setDi($di);
-
-    $result = $serviceMock->generateRenewalInvoiceForSubscriptionPayment('I-TEST123', 1);
-
-    expect($result)->toBeInstanceOf(Invoice::class);
-    expect($result->id)->toBe(99);
-})->with([
-    'suspended' => Order::STATUS_SUSPENDED,
-    'failed renew' => Order::STATUS_FAILED_RENEW,
-]);
 
 test('markAsPaid transitions a deposit invoice to paid status', function (): void {
     $service = new Service();
@@ -5608,7 +6475,7 @@ test('markAsPaid transitions a deposit invoice to paid status', function (): voi
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -5662,7 +6529,85 @@ test('getInvoicePdfAttachment returns null when the setting is disabled', functi
     expect($service->getInvoicePdfAttachment($invoiceModel))->toBeNull();
 });
 
-test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', function (): void {
+test('an invoice PDF listener can supply the attachment without rendering', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 42]);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('toApiArray')->once()->with($invoice, false)->andReturn(['serie_nr' => '42']);
+    $service->shouldNotReceive('renderInvoicePdfContent');
+
+    $system = Mockery::mock(SystemService::class);
+    $system->shouldReceive('getParamValue')->with('invoice_email_attach_pdf')->andReturn(true);
+    $di = container();
+    $di['mod_service'] = $di->protect(static fn () => $system);
+    $di['event_dispatcher'] = new EventDispatcher();
+    $di['event_dispatcher']->addListener(BeforeInvoicePdfRenderEvent::class, static function (BeforeInvoicePdfRenderEvent $event): void {
+        expect($event->invoiceId)->toBe(42);
+        $event->setContent('%PDF-1.4 supplied');
+    });
+    $di['event_dispatcher']->addListener(BeforeInvoicePdfRenderEvent::class, static function (): void {
+        throw new LogicException('A PDF has already been supplied.');
+    });
+    $service->setDi($di);
+
+    expect($service->getInvoicePdfAttachment($invoice))->toBe([
+        'content' => '%PDF-1.4 supplied',
+        'name' => '42-42.pdf',
+        'mime' => 'application/pdf',
+    ]);
+});
+
+test('generatePDF authorizes each invoice before resolving PDFs with colliding filenames', function (bool $reverse): void {
+    $numbers = [42 => 'INV/0007', 43 => 'INV-0007'];
+    $originals = [42 => "%PDF-1.4\n%\x00\xAA\n%%EOF", 43 => "%PDF-1.4\n%\x00\xBB\n%%EOF"];
+    if ($reverse) {
+        $originals = array_reverse($originals, true);
+    }
+
+    $repository = Mockery::mock(InvoiceRepository::class);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('getInvoiceRepository')->andReturn($repository);
+    $service->shouldNotReceive('renderInvoicePdfContent');
+    $system = Mockery::mock(SystemService::class);
+    $system->shouldReceive('getParamValue')->with('invoice_email_attach_pdf')->andReturn(true);
+    $di = container();
+    $di['mod_service'] = $di->protect(static fn () => $system);
+    $di['event_dispatcher'] = new EventDispatcher();
+    $calls = [];
+    $di['event_dispatcher']->addListener(BeforeInvoicePdfRenderEvent::class, static function (BeforeInvoicePdfRenderEvent $event) use ($originals, &$calls): void {
+        $calls[] = ['pdf', $event->invoiceId];
+        $event->setContent($originals[$event->invoiceId]);
+    });
+    $service->setDi($di);
+
+    foreach ($originals as $id => $bytes) {
+        $calls = [];
+        $invoice = createEntity(Invoice::class, ['id' => $id]);
+        $repository->shouldReceive('findByHash')->once()->with("hash-$id")->andReturn($invoice);
+        $service->shouldReceive('checkInvoiceAuth')->once()->with($invoice, InvoiceOperation::READ)
+            ->andReturnUsing(static function () use (&$calls, $id): void {
+                $calls[] = ['auth', $id];
+            });
+        $service->shouldReceive('toApiArray')->with($invoice, false, null)->once()->andReturn(['serie_nr' => $numbers[$id]]);
+        $service->shouldReceive('toApiArray')->with($invoice, false)->once()->andReturn(['serie_nr' => $numbers[$id]]);
+
+        $response = $service->generatePDF("hash-$id", null);
+        expect($calls)->toBe([['auth', $id], ['pdf', $id]])
+            ->and($response->headers->get('Content-Disposition'))->toBe("inline; filename=INV-0007-{$id}.pdf")
+            ->and($response->getContent())->toBe($bytes);
+
+        expect($service->getInvoicePdfAttachment($invoice))->toBe([
+            'content' => $bytes,
+            'name' => "INV-0007-{$id}.pdf",
+            'mime' => 'application/pdf',
+        ]);
+    }
+})->with([false, true]);
+
+test('an invoice PDF listener cannot supply empty content', function (): void {
+    (new BeforeInvoicePdfRenderEvent(42))->setContent('');
+})->throws(InvalidArgumentException::class);
+
+test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', function (string $serieNr, string $expectedName): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
 
     $systemService = Mockery::mock(SystemService::class);
@@ -5672,31 +6617,38 @@ test('getInvoicePdfAttachment builds a sanitized PDF attachment when enabled', f
         ->andReturn(true);
 
     $di = container();
+    $di['event_dispatcher'] = new EventDispatcher();
     $di['mod_service'] = $di->protect(fn ($name) => match ($name) {
         'system' => $systemService,
         default => throw new RuntimeException("Unexpected service: {$name}"),
     });
     $serviceMock->setDi($di);
 
-    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel = createEntity(Invoice::class, ['id' => 42]);
+    $invoiceData = ['serie_nr' => $serieNr];
 
     $serviceMock->shouldReceive('toApiArray')
         ->once()
         ->with($invoiceModel, false)
-        ->andReturn(['serie_nr' => 'BB/2026/00042']);
+        ->andReturn($invoiceData);
     $serviceMock->shouldReceive('renderInvoicePdfContent')
         ->once()
-        ->with($invoiceModel, ['serie_nr' => 'BB/2026/00042'])
+        ->with($invoiceModel, $invoiceData)
         ->andReturn('%PDF-1.4 fake invoice contents');
 
     $result = $serviceMock->getInvoicePdfAttachment($invoiceModel);
 
     expect($result)->toBe([
         'content' => '%PDF-1.4 fake invoice contents',
-        'name' => 'BB-2026-00042.pdf',
+        'name' => $expectedName,
         'mime' => 'application/pdf',
     ]);
-});
+})->with([
+    'slash in series' => ['BB/2026/00042', 'BB-2026-00042-42.pdf'],
+    'blank series' => ['   ', 'invoice-42.pdf'],
+    'unusable series' => ['/ %', 'invoice-42.pdf'],
+    'long series' => [str_repeat('A', 251), str_repeat('A', 248) . '-42.pdf'],
+]);
 
 test('getInvoicePdfAttachment returns null and logs when PDF generation fails', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
@@ -5791,7 +6743,7 @@ test('promoAddToInvoice applies a promo to an order on an unpaid invoice', funct
         'quantity' => 1,
         'discount' => 0.0,
         'currency' => 'USD',
-        'config' => json_encode(['period' => '1Y']),
+        'config' => ['period' => '1Y'],
         'unpaid_invoice_id' => 10,
     ]);
 
@@ -5866,7 +6818,7 @@ test('promoAddToInvoice applies a promo to an order on an unpaid invoice', funct
         'currency' => $currencyService,
         'client' => $clientService,
     ]));
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $service->setDi($di);
 
     $amount = $service->promoAddToInvoice($invoice, $promo, $order);
@@ -5891,7 +6843,7 @@ test('promoAddToInvoice values a percentage promo from the invoice order line', 
         'quantity' => 1,
         'discount' => 0.0,
         'currency' => 'USD',
-        'config' => json_encode(['period' => '1Y']),
+        'config' => ['period' => '1Y'],
         'unpaid_invoice_id' => 10,
     ]);
 
@@ -5975,7 +6927,7 @@ test('promoAddToInvoice values a percentage promo from the invoice order line', 
         'currency' => $currencyService,
         'client' => $clientService,
     ]));
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $service->setDi($di);
 
     $amount = $service->promoAddToInvoice($invoice, $promo, $order);
@@ -5995,7 +6947,7 @@ test('promoAddToInvoice refuses paid invoices', function (): void {
     $promo = new Box\Mod\Product\Entity\Promo();
 
     expect(fn () => $service->promoAddToInvoice($invoice, $promo))
-        ->toThrow(FOSSBilling\InformationException::class, 'Promotions can only be applied to unpaid invoices');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Promotions can only be applied to unpaid invoices');
 });
 
 test('promoRemoveFromInvoice removes a recorded promo', function (): void {
@@ -6058,7 +7010,7 @@ test('promoRemoveFromInvoice removes a recorded promo', function (): void {
     $di = container();
     $di['em'] = $em;
     $di['mod_service'] = $di->protect(moduleService(['product' => $productService]));
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $service->setDi($di);
 
     $amount = $service->promoRemoveFromInvoice($invoice, $promo, $order);
@@ -6097,7 +7049,7 @@ test('promoRemoveFromInvoice throws when the promo is not applied', function ():
     $service->setDi($di);
 
     expect(fn () => $service->promoRemoveFromInvoice($invoice, $promo, $order))
-        ->toThrow(FOSSBilling\InformationException::class, 'This promotion is not applied to the selected order');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This promotion is not applied to the selected order');
 });
 
 test('promoAddToInvoice aborts when the invoice is paid concurrently', function (): void {
@@ -6111,7 +7063,7 @@ test('promoAddToInvoice aborts when the invoice is paid concurrently', function 
         'price' => 100.0,
         'quantity' => 1,
         'currency' => 'USD',
-        'config' => json_encode([]),
+        'config' => [],
         'unpaid_invoice_id' => 10,
     ]);
     $promo = new Box\Mod\Product\Entity\Promo();
@@ -6157,7 +7109,7 @@ test('promoAddToInvoice aborts when the invoice is paid concurrently', function 
     $service->setDi($di);
 
     expect(fn () => $service->promoAddToInvoice($invoice, $promo, $order))
-        ->toThrow(FOSSBilling\InformationException::class, 'Promotions can only be applied to unpaid invoices');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Promotions can only be applied to unpaid invoices');
 });
 
 test('promoRemoveFromInvoice aborts when the invoice is paid concurrently', function (): void {
@@ -6189,7 +7141,7 @@ test('promoRemoveFromInvoice aborts when the invoice is paid concurrently', func
     $service->setDi($di);
 
     expect(fn () => $service->promoRemoveFromInvoice($invoice, $promo, $order))
-        ->toThrow(FOSSBilling\InformationException::class, 'Promotions can only be removed from unpaid invoices');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Promotions can only be removed from unpaid invoices');
 });
 
 test('getInvoicePromoApplications groups redemptions by promo and order', function (): void {
@@ -6262,7 +7214,7 @@ test('refundInvoice supports partial line refunds and flips to refunded at full'
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6403,7 +7355,7 @@ test('refundInvoice validates partial refund input', function (): void {
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6419,13 +7371,13 @@ test('refundInvoice validates partial refund input', function (): void {
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [99 => 1]))
-        ->toThrow(FOSSBilling\InformationException::class, 'was not found');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'was not found');
     expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [12 => 1]))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only charge lines');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only charge lines');
     expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [11 => 5]))
-        ->toThrow(FOSSBilling\InformationException::class, 'exceeds the remaining refundable quantity');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'exceeds the remaining refundable quantity');
     expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [11 => 0]))
-        ->toThrow(FOSSBilling\InformationException::class, 'No invoice lines selected');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'No invoice lines selected');
     expect($events)->toHaveCount(4);
     foreach ($events as $event) {
         expect($event)->toBeInstanceOf(BeforeAdminInvoiceRefundEvent::class)
@@ -6448,7 +7400,7 @@ test('debitInvoice issues a payable debit note linked to the original', function
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6554,7 +7506,7 @@ test('debitInvoice refuses ineligible invoices and lines', function (): void {
         $service->setDi($di);
 
         expect(fn () => $service->debitInvoice($invoice, $items))
-            ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid or paid invoices can be debited');
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid or paid invoices can be debited');
     }
 
     $service = new Service();
@@ -6566,11 +7518,11 @@ test('debitInvoice refuses ineligible invoices and lines', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->debitInvoice($invoice, []))
-        ->toThrow(FOSSBilling\InformationException::class, 'No debit lines given');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'No debit lines given');
     expect(fn () => $service->debitInvoice($invoice, [['title' => '   ', 'price' => 5]]))
-        ->toThrow(FOSSBilling\InformationException::class, 'No debit lines given');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'No debit lines given');
     expect(fn () => $service->debitInvoice($invoice, [['title' => 'X', 'price' => 0]]))
-        ->toThrow(FOSSBilling\InformationException::class, 'positive amount');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'positive amount');
 });
 
 test('isInvoiceEditable gates issued invoices by setting', function (): void {
@@ -6643,7 +7595,7 @@ test('updateInvoice refuses to edit a locked invoice', function (): void {
         $service->setDi($di);
 
         expect(fn () => $service->updateInvoice($invoice, ['notes' => 'Edited']))
-            ->toThrow(FOSSBilling\InformationException::class, 'can no longer be edited');
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'can no longer be edited');
     }
 });
 
@@ -6662,7 +7614,7 @@ test('updateInvoice resends an issued invoice after editing it', function (): vo
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6701,7 +7653,7 @@ test('updateInvoice does not resend a draft invoice', function (): void {
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6746,7 +7698,7 @@ test('deleteInvoiceByAdmin only deletes unissued unpaid invoices', function (): 
         $service->setDi($di);
 
         expect(fn () => $service->deleteInvoiceByAdmin($invoice))
-            ->toThrow(FOSSBilling\InformationException::class, 'Only unissued, unpaid invoices (drafts) can be deleted');
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only unissued, unpaid invoices (drafts) can be deleted');
     }
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -6757,7 +7709,7 @@ test('deleteInvoiceByAdmin only deletes unissued unpaid invoices', function (): 
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6769,12 +7721,46 @@ test('deleteInvoiceByAdmin only deletes unissued unpaid invoices', function (): 
     $di['event_dispatcher'] = $eventDispatcher;
     $di['logger'] = new Tests\Helpers\TestLogger();
     $serviceMock->setDi($di);
-    $serviceMock->shouldReceive('rmInvoice')->once()->with($invoice, true)->andReturn(true);
+    $serviceMock->shouldReceive('rmInvoice')->once()->with($invoice, true, false, false, null, null)->andReturn(true);
 
     expect($serviceMock->deleteInvoiceByAdmin($invoice))->toBeTrue()
         ->and($eventDispatcher->events)->toHaveCount(2)
         ->and($eventDispatcher->events[0])->toBeInstanceOf(BeforeAdminInvoiceDeleteEvent::class)
         ->and($eventDispatcher->events[1])->toBeInstanceOf(AfterAdminInvoiceDeleteEvent::class);
+});
+
+test('deleteInvoiceByAdmin reports a cleanup refusal instead of a delete', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10]);
+    $invoice->setIssued(false);
+    $invoice->setStatus(Invoice::STATUS_UNPAID);
+
+    $eventDispatcher = new class {
+        public array $events = [];
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('rmInvoice')
+        ->once()
+        ->with($invoice, true, false, true, null, null)
+        ->andReturn(false);
+
+    $di = container();
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $serviceMock->setDi($di);
+
+    expect($serviceMock->deleteInvoiceByAdmin($invoice, true))->toBeFalse()
+        // The intent event still fires, but a policy skip is not a removal, so
+        // no completion event and no journal entry claim one happened.
+        ->and($eventDispatcher->events)->toHaveCount(1)
+        ->and($eventDispatcher->events[0])->toBeInstanceOf(BeforeAdminInvoiceDeleteEvent::class);
 });
 
 test('debitInvoice writes nothing when lines are invalid', function (): void {
@@ -6787,7 +7773,7 @@ test('debitInvoice writes nothing when lines are invalid', function (): void {
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6806,9 +7792,9 @@ test('debitInvoice writes nothing when lines are invalid', function (): void {
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->debitInvoice($invoiceModel, [['title' => 'X', 'price' => 0]]))
-        ->toThrow(FOSSBilling\InformationException::class, 'positive amount');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'positive amount');
     expect(fn () => $serviceMock->debitInvoice($invoiceModel, [['title' => '', 'price' => 5]]))
-        ->toThrow(FOSSBilling\InformationException::class, 'No debit lines given');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'No debit lines given');
     expect($eventDispatcher->events)->toHaveCount(2)
         ->and($eventDispatcher->events[0])->toBeInstanceOf(BeforeAdminInvoiceDebitEvent::class)
         ->and($eventDispatcher->events[1])->toBeInstanceOf(BeforeAdminInvoiceDebitEvent::class);
@@ -6838,7 +7824,7 @@ test('refundInvoice enforces per-line remaining quantities across partials', fun
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6900,7 +7886,7 @@ test('refundInvoice enforces per-line remaining quantities across partials', fun
         ->and($events[1])->toBeInstanceOf(AfterAdminInvoiceRefundEvent::class)
         ->and($events[1]->invoiceId)->toBe(10);
     expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [12 => 1]))
-        ->toThrow(FOSSBilling\InformationException::class, 'remaining');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'remaining');
     expect($events)->toHaveCount(3)
         ->and($events[2])->toBeInstanceOf(BeforeAdminInvoiceRefundEvent::class)
         ->and($events[2]->invoiceId)->toBe(10);
@@ -6923,7 +7909,7 @@ test('attachOrderToInvoice attaches an existing pending order as an order line',
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6939,13 +7925,14 @@ test('attachOrderToInvoice attaches an existing pending order as an order line',
 
     $orderRepo = Mockery::mock(OrderRepository::class);
     $orderRepo->shouldReceive('find')->with(42)->andReturn($order);
-    $orderRepo->shouldReceive('lockAndGetUnpaidInvoiceId')->once()->with(42)->andReturnNull();
+    $orderRepo->shouldReceive('lockAndGetUnpaidInvoiceId')->once()->with(42, true)->andReturnNull();
 
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
     $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepo);
     $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('getConnection')->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
 
     $di = container();
     $di['em'] = $em;
@@ -6985,7 +7972,7 @@ test('attachOrderToInvoice does not resend a draft invoice', function (): void {
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -6998,13 +7985,14 @@ test('attachOrderToInvoice does not resend a draft invoice', function (): void {
 
     $orderRepo = Mockery::mock(OrderRepository::class);
     $orderRepo->shouldReceive('find')->with(42)->andReturn($order);
-    $orderRepo->shouldReceive('lockAndGetUnpaidInvoiceId')->once()->with(42)->andReturnNull();
+    $orderRepo->shouldReceive('lockAndGetUnpaidInvoiceId')->once()->with(42, true)->andReturnNull();
 
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => false]));
     $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepo);
     $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('getConnection')->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
 
     $di = container();
     $di['em'] = $em;
@@ -7031,7 +8019,7 @@ test('attachOrderToInvoice refuses locked invoices and invalid orders', function
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -7058,7 +8046,7 @@ test('attachOrderToInvoice refuses locked invoices and invalid orders', function
     setEntityId($locked, 10);
 
     expect(fn () => $serviceMock->attachOrderToInvoice($locked, ['order_id' => 42]))
-        ->toThrow(FOSSBilling\InformationException::class, 'can no longer be edited');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'can no longer be edited');
 
     // Payload shape is validated before anything is written.
     $editable = createEntity(Invoice::class, ['clientId' => 5, 'currency' => 'USD']);
@@ -7067,9 +8055,9 @@ test('attachOrderToInvoice refuses locked invoices and invalid orders', function
     setEntityId($editable, 11);
 
     expect(fn () => $serviceMock->attachOrderToInvoice($editable, []))
-        ->toThrow(FOSSBilling\InformationException::class, 'Product was not passed');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Product was not passed');
     expect(fn () => $serviceMock->attachOrderToInvoice($editable, ['order_id' => 42, 'product_id' => 7]))
-        ->toThrow(FOSSBilling\InformationException::class, 'either an order or product');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'either an order or product');
 
     // Order state is validated inside the transaction; the line is never added.
     $cases = [
@@ -7087,13 +8075,14 @@ test('attachOrderToInvoice refuses locked invoices and invalid orders', function
 
         $orderRepo = Mockery::mock(OrderRepository::class);
         $orderRepo->shouldReceive('find')->with(42)->andReturn($order);
-        $orderRepo->shouldReceive('lockAndGetUnpaidInvoiceId')->once()->with(42)->andReturnNull();
+        $orderRepo->shouldReceive('lockAndGetUnpaidInvoiceId')->once()->with(42, true)->andReturnNull();
 
         $txEm = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
         $txEm->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
         $txEm->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => false]));
         $txEm->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepo);
         $txEm->shouldReceive('refresh')->byDefault();
+        $txEm->shouldReceive('getConnection')->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
 
         $itemService = Mockery::mock(ServiceInvoiceItem::class);
         $itemService->shouldNotReceive('generateFromOrder');
@@ -7106,7 +8095,7 @@ test('attachOrderToInvoice refuses locked invoices and invalid orders', function
         $serviceMock->setDi($txDi);
 
         expect(fn () => $serviceMock->attachOrderToInvoice($editable, ['order_id' => 42]))
-            ->toThrow(FOSSBilling\InformationException::class, $message);
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, $message);
     }
 
     expect($eventDispatcher->events)->toHaveCount(7);
@@ -7116,7 +8105,7 @@ test('attachOrderToInvoice refuses locked invoices and invalid orders', function
 });
 
 test('reissueInvoice cancels the original and moves its lines to a numbered replacement', function (): void {
-    $dueAt = new DateTime('2026-10-01 00:00:00');
+    $dueAt = new DateTimeImmutable('2026-10-01 00:00:00');
     $original = createEntity(Invoice::class, ['clientId' => 5, 'currency' => 'USD']);
     $original->setIssued(true);
     $original->setStatus(Invoice::STATUS_UNPAID);
@@ -7167,7 +8156,7 @@ test('reissueInvoice cancels the original and moves its lines to a numbered repl
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -7211,16 +8200,21 @@ test('reissueInvoice cancels the original and moves its lines to a numbered repl
     $orderService->shouldReceive('getOrderRepository')->andReturn($orderRepo);
 
     $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
     $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
     $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
     $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepo);
     $em->shouldReceive('refresh')->byDefault();
     $newInvoice = null;
+    $copiedItems = [];
     $em->shouldReceive('persist')->atLeast()->once()->andReturnUsing(
-        function (object $entity) use ($original, &$newInvoice): void {
+        function (object $entity) use ($original, &$newInvoice, &$copiedItems): void {
             if ($entity instanceof Invoice && $entity !== $original) {
                 $newInvoice = $entity;
                 setEntityId($entity, 11);
+            }
+            if ($entity instanceof InvoiceItem) {
+                $copiedItems[] = $entity;
             }
         }
     );
@@ -7267,6 +8261,168 @@ test('reissueInvoice cancels the original and moves its lines to a numbered repl
     expect($newInvoice->getSerie())->toBe('FB-');
     expect($newInvoice->getDueAt())->toBe($dueAt);
     expect($replacement)->toBe($newInvoice);
+
+    // Copied lines keep their legacy rel_id and gain the derived order_id,
+    // so the typed linkage survives even when the source predates backfill.
+    expect($copiedItems)->toHaveCount(3);
+    $copiedByRelId = [];
+    foreach ($copiedItems as $copied) {
+        $copiedByRelId[(string) $copied->getRelId()] = $copied;
+    }
+    expect($copiedByRelId['42']->getOrderId())->toBe(42);
+    expect($copiedByRelId['43']->getOrderId())->toBe(43);
+    expect($copiedByRelId['']->getOrderId())->toBeNull();
+});
+
+test('reissueInvoice uses the validated order for both links', function (string $legacyId, ?int $typedId): void {
+    $original = createEntity(Invoice::class, ['clientId' => 5, 'currency' => 'USD']);
+    $original->setIssued(true);
+    $original->setStatus(Invoice::STATUS_UNPAID);
+    setEntityId($original, 10);
+
+    $orderLine = createEntity(InvoiceItem::class, ['price' => 100.0, 'quantity' => 1, 'taxed' => false]);
+    $orderLine->setType(InvoiceItem::TYPE_ORDER);
+    $orderLine->setRelId($legacyId);
+    $orderLine->setOrderId($typedId);
+    $orderLine->setTask(InvoiceItem::TASK_ACTIVATE);
+    setEntityId($orderLine, 20);
+
+    $order = createEntity(Order::class, ['clientId' => 5]);
+    setEntityId($order, 7);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('resendUpdatedInvoice')->once();
+    $serviceMock->shouldReceive('addNote')->twice();
+    $serviceMock->shouldReceive('recordJournalEvent')->once();
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('reserveNextNumericParamValue')->with('invoice_starting_number')->andReturn(8);
+    $systemService->shouldReceive('getParamValue')->with('invoice_series')->andReturn('FB-');
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn(90);
+    $systemService->shouldReceive('getParamValue')->with('invoice_send_cancel_email', '0')->andReturn('0');
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('transferReservedPromoRedemptionsForOrders')->once()->with([7], Mockery::type(Invoice::class));
+
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('setUnpaidInvoice')->once()->with($order, Mockery::type(Invoice::class));
+
+    $invoiceItemRepo = Mockery::mock(InvoiceItemRepository::class);
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->with(10)->andReturn([$orderLine]);
+
+    $orderRepo = Mockery::mock(OrderRepository::class);
+    $orderRepo->shouldReceive('find')->with(7)->andReturn($order);
+    $orderRepo->shouldReceive('findByUnpaidInvoiceId')->with(10)->andReturn([]);
+    $orderService->shouldReceive('getOrderRepository')->andReturn($orderRepo);
+
+    $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepo);
+    $copiedItems = [];
+    $em->shouldReceive('persist')->atLeast()->once()->andReturnUsing(
+        function (object $entity) use (&$copiedItems): void {
+            if ($entity instanceof InvoiceItem) {
+                $copiedItems[] = $entity;
+            }
+        }
+    );
+    $em->shouldReceive('flush')->atLeast()->once();
+
+    $eventDispatcher = new class {
+        public array $events = [];
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService([
+        'system' => $systemService,
+        'product' => $productService,
+        'order' => $orderService,
+    ]));
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $serviceMock->setDi($di);
+    $serviceMock->shouldReceive('getInvoiceItemRepository')->andReturn($invoiceItemRepo);
+
+    expect($serviceMock->reissueInvoice($original, []))->toBeInt()
+        ->and($copiedItems)->toHaveCount(1)
+        ->and($copiedItems[0]->getRelId())->toBe('7')
+        ->and($copiedItems[0]->getOrderId())->toBe(7);
+})->with([
+    'padded historical link' => ['07', null],
+    'typed link overrides legacy value' => ['8', 7],
+]);
+
+test('reissueInvoice refuses an order line whose reference names no order', function (): void {
+    $original = createEntity(Invoice::class, ['clientId' => 5, 'currency' => 'USD']);
+    $original->setIssued(true);
+    $original->setStatus(Invoice::STATUS_UNPAID);
+    setEntityId($original, 10);
+
+    // A loose cast would read this as order 7 and link the wrong order to the
+    // replacement. The derivation rule resolves it to nothing, so the reissue
+    // is refused before anything is replaced.
+    $orderLine = createEntity(InvoiceItem::class, ['price' => 100.0, 'quantity' => 1, 'taxed' => false]);
+    $orderLine->setType(InvoiceItem::TYPE_ORDER);
+    $orderLine->setRelId('7.5');
+    setEntityId($orderLine, 20);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('reserveNextNumericParamValue')->with('invoice_starting_number')->andReturn(8);
+    $systemService->shouldReceive('getParamValue')->with('invoice_series')->andReturn('FB-');
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn(90);
+
+    $productService = Mockery::mock(ProductService::class);
+    $orderService = Mockery::mock(OrderService::class);
+
+    $invoiceItemRepo = Mockery::mock(InvoiceItemRepository::class);
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->with(10)->andReturn([$orderLine]);
+
+    // The reference resolves to nothing, so no order lookup runs at all.
+    $orderRepo = Mockery::mock(OrderRepository::class);
+    $orderRepo->shouldNotReceive('find');
+    $orderService->shouldReceive('getOrderRepository')->andReturn($orderRepo);
+
+    $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService([
+        'system' => $systemService,
+        'product' => $productService,
+        'order' => $orderService,
+    ]));
+    $di['event_dispatcher'] = new class {
+        public array $events = [];
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $serviceMock->setDi($di);
+    $serviceMock->shouldReceive('getInvoiceItemRepository')->andReturn($invoiceItemRepo);
+
+    expect(fn () => $serviceMock->reissueInvoice($original, []))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order #7.5 attached to this invoice could not be found');
 });
 
 test('reissueInvoice refuses drafts, paid invoices, notes, and double reissue', function (): void {
@@ -7275,7 +8431,7 @@ test('reissueInvoice refuses drafts, paid invoices, notes, and double reissue', 
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -7297,14 +8453,14 @@ test('reissueInvoice refuses drafts, paid invoices, notes, and double reissue', 
     $draft->setStatus(Invoice::STATUS_UNPAID);
     setEntityId($draft, 10);
     expect(fn () => $serviceMock->reissueInvoice($draft))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid');
 
     $paid = createEntity(Invoice::class, ['clientId' => 5]);
     $paid->setIssued(true);
     $paid->setStatus(Invoice::STATUS_PAID);
     setEntityId($paid, 10);
     expect(fn () => $serviceMock->reissueInvoice($paid))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid');
 
     $note = createEntity(Invoice::class, ['clientId' => 5]);
     $note->setIssued(true);
@@ -7312,7 +8468,7 @@ test('reissueInvoice refuses drafts, paid invoices, notes, and double reissue', 
     $note->setCreditNoteForInvoiceId(7);
     setEntityId($note, 10);
     expect(fn () => $serviceMock->reissueInvoice($note))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid');
 
     $already = createEntity(Invoice::class, ['clientId' => 5]);
     $already->setIssued(true);
@@ -7320,7 +8476,7 @@ test('reissueInvoice refuses drafts, paid invoices, notes, and double reissue', 
     $already->setReplacedByInvoiceId(11);
     setEntityId($already, 10);
     expect(fn () => $serviceMock->reissueInvoice($already))
-        ->toThrow(FOSSBilling\InformationException::class, 'already been reissued');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'already been reissued');
 
     expect($eventDispatcher->events)->toHaveCount(4);
     foreach ($eventDispatcher->events as $event) {
@@ -7340,7 +8496,7 @@ test('cancelInvoice voids an issued unpaid invoice without replacement', functio
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -7403,7 +8559,7 @@ test('cancelInvoice emails the client when void notifications are opted in', fun
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -7469,7 +8625,7 @@ test('cancelInvoice stays silent for guest invoices even when opted in', functio
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -7516,12 +8672,13 @@ test('issuing an invoice freezes buyer details from the live client', function (
     $invoiceModel = createEntity(Invoice::class, ['client_id' => 5]);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
     $serviceMock->shouldReceive('getNextInvoiceNumber')
         ->once()
         ->andReturn(9);
 
     $eventDispatcher = new class {
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             return $event;
         }
@@ -7591,11 +8748,12 @@ test('issuing a legacy numbered draft keeps its number', function (): void {
     $invoiceModel->setNr('5');
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
     // A draft that already holds a number must not touch the counter.
     $serviceMock->shouldReceive('getNextInvoiceNumber')->never();
 
     $eventDispatcher = new class {
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             return $event;
         }
@@ -7636,7 +8794,7 @@ test('cancelInvoice refuses drafts, paid invoices, notes, and reissued invoices'
     $eventDispatcher = new class {
         public array $events = [];
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -7658,14 +8816,14 @@ test('cancelInvoice refuses drafts, paid invoices, notes, and reissued invoices'
     $draft->setStatus(Invoice::STATUS_UNPAID);
     setEntityId($draft, 10);
     expect(fn () => $serviceMock->cancelInvoice($draft))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid invoices can be canceled');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid invoices can be canceled');
 
     $paid = createEntity(Invoice::class, ['clientId' => 5]);
     $paid->setIssued(true);
     $paid->setStatus(Invoice::STATUS_PAID);
     setEntityId($paid, 10);
     expect(fn () => $serviceMock->cancelInvoice($paid))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid invoices can be canceled');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid invoices can be canceled');
 
     $note = createEntity(Invoice::class, ['clientId' => 5]);
     $note->setIssued(true);
@@ -7673,7 +8831,7 @@ test('cancelInvoice refuses drafts, paid invoices, notes, and reissued invoices'
     $note->setCreditNoteForInvoiceId(7);
     setEntityId($note, 10);
     expect(fn () => $serviceMock->cancelInvoice($note))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid invoices can be canceled');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid invoices can be canceled');
 
     $already = createEntity(Invoice::class, ['clientId' => 5]);
     $already->setIssued(true);
@@ -7681,7 +8839,7 @@ test('cancelInvoice refuses drafts, paid invoices, notes, and reissued invoices'
     $already->setReplacedByInvoiceId(11);
     setEntityId($already, 10);
     expect(fn () => $serviceMock->cancelInvoice($already))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only issued unpaid invoices can be canceled');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only issued unpaid invoices can be canceled');
 
     expect($eventDispatcher->events)->toHaveCount(4);
     foreach ($eventDispatcher->events as $event) {
@@ -7738,7 +8896,7 @@ test('deleteInvoiceByAdmin honors invoice immutability', function (): void {
         $eventDispatcher = new class {
             public array $events = [];
 
-            public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+            public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
             {
                 $this->events[] = $event;
 
@@ -7765,7 +8923,7 @@ test('deleteInvoiceByAdmin honors invoice immutability', function (): void {
     $issued->setStatus(Invoice::STATUS_UNPAID);
     setEntityId($issued, 10);
     expect(fn () => $offService->deleteInvoiceByAdmin($issued))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only unissued, unpaid invoices (drafts) can be deleted');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only unissued, unpaid invoices (drafts) can be deleted');
     expect($offEvents->events)->toHaveCount(0);
 
     // … but deleted when relaxed.
@@ -7774,7 +8932,7 @@ test('deleteInvoiceByAdmin honors invoice immutability', function (): void {
     $issuedOn->setIssued(true);
     $issuedOn->setStatus(Invoice::STATUS_UNPAID);
     setEntityId($issuedOn, 10);
-    $onService->shouldReceive('rmInvoice')->once()->with($issuedOn, true)->andReturn(true);
+    $onService->shouldReceive('rmInvoice')->once()->with($issuedOn, true, false, false, null, null)->andReturn(true);
     expect($onService->deleteInvoiceByAdmin($issuedOn))->toBeTrue()
         ->and($onEvents->events)->toHaveCount(2)
         ->and($onEvents->events[0])->toBeInstanceOf(BeforeAdminInvoiceDeleteEvent::class)
@@ -7786,7 +8944,7 @@ test('deleteInvoiceByAdmin honors invoice immutability', function (): void {
     $canceled->setIssued(true);
     $canceled->setStatus(Invoice::STATUS_CANCELED);
     setEntityId($canceled, 11);
-    $canceledService->shouldReceive('rmInvoice')->once()->with($canceled, true)->andReturn(true);
+    $canceledService->shouldReceive('rmInvoice')->once()->with($canceled, true, false, false, null, null)->andReturn(true);
     expect($canceledService->deleteInvoiceByAdmin($canceled))->toBeTrue()
         ->and($canceledEvents->events)->toHaveCount(2);
 
@@ -7797,7 +8955,7 @@ test('deleteInvoiceByAdmin honors invoice immutability', function (): void {
     $paid->setStatus(Invoice::STATUS_PAID);
     setEntityId($paid, 12);
     expect(fn () => $paidService->deleteInvoiceByAdmin($paid))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only unissued, unpaid invoices (drafts) can be deleted');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only unissued, unpaid invoices (drafts) can be deleted');
     expect($paidEvents->events)->toHaveCount(0);
 });
 
@@ -7822,13 +8980,13 @@ test('updateInvoice refuses identity changes on issued invoices even when relaxe
     // Rewriting the number, series, status, or issue state of an issued invoice
     // is refused even though relaxed content edits are allowed.
     expect(fn () => $service->updateInvoice($invoice, ['nr' => '43']))
-        ->toThrow(FOSSBilling\InformationException::class, 'locked once issued');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'locked once issued');
     expect(fn () => $service->updateInvoice($invoice, ['serie' => 'XX-']))
-        ->toThrow(FOSSBilling\InformationException::class, 'locked once issued');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'locked once issued');
     expect(fn () => $service->updateInvoice($invoice, ['status' => Invoice::STATUS_PAID]))
-        ->toThrow(FOSSBilling\InformationException::class, 'locked once issued');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'locked once issued');
     expect(fn () => $service->updateInvoice($invoice, ['issued' => false]))
-        ->toThrow(FOSSBilling\InformationException::class, 'locked once issued');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'locked once issued');
 });
 
 test('updateInvoice ignores snapshot params since parties freeze at issuance', function (): void {
@@ -7851,7 +9009,7 @@ test('updateInvoice ignores snapshot params since parties freeze at issuance', f
 
     // Issued invoices reject all edits in strict mode, snapshot fields included.
     expect(fn () => $service->updateInvoice($invoice, ['buyer_first_name' => 'Grace']))
-        ->toThrow(FOSSBilling\InformationException::class, 'can no longer be edited');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'can no longer be edited');
 });
 
 test('updateInvoice changing the tax rate moves the computed total', function (): void {
@@ -7879,6 +9037,9 @@ test('updateInvoice changing the tax rate moves the computed total', function ()
     $di['mod_service'] = $di->protect(function ($serviceName, $sub = '') use ($itemServiceMock, $systemMock) {
         if ($serviceName == 'system') {
             return $systemMock;
+        }
+        if (strtolower((string) $sub) === 'gatewayfees') {
+            return Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing();
         }
 
         return $itemServiceMock;
@@ -7918,7 +9079,7 @@ test('updateInvoice refuses non-lifecycle statuses on drafts', function (): void
     // the payment, refund, and issuance paths never expect a draft to be in.
     foreach ([Invoice::STATUS_PAID, Invoice::STATUS_REFUNDED, 'approved', 'whatever'] as $status) {
         expect(fn () => $service->updateInvoice($invoice, ['status' => $status]))
-            ->toThrow(FOSSBilling\InformationException::class, 'Draft invoices can only be unpaid or canceled');
+            ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Draft invoices can only be unpaid or canceled');
     }
 });
 
@@ -7948,7 +9109,7 @@ test('updateInvoice refuses to flip the issued flag', function (): void {
     // Issuance runs through issueInvoice(): flipping the flag here would
     // mint a numberless, snapshot-less, journal-less "issued" invoice.
     expect(fn () => $service->updateInvoice($invoice, ['issued' => 1]))
-        ->toThrow(FOSSBilling\InformationException::class, 'issue action');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'issue action');
     expect($invoice->isIssued())->toBeFalse();
 });
 
@@ -7995,6 +9156,8 @@ test('issueInvoice refuses drafts that are not unpaid', function (): void {
     $em->shouldReceive('refresh')->byDefault();
 
     $di = container();
+    $em->shouldReceive('getConnection')->andReturn($di['em']->getConnection());
+    unset($di['em']);
     $di['em'] = $em;
     $di['event_dispatcher'] = Mockery::mock(EventDispatcher::class)->shouldIgnoreMissing();
 
@@ -8002,7 +9165,7 @@ test('issueInvoice refuses drafts that are not unpaid', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->issueInvoice($invoice, []))
-        ->toThrow(FOSSBilling\InformationException::class, 'Only unpaid draft invoices can be issued');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Only unpaid draft invoices can be issued');
     expect($invoice->isIssued())->toBeFalse();
 });
 
@@ -8022,9 +9185,9 @@ test('promoAddToInvoice and promoRemoveFromInvoice refuse locked issued invoices
     $promo = new Box\Mod\Product\Entity\Promo();
 
     expect(fn () => $service->promoAddToInvoice($invoice, $promo))
-        ->toThrow(FOSSBilling\InformationException::class, 'can no longer be edited');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'can no longer be edited');
     expect(fn () => $service->promoRemoveFromInvoice($invoice, $promo))
-        ->toThrow(FOSSBilling\InformationException::class, 'can no longer be edited');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'can no longer be edited');
 });
 
 test('expired cleanup isolates a concurrently-changed invoice and keeps going', function (): void {
@@ -8048,7 +9211,7 @@ test('expired cleanup isolates a concurrently-changed invoice and keeps going', 
     $invoiceServiceMock->shouldReceive('rmInvoice')
         ->once()
         ->with($changed, true)
-        ->andThrow(new FOSSBilling\InformationException('Only unissued, unpaid invoices (drafts) can be deleted'));
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Only unissued, unpaid invoices (drafts) can be deleted'));
     $invoiceServiceMock->shouldReceive('rmInvoice')
         ->once()
         ->with($draft, true)
@@ -8101,7 +9264,7 @@ test('healMissingJournalEntries is a no-op without a database connection', funct
     $logger = new Tests\Helpers\TestLogger();
 
     $di = container();
-    unset($di['dbal']);
+    unset($di['em']);
     $di['logger'] = $logger;
     $service->setDi($di);
 
@@ -8113,13 +9276,13 @@ test('healMissingJournalEntries is a no-op without a database connection', funct
 test('healMissingJournalEntries keeps cron failures local', function (): void {
     $service = new Service();
 
-    $dbal = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $dbal = Mockery::mock(Connection::class);
     $dbal->shouldReceive('createSchemaManager')->andThrow(new RuntimeException('dbal unavailable'));
 
     $logger = new Tests\Helpers\TestLogger();
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $di['logger'] = $logger;
     $service->setDi($di);
 
@@ -8201,7 +9364,7 @@ test('recordJournalEvent stores a trimmed snapshot of the invoice', function ():
     ];
 
     $statements = [];
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('transactional')
         ->once()
         ->andReturnUsing(function (callable $callback) use ($connection, &$statements): void {
@@ -8258,7 +9421,7 @@ test('recordJournalEvent stores a trimmed snapshot of the invoice', function ():
 test('recordJournalEvent failure does not break the business operation', function (): void {
     $invoice = createEntity(Invoice::class, ['id' => 10]);
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     // The savepoint-nested insert blows up; the failure is swallowed so the
     // surrounding mutation (and its EntityManager) survives untouched.
     $connection->shouldReceive('transactional')->andThrow(new RuntimeException('DB down'));
@@ -8309,20 +9472,25 @@ test('getJournalForInvoice returns mapped entries oldest first', function (): vo
         ->and($result[1]['snapshot'])->toBe(['total' => 25.0]);
 });
 
-test('reminder send time is reached for empty, missing, and invalid values', function (mixed $configured): void {
-    $service = new Service();
+test('reminder and renewal send times are reached for empty, missing, and invalid values', function (mixed $configured): void {
+    foreach ([
+        ['invoice_reminder_send_time', 'isReminderSendTimeReached'],
+        ['invoice_renewal_send_time', 'isRenewalInvoiceSendTimeReached'],
+    ] as [$param, $method]) {
+        $service = new Service();
 
-    $systemService = Mockery::mock(SystemService::class);
-    $systemService->shouldReceive('getParamValue')
-        ->once()
-        ->with('invoice_reminder_send_time', '')
-        ->andReturn($configured);
+        $systemService = Mockery::mock(SystemService::class);
+        $systemService->shouldReceive('getParamValue')
+            ->once()
+            ->with($param, '')
+            ->andReturn($configured);
 
-    $di = container();
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
-    $service->setDi($di);
+        $di = container();
+        $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+        $service->setDi($di);
 
-    expect($service->isReminderSendTimeReached(new DateTimeImmutable('2026-01-01 00:01:00')))->toBeTrue();
+        expect($service->{$method}(new DateTimeImmutable('2026-01-01 00:01:00')))->toBeTrue();
+    }
 })->with([
     'empty string' => [''],
     'whitespace' => ['   '],
@@ -8332,22 +9500,82 @@ test('reminder send time is reached for empty, missing, and invalid values', fun
     'invalid minute' => ['09:60'],
 ]);
 
-test('reminder send time gates on the first cron at or after the configured time', function (): void {
+test('reminder and renewal send times gate on the first cron at or after the configured time', function (): void {
+    foreach ([
+        ['invoice_reminder_send_time', 'isReminderSendTimeReached'],
+        ['invoice_renewal_send_time', 'isRenewalInvoiceSendTimeReached'],
+    ] as [$param, $method]) {
+        $service = new Service();
+
+        $systemService = Mockery::mock(SystemService::class);
+        $systemService->shouldReceive('getParamValue')
+            ->with($param, '')
+            ->andReturn('09:00');
+
+        $di = container();
+        $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+        $service->setDi($di);
+
+        expect($service->{$method}(new DateTimeImmutable('2026-01-01 08:59:00')))->toBeFalse()
+            ->and($service->{$method}(new DateTimeImmutable('2026-01-01 09:00:00')))->toBeTrue()
+            ->and($service->{$method}(new DateTimeImmutable('2026-01-01 09:05:00')))->toBeTrue();
+    }
+});
+
+test('send time lookup failure fails closed for renewal while reminders stay fail-open', function (): void {
+    foreach ([
+        ['invoice_reminder_send_time', 'isReminderSendTimeReached', true],
+        ['invoice_renewal_send_time', 'isRenewalInvoiceSendTimeReached', false],
+    ] as [$param, $method, $expected]) {
+        $service = new Service();
+
+        $systemService = Mockery::mock(SystemService::class);
+        $systemService->shouldReceive('getParamValue')
+            ->once()
+            ->with($param, '')
+            ->andThrow(new RuntimeException('settings unavailable'));
+
+        $di = container();
+        $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
+        $service->setDi($di);
+
+        expect($service->{$method}(new DateTimeImmutable('2026-01-01 09:05:00')))->toBe($expected);
+    }
+});
+
+test('renewal notification due time reads the setting fresh from the database', function (string $setting, string $now, ?string $expected): void {
     $service = new Service();
 
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
+    $connection->shouldReceive('fetchOne')
+        ->once()
+        ->with('SELECT value FROM setting WHERE param = ? FOR UPDATE', ['invoice_renewal_send_time'])
+        ->andReturn($setting);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->once()->andReturn($connection);
     $systemService = Mockery::mock(SystemService::class);
-    $systemService->shouldReceive('getParamValue')
-        ->with('invoice_reminder_send_time', '')
-        ->andReturn('09:00');
+    $systemService->shouldNotReceive('getParamValue');
 
     $di = container();
+    $di['em'] = $em;
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $systemService);
     $service->setDi($di);
 
-    expect($service->isReminderSendTimeReached(new DateTimeImmutable('2026-01-01 08:59:00')))->toBeFalse()
-        ->and($service->isReminderSendTimeReached(new DateTimeImmutable('2026-01-01 09:00:00')))->toBeTrue()
-        ->and($service->isReminderSendTimeReached(new DateTimeImmutable('2026-01-01 09:05:00')))->toBeTrue();
-});
+    $actual = $service->getRenewalInvoiceNotificationNotBefore(new DateTimeImmutable($now));
+    if ($expected === null) {
+        expect($actual)->toBeNull();
+    } else {
+        expect($actual)->toEqual(new DateTimeImmutable($expected));
+    }
+})->with([
+    'before today\'s time' => ['09:00', '2026-01-01 08:55:00', '2026-01-01 09:00:00'],
+    'at send time' => ['09:00', '2026-01-01 09:00:00', null],
+    'after send time' => ['09:00', '2026-01-01 09:05:00', null],
+    'after midnight waits for today' => ['23:59', '2026-01-02 00:00:00', '2026-01-02 23:59:00'],
+    'empty disables' => ['', '2026-01-02 00:00:00', null],
+    'invalid disables' => ['morning', '2026-01-02 00:00:00', null],
+]);
 
 test('before-due reminder is deferred without claiming when send time is not reached', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
@@ -8408,7 +9636,7 @@ test('refundInvoice skips the gateway when gateway_refund is disabled', function
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -8489,7 +9717,7 @@ test('refundInvoice issues a Stripe refund and records an audit transaction', fu
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -8613,7 +9841,7 @@ test('refundInvoice aborts the credit note when the Stripe refund fails', functi
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 'Gateway refund failed');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Gateway refund failed');
 });
 
 test('refundInvoice reuses an unrecorded Stripe refund instead of refunding twice', function (): void {
@@ -8656,7 +9884,7 @@ test('refundInvoice reuses an unrecorded Stripe refund instead of refunding twic
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -8766,11 +9994,12 @@ test('refundInvoice aborts when an unrecorded Stripe refund covers a different a
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 're_old');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 're_old');
 });
 
 test('refundInvoice reverses the deposit credit when refunding through the gateway', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getReservedCredit')->byDefault()->andReturn(0.0);
     $serviceMock->shouldReceive('getTotal')->andReturn(20.0);
     $serviceMock->shouldReceive('getTax')->andReturn(0.0);
     $serviceMock->shouldReceive('countIncome')->once();
@@ -8814,7 +10043,7 @@ test('refundInvoice reverses the deposit credit when refunding through the gatew
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -8881,8 +10110,9 @@ test('refundInvoice reverses the deposit credit when refunding through the gatew
         ->and($debits[0]->getType())->toBe('invoice');
 });
 
-test('refundInvoice aborts before Stripe when the deposit credit cannot be reversed', function (): void {
+test('refundInvoice aborts before Stripe when the deposit credit is reserved elsewhere', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getReservedCredit')->byDefault()->andReturn(40.0);
     $serviceMock->shouldReceive('getTotal')->never();
     $serviceMock->shouldReceive('countIncome')->never();
 
@@ -8913,7 +10143,7 @@ test('refundInvoice aborts before Stripe when the deposit credit cannot be rever
     setEntityId($clientModel, 5);
 
     $balanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
-    $balanceService->shouldReceive('getClientBalance')->once()->andReturn(5.0);
+    $balanceService->shouldReceive('getClientBalance')->once()->andReturn(50.0);
     $balanceService->shouldNotReceive('getClientBalanceForUpdate');
 
     [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
@@ -8944,11 +10174,12 @@ test('refundInvoice aborts before Stripe when the deposit credit cannot be rever
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 'insufficient');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'insufficient');
 });
 
 test('refundInvoice reverses the deposit credit for recorded dashboard refunds without calling Stripe', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getReservedCredit')->byDefault()->andReturn(0.0);
     $serviceMock->shouldReceive('getTotal')->andReturn(20.0);
     $serviceMock->shouldReceive('getTax')->andReturn(0.0);
     $serviceMock->shouldReceive('countIncome')->once();
@@ -8978,7 +10209,7 @@ test('refundInvoice reverses the deposit credit for recorded dashboard refunds w
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -9081,7 +10312,7 @@ test('refundInvoice stamps the refunded lines into the gateway refund metadata',
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -9138,7 +10369,7 @@ test('refundInvoice stamps the refunded lines into the gateway refund metadata',
 
 test('refundInvoice fails closed when another refund holds the invoice lock', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
-    $serviceMock->shouldReceive('withInvoiceRefundLock')->once()->andThrow(new FOSSBilling\InformationException('Another refund for this invoice is already in progress. Please retry.'));
+    $serviceMock->shouldReceive('withInvoiceRefundLock')->once()->andThrow(new FOSSBilling\Core\Exception\InformationException('Another refund for this invoice is already in progress. Please retry.'));
 
     $invoiceModel = createEntity(Invoice::class);
     $invoiceModel->setStatus(Invoice::STATUS_PAID);
@@ -9148,11 +10379,12 @@ test('refundInvoice fails closed when another refund holds the invoice lock', fu
     $di['logger'] = new Tests\Helpers\TestLogger();
     $serviceMock->setDi($di);
 
-    expect(fn (): mixed => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 'already in progress');
+    expect(fn (): mixed => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'already in progress');
 });
 
 test('refundInvoice reverses the deposit credit before calling the gateway', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getReservedCredit')->byDefault()->andReturn(0.0);
     $serviceMock->shouldReceive('getTotal')->andReturn(100.0);
     $serviceMock->shouldReceive('getTax')->andReturn(0.0);
     $serviceMock->shouldReceive('countIncome')->once();
@@ -9208,7 +10440,7 @@ test('refundInvoice reverses the deposit credit before calling the gateway', fun
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -9323,7 +10555,7 @@ test('refundInvoice issues distinct Stripe refunds for repeated identical partia
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -9439,7 +10671,7 @@ test('refundInvoice reuses an unrecorded Stripe refund with matching lines', fun
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -9550,7 +10782,7 @@ test('refundInvoice aborts when an unrecorded Stripe refund covers the same amou
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 're_9');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 're_9');
 });
 
 test('refundInvoice rejects a Stripe refund ID that is already recorded', function (): void {
@@ -9623,7 +10855,7 @@ test('refundInvoice rejects a Stripe refund ID that is already recorded', functi
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 'already recorded');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'already recorded');
 });
 
 test('refundInvoice fails when a requested gateway refund has no refundable payment', function (): void {
@@ -9666,7 +10898,7 @@ test('refundInvoice fails when a requested gateway refund has no refundable paym
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 'No refundable gateway payment');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'No refundable gateway payment');
 });
 
 test('refundInvoice fails when the payment adapter cannot load', function (): void {
@@ -9701,7 +10933,7 @@ test('refundInvoice fails when the payment adapter cannot load', function (): vo
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\InformationException::class, 'Could not load the payment gateway');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Could not load the payment gateway');
 });
 
 test('refundInvoice reuses an unrecorded Stripe refund with matching partial lines', function (): void {
@@ -9747,7 +10979,7 @@ test('refundInvoice reuses an unrecorded Stripe refund with matching partial lin
         {
         }
 
-        public function dispatch(FOSSBilling\Events\Event $event): FOSSBilling\Events\Event
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
         {
             $this->events[] = $event;
 
@@ -9863,5 +11095,1769 @@ test('refundInvoice aborts when an unrecorded Stripe refund has no line selectio
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $serviceMock->setDi($di);
-    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [12 => 1]))->toThrow(FOSSBilling\InformationException::class, 're_legacy');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [12 => 1]))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 're_legacy');
+});
+
+test('getAmountPaid sums processed transactions and applied credit', function (): void {
+    $service = new Service();
+    $invoice = createEntity(Invoice::class, ['id' => 10]);
+
+    [$em] = invoiceItemEmAndRepo();
+    $txRepo = Mockery::mock(TransactionRepository::class);
+    $txRepo->shouldReceive('getProcessedSumsByInvoiceIds')->once()->with([10])->andReturn([10 => 25.50]);
+    $creditRepo = Mockery::mock(InvoiceCreditRepository::class);
+    $creditRepo->shouldReceive('getSumsByInvoiceIds')->once()->with([10])->andReturn([10 => 10.00]);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo);
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect($service->getAmountPaid($invoice))->toBe(35.50);
+});
+
+test('getBalanceDue subtracts received money from the total', function (): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getTotalWithTax')->once()->andReturn(50.00);
+    $service->shouldReceive('getAmountPaid')->once()->andReturn(20.00);
+
+    expect($service->getBalanceDue(createEntity(Invoice::class)))->toBe(30.00);
+});
+
+test('getReservedCredit sets aside received money on unpaid invoices', function (): void {
+    $service = new Service();
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $rows = [
+        ['id' => 10, 'client_id' => 7, 'taxrate' => 20.0],
+        ['id' => 11, 'client_id' => 7, 'taxrate' => 0.0],
+    ];
+    $invoiceRepo->shouldReceive('findUnpaidNonDepositRowsByClientIds')->once()->with([7], 0)->andReturn($rows);
+    $invoiceRepo->shouldReceive('findUnpaidNonDepositRowsByClientIds')->once()->with([7, 9])->andReturn($rows);
+    $invoiceRepo->shouldReceive('getInvoiceTotals')->twice()->with([10, 11])->andReturn([
+        10 => ['subtotal' => 100.0, 'taxable_subtotal' => 100.0],
+        11 => ['subtotal' => 30.0, 'taxable_subtotal' => 0.0],
+    ]);
+    $txRepo = Mockery::mock(TransactionRepository::class);
+    $txRepo->shouldReceive('getProcessedSumsByInvoiceIds')->twice()->with([10, 11])->andReturn([10 => 50.0]);
+    $creditRepo = Mockery::mock(InvoiceCreditRepository::class);
+    $creditRepo->shouldReceive('getSumsByInvoiceIds')->twice()->with([10, 11])->andReturn([10 => 10.0, 11 => 40.0]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo);
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $gatewayBalanceRepo->shouldReceive('getGatewayReceiptReservationForInvoice')->with(10)->andReturn(0.0);
+    $gatewayBalanceRepo->shouldReceive('getGatewayReceiptReservationForInvoice')->with(11)->andReturn(0.0);
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    // Invoice 10: the manual payment is off-wallet, so only its 10 credit is
+    // reserved. Invoice 11's 40 credit is capped at its 30 total.
+    expect($service->getReservedCredit(7))->toBe(40.00);
+    expect($service->getReservedCreditForClients([7, 9]))->toBe([7 => 40.00]);
+});
+
+test('getReservedCredit skips the invoice being paid from credit', function (): void {
+    $service = new Service();
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findUnpaidNonDepositRowsByClientIds')->once()->with([7], 10)->andReturn([]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $balanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class);
+    $balanceRepo->shouldReceive('getUnpaidDepositReceiptReservations')->with([7], 10)->andReturn([]);
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($balanceRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect($service->getReservedCredit(7, 10))->toBe(0.0);
+});
+
+test('getFreeCredit is the balance less what is reserved', function (): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getReservedCredit')->once()->with(7)->andReturn(30.00);
+
+    $balanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $balanceService->shouldReceive('getBalanceSumByClientId')->once()->with(7)->andReturn(100.00);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(moduleService(['client:balance' => $balanceService]));
+    $service->setDi($di);
+
+    expect($service->getFreeCredit(7))->toBe(70.00);
+});
+
+test('applyCredit applies part of the credit and leaves the invoice unpaid', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'currency' => 'USD', 'status' => Invoice::STATUS_UNPAID]);
+    $client = createEntity(Client::class, ['id' => 7, 'currency' => 'USD']);
+
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->with($invoice)->andReturn(false);
+    $service->shouldReceive('getBalanceDue')->once()->with($invoice)->andReturn(50.00);
+    $service->shouldReceive('getFreeCredit')->once()->with(7)->andReturn(100.00);
+    $service->shouldNotReceive('tryPayWithCredits');
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(Client::class)->andReturn($clientRepo = Mockery::mock(ClientRepository::class));
+    $clientRepo->shouldReceive('find')->once()->with(7)->andReturn($client);
+    $em->shouldReceive('persist')->once()->with(Mockery::on(fn ($credit): bool => $credit instanceof InvoiceCredit
+        && (int) $credit->getInvoice()?->getId() === 10
+        && (int) $credit->getClient()?->getId() === 7
+        && (float) $credit->getAmount() === 30.00));
+    $em->shouldReceive('flush')->once();
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect($service->applyCredit($invoice, 30.00))->toBeTrue();
+});
+
+test('applyCredit pays the invoice once fully covered', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'currency' => 'USD', 'status' => Invoice::STATUS_UNPAID]);
+    $client = createEntity(Client::class, ['id' => 7, 'currency' => 'USD']);
+
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->with($invoice)->andReturn(false);
+    $service->shouldReceive('getBalanceDue')->once()->with($invoice)->andReturn(50.00);
+    $service->shouldReceive('getFreeCredit')->once()->with(7)->andReturn(100.00);
+    $service->shouldReceive('tryPayWithCredits')->once()->with($invoice)->andReturn(true);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(Client::class)->andReturn($clientRepo = Mockery::mock(ClientRepository::class));
+    $clientRepo->shouldReceive('find')->once()->with(7)->andReturn($client);
+    $em->shouldReceive('persist')->once();
+    $em->shouldReceive('flush')->once();
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect($service->applyCredit($invoice, 50.00))->toBeTrue();
+});
+
+test('applyCredit refuses a non-positive amount', function (): void {
+    $service = new Service();
+    $service->setDi(container());
+
+    expect(fn () => $service->applyCredit(createEntity(Invoice::class), 0))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'greater than zero');
+});
+
+test('applyCredit refuses invoices that are not unpaid', function (): void {
+    $service = new Service();
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'status' => Invoice::STATUS_PAID]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_PAID, 'issued' => true]));
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect(fn () => $service->applyCredit($invoice, 10.00))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'unpaid invoice');
+});
+
+test('applyCredit refuses deposit invoices', function (): void {
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->andReturn(true);
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'status' => Invoice::STATUS_UNPAID]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect(fn () => $service->applyCredit($invoice, 10.00))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'deposit');
+});
+
+test('applyCredit refuses a credit in another currency', function (): void {
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->andReturn(false);
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'currency' => 'USD', 'status' => Invoice::STATUS_UNPAID]);
+    $client = createEntity(Client::class, ['id' => 7, 'currency' => 'EUR']);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(Client::class)->andReturn($clientRepo = Mockery::mock(ClientRepository::class));
+    $clientRepo->shouldReceive('find')->once()->with(7)->andReturn($client);
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect(fn () => $service->applyCredit($invoice, 10.00))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'another currency');
+});
+
+test('applyCredit refuses more than the balance due', function (): void {
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->andReturn(false);
+    $service->shouldReceive('getBalanceDue')->once()->andReturn(50.00);
+    $service->shouldReceive('getFreeCredit')->once()->with(7)->andReturn(100.00);
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'currency' => 'USD', 'status' => Invoice::STATUS_UNPAID]);
+    $client = createEntity(Client::class, ['id' => 7, 'currency' => 'USD']);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(Client::class)->andReturn($clientRepo = Mockery::mock(ClientRepository::class));
+    $clientRepo->shouldReceive('find')->once()->with(7)->andReturn($client);
+    $em->shouldNotReceive('persist');
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect(fn () => $service->applyCredit($invoice, 60.00))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'at most');
+});
+
+test('removeCredit returns applied credit to the client', function (): void {
+    $service = new Service();
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'status' => Invoice::STATUS_UNPAID]);
+
+    $creditRepo = Mockery::mock(InvoiceCreditRepository::class);
+    $creditRepo->shouldReceive('deleteByInvoiceId')->once()->with(10)->andReturn(1);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo);
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect($service->removeCredit($invoice))->toBeTrue();
+});
+
+test('removeCredit refuses invoices that are not unpaid', function (): void {
+    $service = new Service();
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'status' => Invoice::STATUS_PAID]);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_PAID, 'issued' => true]));
+    $conn = Mockery::mock(Connection::class)->shouldIgnoreMissing();
+    $conn->shouldReceive('fetchAssociative')->with(Mockery::pattern('/SELECT amount, currency, created_at/'), Mockery::any())->byDefault()->andReturn(false);
+    $em->shouldReceive('getConnection')->andReturn($conn);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect(fn () => $service->removeCredit($invoice))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'unpaid invoice');
+});
+
+test('tryPayWithCredits leaves reserved credit for other invoices alone', function (): void {
+    $invoice = createEntity(Invoice::class);
+    $invoice->id = 10;
+    $invoice->client_id = 20;
+    $invoice->issued = 1;
+    $invoice->status = Invoice::STATUS_UNPAID;
+
+    $balanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $balanceService->shouldReceive('getClientBalanceForUpdate')->once()->with(20)->andReturn(100.00);
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getTotalWithTax')->once()->with($invoice)->andReturn(50.00);
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->with($invoice)->andReturn(false);
+    $service->shouldReceive('getReservedCredit')->once()->with(20, 10)->andReturn(60.00);
+    $transactions = Mockery::mock(TransactionRepository::class);
+    $transactions->shouldReceive('getProcessedSumsByInvoiceIds')->with([10])->andReturn([]);
+    $service->shouldReceive('getTransactionRepository')->andReturn($transactions);
+    $service->shouldNotReceive('markAsPaid');
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $receiptRepository = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class);
+    $receiptRepository->shouldReceive('reconcileHistoricalGatewayReceiptsForInvoice')->with(10);
+    $receiptRepository->shouldReceive('getGatewayReceiptSumForInvoice')->once()->with(10)->andReturn(0.0);
+    $em->shouldReceive('getRepository')->with(Client::class)->andReturn(Mockery::mock(ClientRepository::class)->shouldReceive('find')->with(20)->andReturn(createEntity(Client::class))->getMock());
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepository);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'gatewayfees' ? Mockery::mock(ServiceGatewayFees::class)->shouldIgnoreMissing() : $balanceService);
+    $service->setDi($di);
+
+    expect($service->tryPayWithCredits($invoice))->toBeFalse();
+});
+
+test('admin mark as paid with custom gateway records only the balance due', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('markAsPaid')
+        ->once()
+        ->with(Mockery::type(Invoice::class), false, false, true, null, Mockery::any())
+        ->andReturn(true);
+    $serviceMock->shouldReceive('getTotalWithTax')
+        ->twice()
+        ->with(Mockery::type(Invoice::class))
+        ->andReturn(42.50);
+    $serviceMock->shouldReceive('isInvoiceTypeDeposit')
+        ->atLeast()->once()
+        ->with(Mockery::type(Invoice::class))
+        ->andReturn(false);
+    $serviceMock->shouldReceive('getAmountPaid')
+        ->once()
+        ->with(Mockery::type(Invoice::class))
+        ->andReturn(12.50);
+
+    $gatewayModel = createEntity(PayGateway::class, [
+        'id' => 5,
+        'gateway' => 'Custom',
+        'enabled' => true,
+        'name' => 'Manual payment',
+    ]);
+
+    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel->id = 10;
+    $invoiceModel->gateway = $gatewayModel;
+    $invoiceModel->currency = 'USD';
+    $invoiceModel->status = Invoice::STATUS_UNPAID;
+
+    $transactionModel = createEntity(Transaction::class, ['id' => 20, 'invoice' => $invoiceModel]);
+
+    $transactionServiceMock = Mockery::mock(Box\Mod\Invoice\ServiceTransaction::class);
+    $transactionServiceMock->shouldReceive('create')
+        ->once()
+        ->andReturn(20);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo = Mockery::mock(PayGatewayRepository::class));
+    $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gatewayModel);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactionRepo = Mockery::mock(TransactionRepository::class));
+
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo = Mockery::mock(InvoiceCreditRepository::class));
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->once()->with(10)->andReturn(12.50);
+    $em->shouldReceive('getReference')->with(Client::class, 0)->andReturn(createEntity(Client::class, ['id' => 3]));
+    $em->shouldReceive('persist')->once()->with(Mockery::on(fn (ClientBalance $balance): bool => $balance->getAmount() === '-12.5'
+        && $balance->getType() === 'invoice'
+        && $balance->getRelId() === '10'
+        && $balance->getClient()?->getId() === 3));
+    $transactionRepo->shouldReceive('find')->once()->with(20)->andReturn($transactionModel);
+    $transactionRepo->shouldReceive('getProcessedSumsByInvoiceIds')->once()->with([10])->andReturn([]);
+    $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($invoiceItemRepo = Mockery::mock(InvoiceItemRepository::class));
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->once()->with(10)->andReturn([$invoiceItemModel = createEntity(InvoiceItem::class)]);
+    $em->shouldReceive('flush')->twice();
+
+    $eventDispatcher = new class {
+        public array $events = [];
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
+    $invoiceItemServiceMock->shouldReceive('executeTask')->once()->with($invoiceItemModel);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService([
+        'invoice:transaction' => $transactionServiceMock,
+        'invoice:invoiceitem' => $invoiceItemServiceMock,
+    ]));
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+
+    $result = $serviceMock->markAsPaidByAdmin($invoiceModel, [
+        'execute' => true,
+        'transactionId' => 'manual-reference-1',
+    ]);
+
+    expect($result)->toBeTrue()
+        ->and($transactionModel->getAmount())->toBe('30');
+});
+
+test('refundInvoice adds the refund to account credit when asked', function (): void {
+    $newId = 2;
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getTotal')->andReturn(20.0);
+    $serviceMock->shouldReceive('getTax')->andReturn(0.0);
+    $serviceMock->shouldReceive('countIncome')->once();
+    $serviceMock->shouldReceive('toApiArray')->andReturn(['id' => $newId, 'total' => -20.0]);
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
+
+    $notes = [];
+    $balances = [];
+    $serviceMock->shouldReceive('addNote')
+        ->atLeast()->twice()
+        ->andReturnUsing(function (Invoice $model, string $note) use (&$notes): bool {
+            $notes[] = $note;
+
+            return true;
+        });
+
+    $invoiceModel = createEntity(Invoice::class, ['clientId' => 5, 'currency' => 'USD']);
+    $invoiceModel->setStatus(Invoice::STATUS_PAID);
+    setEntityId($invoiceModel, 9);
+
+    $invoiceItemModel = createEntity(InvoiceItem::class, []);
+
+    $events = [];
+    $eventDispatcher = new class($events) {
+        public function __construct(private array &$events)
+        {
+        }
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_refund_logic', 'manual')
+        ->andReturn('manual');
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_number_padding')
+        ->andReturn(5);
+    $systemService->shouldReceive('getCompany')
+        ->andReturn([]);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_hash_lifetime_days', '90')
+        ->andReturn(90);
+    $systemService->shouldReceive('reserveNextNumericParamValue')
+        ->once()
+        ->with('invoice_cn_starting_number', 1)
+        ->andReturn(7);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_cn_series', 'CN-')
+        ->andReturn('CN-');
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_email_attach_pdf')
+        ->andReturn(false);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once();
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->andReturn([$invoiceItemModel]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('lockAndGetStatus')
+        ->once()
+        ->with(9)
+        ->andReturn(Invoice::STATUS_PAID);
+    $invoiceRepo->shouldReceive('findBy')->andReturn([]);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $creditNote = null;
+    $journalStatements = [];
+    $journalConnection = Mockery::mock(Connection::class);
+    $journalConnection->shouldReceive('fetchAssociative')->byDefault()->andReturn(false);
+    $journalConnection->shouldReceive('isTransactionActive')->byDefault()->andReturn(false);
+    $journalConnection->shouldReceive('getDatabasePlatform')
+        ->andReturn(Mockery::mock(Doctrine\DBAL\Platforms\MySQLPlatform::class));
+    $journalConnection->shouldReceive('fetchOne')
+        ->andReturn(1);
+    $journalConnection->shouldReceive('executeStatement')
+        ->with('SELECT RELEASE_LOCK(:name)', Mockery::any())
+        ->andReturn(1);
+    $journalConnection->shouldReceive('transactional')
+        ->atLeast()->once()
+        ->andReturnUsing(function (callable $callback) use ($journalConnection, &$journalStatements): void {
+            $journalConnection->shouldReceive('executeStatement')
+                ->atLeast()->once()
+                ->andReturnUsing(function (string $sql, array $params) use (&$journalStatements): void {
+                    $journalStatements[] = [$sql, $params];
+                });
+            $callback($journalConnection);
+        });
+    $em->shouldReceive('getConnection')->andReturn($journalConnection);
+    $em->shouldReceive('find')->with(Client::class, 5)->andReturn(createEntity(Client::class, ['id' => 5, 'currency' => 'USD']));
+    $em->shouldReceive('persist')
+        ->atLeast()->once()
+        ->andReturnUsing(function (object $entity) use ($newId, &$creditNote, &$balances): void {
+            if ($entity instanceof Invoice && $entity->getId() === null) {
+                setEntityId($entity, $newId);
+            }
+            if ($entity instanceof Invoice && $entity->getStatus() === Invoice::STATUS_REFUNDED && $entity->getId() === $newId) {
+                $creditNote = $entity;
+            }
+            if ($entity instanceof ClientBalance) {
+                $balances[] = $entity;
+            }
+        });
+    $em->shouldReceive('flush')->atLeast()->once();
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService([
+        'system' => $systemService,
+        'email' => $emailService,
+    ]));
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+    expect($serviceMock->refundInvoice($invoiceModel, null, null, ['gateway_refund' => false, 'to_credit' => true]))->toBe($newId);
+    expect($balances)->toHaveCount(1)
+        ->and($balances[0]->getAmount())->toBe('20')
+        ->and($balances[0]->getType())->toBe('invoice')
+        ->and($balances[0]->getRelId())->toBe('2');
+    expect($notes)->toContain('Refund of 20 USD added to account credit.');
+    $journalParams = $journalStatements[0][1];
+    $journalSnapshot = json_decode($journalParams['snapshot'], true);
+    expect($journalSnapshot['to_credit'] ?? null)->toBeTrue()
+        ->and($journalSnapshot['offline'] ?? null)->toBeNull();
+});
+
+test('refundInvoice refuses a credit destination together with a gateway refund', function (): void {
+    $service = new Service();
+    $invoice = createEntity(Invoice::class, ['id' => 10]);
+    $invoice->setStatus(Invoice::STATUS_PAID);
+
+    $di = container();
+    $service->setDi($di);
+
+    expect(fn () => $service->refundInvoice($invoice, null, null, ['gateway_refund' => true, 'to_credit' => true]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'not both');
+});
+
+test('refundInvoice refuses account credit for a deposit invoice', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('isInvoiceTypeDeposit')->once()->andReturn(true);
+
+    $invoice = createEntity(Invoice::class, ['id' => 10]);
+    $invoice->setStatus(Invoice::STATUS_PAID);
+
+    $di = container();
+    $serviceMock->setDi($di);
+
+    expect(fn () => $serviceMock->refundInvoice($invoice, null, null, ['gateway_refund' => false, 'to_credit' => true]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'account credit');
+});
+
+test('resolveRenewalLine bills a free domain renewal at zero while its hosting lasts', function (bool $free, float $price, bool $liveSubscription = false): void {
+    $service = new Service();
+
+    $order = createEntity(Order::class, ['id' => 20, 'clientId' => 7, 'productId' => 2, 'currency' => 'EUR', 'price' => '8.00', 'quantity' => 1, 'status' => Order::STATUS_ACTIVE]);
+
+    $product = createEntity(Product::class, ['id' => 2, 'type' => ProductService::DOMAIN]);
+
+    $productService = Mockery::mock(ProductService::class)->makePartial();
+    $productService->shouldReceive('findProductById')->once()->with(2)->andReturn($product);
+    $productService->shouldReceive('getProductRenewalLineConfig')->once()->andReturn(['price' => 12.0, 'quantity' => 1]);
+    $productService->shouldReceive('hasFreeDomainRenewal')->once()->with(20)->andReturn($free);
+    $productService->shouldReceive('isFreeDomainRenewalOffered')->zeroOrMoreTimes()->andReturn(false);
+    $productService->shouldReceive('getProductModuleService')->andReturn(Mockery::mock()->shouldIgnoreMissing());
+
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('getRateByCode')->once()->with('EUR')->andReturn(2.0);
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
+
+    $di = container();
+    $subscription = Mockery::mock(ServiceSubscription::class);
+    $subscription->shouldReceive('hasUncanceledSubscriptionForOrder')->andReturn($liveSubscription);
+    $di['mod_service'] = $di->protect(moduleService([
+        'invoice:subscription' => $subscription,
+        'product' => $productService,
+        'currency' => $currencyService,
+    ]));
+    $service->setDi($di);
+
+    $resolved = $service->resolveRenewalLine($order);
+
+    expect($resolved['price'])->toBe($price)
+        ->and($resolved['line']['price'])->toBe($price)
+        ->and($resolved['line']['free_domain_renewal'])->toBe($free && !$liveSubscription)
+        ->and($resolved['line']['free_domain_waiting_hosting'])->toBeFalse()
+        ->and($resolved['line']['quantity'])->toBe(1);
+})->with([
+    'billed' => [false, 24.0],
+    'free' => [true, 0.0],
+    'live subscription retains TLD pricing' => [true, 24.0, true],
+]);
+
+test('tryPayWithCredits refuses deposit invoices', function (): void {
+    $invoice = createEntity(Invoice::class);
+    $invoice->id = 10;
+    $invoice->client_id = 20;
+    $invoice->issued = 1;
+    $invoice->status = Invoice::STATUS_UNPAID;
+
+    $balanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $balanceService->shouldNotReceive('getClientBalanceForUpdate');
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->with($invoice)->andReturn(true);
+    $service->shouldNotReceive('getTotalWithTax');
+    $service->shouldNotReceive('markAsPaid');
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn (): object => $balanceService);
+    $service->setDi($di);
+
+    expect($service->tryPayWithCredits($invoice))->toBeFalse();
+});
+
+test('offline approval consumes applied credit and records only the outstanding payment', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7, 'currency' => 'USD', 'status' => Invoice::STATUS_UNPAID]);
+    $gateway = createEntity(PayGateway::class, ['id' => 2, 'gateway' => 'Custom', 'name' => 'Offline']);
+    $transaction = createEntity(Transaction::class, ['id' => 4, 'invoice' => $invoice, 'gateway' => $gateway, 'txnId' => 'offline-1']);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('isInvoiceTypeDeposit')->andReturn(false);
+    $service->shouldReceive('getBalanceDue')->once()->with($invoice)->andReturn(60.0);
+    $service->shouldReceive('getTotalWithTax')->andReturn(100.0);
+    $service->shouldReceive('markAsPaid')->once()->andReturnUsing(function ($invoice, $charge, $execute, $defer, $date, &$actuallyPaid): bool {
+        $actuallyPaid = true;
+
+        return true;
+    });
+    $creditRepo = Mockery::mock(InvoiceCreditRepository::class);
+    $creditRepo->shouldReceive('getSumByInvoiceId')->with(10)->andReturn(40.0);
+    $items = Mockery::mock(InvoiceItemRepository::class);
+    $items->shouldReceive('findByInvoiceId')->with(10)->andReturn([]);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->andReturn(Mockery::mock(Connection::class)->shouldIgnoreMissing());
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getRepository')->with(InvoiceCredit::class)->andReturn($creditRepo);
+    $transactions = Mockery::mock(TransactionRepository::class);
+    $transactions->shouldReceive('getProcessedSumsByInvoiceIds')->with([10])->andReturn([]);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($transactions);
+    $gatewayBalanceRepo = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $em->shouldReceive('getRepository')->with(ClientBalance::class)->byDefault()->andReturn($gatewayBalanceRepo);
+    $em->shouldReceive('getRepository')->with(InvoiceItem::class)->andReturn($items);
+    $em->shouldReceive('getReference')->with(Client::class, 7)->andReturn(createEntity(Client::class, ['id' => 7]));
+    $em->shouldReceive('persist')->once()->with(Mockery::on(fn ($balance): bool => $balance instanceof ClientBalance && (float) $balance->getAmount() === -40.0));
+    $em->shouldReceive('flush')->twice();
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn (): object => Mockery::mock(ServiceInvoiceItem::class)->shouldIgnoreMissing());
+    $service->setDi($di);
+
+    expect($service->approveOfflineTransaction($transaction))->toBeTrue()
+        ->and((float) $transaction->getAmount())->toBe(60.0)
+        ->and($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED);
+});
+
+test('external settlement keeps the gateway fee in the invoice and debit', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 20, 'issued' => true, 'status' => Invoice::STATUS_UNPAID]);
+    $balanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $balanceService->shouldReceive('getClientBalanceForUpdate')->once()->with(20)->andReturn(103.0);
+    $fees = Mockery::mock(ServiceGatewayFees::class);
+    $fees->shouldNotReceive('remove');
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getTotalWithTax')->once()->with($invoice)->andReturn(103.0);
+    $service->shouldReceive('markAsPaid')->once()->with($invoice, false, false, true)->andReturn(true);
+    $di = container();
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository());
+    $receiptRepository = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $receiptRepository->shouldReceive('reconcileHistoricalGatewayReceiptsForInvoice')->with(10);
+    $receiptRepository->shouldReceive('getGatewayReceiptSumForInvoice')->once()->with(10)->andReturn(0.0);
+    $di['em']->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepository);
+    $di['em']->shouldReceive('getReference')->with(Client::class, 20)->andReturn(createEntity(Client::class, ['id' => 20]));
+    $di['em']->shouldReceive('persist')->once()->with(Mockery::on(fn ($balance): bool => $balance instanceof ClientBalance && (float) $balance->getAmount() === -103.0));
+    $di['em']->shouldReceive('flush')->once();
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($sub) === 'gatewayfees' ? $fees : $balanceService);
+    $service->setDi($di);
+
+    expect($service->tryPayWithCredits($invoice, true))->toBeTrue();
+});
+
+test('credit application and payment use the same client lock', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7]);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->twice()->andReturn(false);
+    $connection->shouldReceive('getDatabasePlatform')->twice()->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
+    $connection->shouldReceive('fetchOne')->twice()->with('SELECT GET_LOCK(:name, :timeout)', ['name' => 'fb:credit_payment:client:7', 'timeout' => 30])->andReturn(0);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->times(3)->andReturn($connection);
+    $em->shouldNotReceive('wrapInTransaction');
+    $di = container();
+    $di['em'] = $em;
+    $service = new Service();
+    $service->setDi($di);
+
+    expect(fn () => $service->applyCredit($invoice, 10.0))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'already in progress');
+    expect(fn () => $service->tryPayWithCredits($invoice))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'already in progress');
+});
+
+test('a partly paid invoice uses a single payment rather than a full-price subscription', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'status' => Invoice::STATUS_UNPAID]);
+    $gateway = createEntity(PayGateway::class, ['id' => 2, 'enabled' => true]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findByHash')->with('hash')->andReturn($invoice);
+    $gatewayRepo = Mockery::mock(PayGatewayRepository::class);
+    $gatewayRepo->shouldReceive('find')->with(2)->andReturn($gateway);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo);
+    $subscriptions = Mockery::mock(ServiceSubscription::class);
+    $subscriptions->shouldNotReceive('isSubscribable');
+    $adapter = new class {
+        public function getConfig(): array
+        {
+            return [];
+        }
+
+        public function getHtml($api, int $invoiceId, bool $subscribe): string
+        {
+            expect($invoiceId)->toBe(10)->and($subscribe)->toBeFalse();
+
+            return 'payment';
+        }
+    };
+    $gateways = Mockery::mock(ServicePayGateway::class);
+    $gateways->shouldReceive('canPerformSinglePayment')->with($gateway)->andReturn(true);
+    $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);
+    $fees = Mockery::mock(ServiceGatewayFees::class);
+    $fees->shouldReceive('apply')->once()->with($invoice, $gateway);
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('checkInvoiceAuth')->once();
+    $service->shouldReceive('getAmountPaid')->once()->with($invoice)->andReturn(20.0);
+    $di = container();
+    $di['em'] = $em;
+    $di['api_system'] = new stdClass();
+    $di['mod_service'] = $di->protect(fn (string $name, string $sub = ''): object => match ($sub) {
+        'Subscription' => $subscriptions,
+        'PayGateway' => $gateways,
+        'GatewayFees' => $fees,
+    });
+    $service->setDi($di);
+
+    expect($service->processInvoice(['hash' => 'hash', 'gateway_id' => 2])['subscription'])->toBeFalse();
+});
+
+test('credit settlement retains the fee after an earlier gateway payment', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 20, 'issued' => true, 'status' => Invoice::STATUS_UNPAID]);
+    $transactions = Mockery::mock(TransactionRepository::class);
+    $transactions->shouldReceive('getProcessedSumsByInvoiceIds')->with([10])->andReturn([10 => 20.0]);
+    $balance = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $balance->shouldReceive('getClientBalanceForUpdate')->with(20)->andReturn(103.0);
+    $fees = Mockery::mock(ServiceGatewayFees::class);
+    $fees->shouldNotReceive('remove');
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getTransactionRepository')->andReturn($transactions);
+    $service->shouldReceive('getTotalWithTax')->with($invoice)->andReturn(103.0);
+    $service->shouldReceive('markAsPaid')->once()->with($invoice, false, false, true)->andReturn(true);
+    $di = container();
+    $di['em']->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository());
+    $receiptRepository = Mockery::mock(Box\Mod\Client\Repository\ClientBalanceRepository::class)->shouldIgnoreMissing();
+    $receiptRepository->shouldReceive('reconcileHistoricalGatewayReceiptsForInvoice')->with(10);
+    $receiptRepository->shouldReceive('getGatewayReceiptSumForInvoice')->once()->with(10)->andReturn(20.0);
+    $di['em']->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepository);
+    $di['em']->shouldReceive('getReference')->with(Client::class, 20)->andReturn(createEntity(Client::class, ['id' => 20]));
+    $di['em']->shouldReceive('persist')->once()->with(Mockery::on(fn ($entry): bool => $entry instanceof ClientBalance && (float) $entry->getAmount() === -103.0));
+    $di['em']->shouldReceive('flush')->once();
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($sub) === 'gatewayfees' ? $fees : $balance);
+    $service->setDi($di);
+
+    expect($service->tryPayWithCredits($invoice))->toBeTrue();
+});
+
+test('credit payment refuses an enclosing transaction before taking the client lock', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'client_id' => 7]);
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('isTransactionActive')->once()->andReturn(true);
+    $connection->shouldNotReceive('fetchOne');
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->once()->andReturn($connection);
+    $di = container();
+    $di['em'] = $em;
+    $service = new Service();
+    $service->setDi($di);
+
+    expect(fn () => $service->tryPayWithCredits($invoice))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'outside an existing transaction');
+});
+
+test('partly paid recurring invoices are not offered as subscribable', function (): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getAmountPaid')->andReturn(20.0);
+    $invoiceModel = createEntity(Invoice::class, ['status' => Invoice::STATUS_UNPAID]);
+
+    $invoiceModel->hash = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+
+    $invoiceItemModel = createEntity(InvoiceItem::class, ['price' => '100.00', 'quantity' => 1]);
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getCompany')
+        ->atLeast()->once();
+    $systemService->shouldReceive('getParamValue')
+        ->atLeast()->once()
+        ->andReturn(5);
+
+    $subscriptionServiceMock = Mockery::mock(ServiceSubscription::class);
+    $subscriptionServiceMock->shouldReceive('getSubscriptionPeriod')
+        ->byDefault()
+        ->andReturn('1W');
+    $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')
+        ->atLeast()->once()
+        ->andReturn([$invoiceItemModel]);
+
+    $periodMock = Mockery::mock(FOSSBilling\Core\Period::class);
+    $periodMock->shouldReceive('getUnit');
+    $periodMock->shouldReceive('getQty');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(function ($serviceName, $sub = '') use ($systemService, $subscriptionServiceMock, $invoiceItemServiceMock) {
+        $service = null;
+        if ($sub == 'InvoiceItem') {
+            $service = $invoiceItemServiceMock;
+        }
+        if (is_string($serviceName) && strtolower($serviceName) === 'system') {
+            $service = $systemService;
+        }
+        if ($sub === 'Subscription') {
+            $service = $subscriptionServiceMock;
+        }
+
+        return $service;
+    });
+    $di['period'] = $di->protect(fn (): Mockery\MockInterface => $periodMock);
+
+    $service->setDi($di);
+
+    $result = $service->toApiArray($invoiceModel);
+    expect($result)->toBeArray();
+    expect($result['currency_rate'])->toBe(1);
+    expect($result['paid_at'])->toBeNull();
+    expect($result['amount_paid'])->toBe(20.0);
+    expect($result['subscribable'])->toBeFalse();
+    expect($result['balance_due'])->toBe(80.0);
+    expect($result['credit_applied'])->toBe(0.0);
+});
+
+test('a linked domain is quoted free while its hosting payment is pending', function (): void {
+    $service = new Service();
+
+    $order = createEntity(Order::class, ['id' => 20, 'clientId' => 7, 'productId' => 2, 'currency' => 'EUR', 'price' => '8.00', 'quantity' => 1, 'status' => Order::STATUS_ACTIVE]);
+
+    $product = createEntity(Product::class, ['id' => 2, 'type' => ProductService::DOMAIN]);
+
+    $productService = Mockery::mock(ProductService::class)->makePartial();
+    $productService->shouldReceive('findProductById')->once()->with(2)->andReturn($product);
+    $productService->shouldReceive('getProductRenewalLineConfig')->once()->andReturn(['price' => 12.0, 'quantity' => 1]);
+    $productService->shouldReceive('hasFreeDomainRenewal')->once()->with(20)->andReturn(false);
+    $productService->shouldReceive('isFreeDomainRenewalOffered')->once()->andReturn(true);
+    $productService->shouldReceive('getProductModuleService')->andReturn(Mockery::mock()->shouldIgnoreMissing());
+
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('getRateByCode')->once()->with('EUR')->andReturn(2.0);
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
+
+    $di = container();
+    $subscription = Mockery::mock(ServiceSubscription::class);
+    $subscription->shouldReceive('hasUncanceledSubscriptionForOrder')->andReturn(false);
+    $di['mod_service'] = $di->protect(moduleService([
+        'invoice:subscription' => $subscription,
+        'product' => $productService,
+        'currency' => $currencyService,
+    ]));
+    $service->setDi($di);
+
+    $resolved = $service->resolveRenewalLine($order);
+
+    expect($resolved['price'])->toBe(0.0)
+        ->and($resolved['line']['price'])->toBe(0.0)
+        ->and($resolved['line']['free_domain_renewal'])->toBeTrue()
+        ->and($resolved['line']['free_domain_waiting_hosting'])->toBeTrue()
+        ->and($resolved['line']['quantity'])->toBe(1);
+});
+
+test('a paid pending free renewal invoice is reused after hosting payment', function (): void {
+    $order = createEntity(Order::class, ['id' => 20]);
+    $invoice = createEntity(Invoice::class, ['id' => 10, 'status' => Invoice::STATUS_PAID]);
+    $item = createEntity(InvoiceItem::class, ['invoice' => $invoice]);
+    $items = Mockery::mock(InvoiceItemRepository::class);
+    $items->shouldReceive('findPaidPendingRenewal')->once()->with(20)->andReturn($item);
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('resolveRenewalLine')->once()->with($order)->andReturn(['price' => 0.0, 'line' => ['free_domain_renewal' => true, 'free_domain_waiting_hosting' => false]]);
+    $service->shouldReceive('getInvoiceItemRepository')->once()->andReturn($items);
+    $di = container();
+    $di['em']->shouldReceive('contains')->with($order)->andReturn(true);
+    $service->setDi($di);
+
+    expect($service->generateForOrder($order))->toBe($invoice);
+});
+
+test('failed renewal generation replaces a closed manager before allowing callback retry', function (): void {
+    $old = Mockery::mock(EntityManagerInterface::class);
+    $new = Mockery::mock(EntityManagerInterface::class);
+    $connection = Mockery::mock(Connection::class);
+    $subscriptions = Mockery::mock(SubscriptionRepository::class);
+    $subscriptions->shouldReceive('findOneBy')->once()->andThrow(new RuntimeException('invoice issuance failed'));
+    $old->shouldReceive('getRepository')->with(Subscription::class)->andReturn($subscriptions);
+    $old->shouldReceive('isOpen')->once()->andReturn(false);
+    $old->shouldReceive('getConnection')->once()->andReturn($connection);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('createEntityManager')->once()->with($connection)->andReturn($new);
+    $di = container();
+    $di['em'] = $old;
+    $service->setDi($di);
+    expect(fn () => $service->generateRenewalInvoiceForSubscriptionPayment('sub_failed', 1, 2, 82))
+        ->toThrow(Box\Mod\Invoice\Exception\RetryableCallbackException::class, 'temporarily unavailable');
+    expect($di['em'])->toBe($new);
+});
+
+test('refundInvoice books a custom line at the exact amount, tax-exempt', function (): void {
+    $line = createEntity(InvoiceItem::class, ['type' => InvoiceItem::TYPE_ORDER, 'price' => 100.0, 'quantity' => 1, 'taxed' => true]);
+    setEntityId($line, 11);
+
+    $invoiceModel = createEntity(Invoice::class, ['clientId' => 5, 'currency' => 'USD', 'taxrate' => '20']);
+    $invoiceModel->setStatus(Invoice::STATUS_PAID);
+    setEntityId($invoiceModel, 10);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    // The taxed original totals 120; the note holds only the untaxed custom line.
+    $serviceMock->shouldReceive('getTotalWithTax')->andReturnUsing(
+        static fn (Invoice $inv): float => $inv->getCreditNoteForInvoiceId() === null ? 120.0 : -25.0
+    );
+    $serviceMock->shouldReceive('countIncome')->once();
+    $serviceMock->shouldReceive('toApiArray')->andReturn(['id' => 11, 'total' => -25.0]);
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
+
+    $notes = [];
+    $serviceMock->shouldReceive('addNote')
+        ->times(3)
+        ->andReturnUsing(function (Invoice $model, string $note) use (&$notes): bool {
+            $notes[] = $note;
+
+            return true;
+        });
+
+    $events = [];
+    $eventDispatcher = new class($events) {
+        public function __construct(private array &$events)
+        {
+        }
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_refund_logic', 'manual')
+        ->andReturn('credit_note');
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_number_padding')
+        ->andReturn(5);
+    $systemService->shouldReceive('getCompany')
+        ->andReturn([]);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_hash_lifetime_days', '90')
+        ->andReturn(90);
+    $systemService->shouldReceive('reserveNextNumericParamValue')
+        ->once()
+        ->with('invoice_cn_starting_number', 1)
+        ->andReturn(7);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_cn_series', 'CN-')
+        ->andReturn('CN-');
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_email_attach_pdf')
+        ->andReturn(false);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once();
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->andReturn([$line]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('lockAndGetStatus')->once()->with(10)->andReturn(Invoice::STATUS_PAID);
+    $invoiceRepo->shouldReceive('findBy')->andReturn([]);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+
+    $creditNote = null;
+    $synthetic = null;
+    $em->shouldReceive('persist')->atLeast()->once()->andReturnUsing(
+        function (object $entity) use ($invoiceModel, &$creditNote, &$synthetic): void {
+            if ($entity instanceof Invoice && $entity !== $invoiceModel) {
+                $creditNote = $entity;
+                setEntityId($entity, 101);
+            }
+            if ($entity instanceof InvoiceItem) {
+                $synthetic = $entity;
+            }
+        }
+    );
+    $em->shouldReceive('flush')->atLeast()->once();
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService([
+        'system' => $systemService,
+        'email' => $emailService,
+    ]));
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $serviceMock->setDi($di);
+
+    $title = 'Partial chargeback R-1 of payment P-9.';
+    $options = ['gateway_refund' => false, 'custom_line' => ['title' => $title, 'amount' => 25.0]];
+    expect($serviceMock->refundInvoice($invoiceModel, 'PayPal chargeback R-1 of payment P-9.', null, $options))->toBe(101);
+
+    expect($creditNote)->not->toBeNull();
+    expect($creditNote->getCreditNoteForInvoiceId())->toBe(10);
+    expect($creditNote->getSerie())->toBe('CN-');
+    expect($creditNote->getStatus())->toBe(Invoice::STATUS_REFUNDED);
+
+    expect($synthetic)->not->toBeNull();
+    expect($synthetic->getType())->toBe(InvoiceItem::TYPE_CUSTOM);
+    expect($synthetic->getTask())->toBe(InvoiceItem::TASK_VOID);
+    expect($synthetic->getStatus())->toBe(InvoiceItem::STATUS_EXECUTED);
+    expect($synthetic->getTitle())->toBe($title);
+    expect($synthetic->getQuantity())->toBe(1);
+    expect((float) $synthetic->getPrice())->toEqual(-25.0);
+    expect($synthetic->getTaxed())->toBeFalse();
+    expect($synthetic->getRefundedItemId())->toBeNull();
+    expect($synthetic->getRelId())->toBeNull();
+    expect($synthetic->getInvoice())->toBe($creditNote);
+
+    expect((float) $invoiceModel->getRefund())->toEqual(25.0);
+    expect($invoiceModel->getStatus())->toBe(Invoice::STATUS_PAID);
+    expect($notes)->toContain('PayPal chargeback R-1 of payment P-9.')
+        ->and($notes)->not->toContain('Offline refund: the amount was returned outside FOSSBilling; this credit note records it.');
+    expect($events)->toHaveCount(2);
+});
+
+test('refundInvoice validates custom lines', function (): void {
+    $line = createEntity(InvoiceItem::class, ['price' => 100.0, 'quantity' => 1, 'taxed' => false]);
+    setEntityId($line, 11);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getTotalWithTax')->andReturn(100.0);
+    $serviceMock->shouldReceive('countIncome')->never();
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_refund_logic', 'manual')
+        ->andReturn('credit_note');
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_number_padding')
+        ->andReturn(5);
+    $systemService->shouldReceive('getCompany')
+        ->andReturn([]);
+    $systemService->shouldReceive('reserveNextNumericParamValue')
+        ->andReturn(7);
+    $systemService->shouldReceive('getParamValue')
+        ->with('invoice_cn_series', 'CN-')
+        ->andReturn('CN-');
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->andReturn([$line]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('lockAndGetStatus')->andReturn(Invoice::STATUS_PAID);
+    $invoiceRepo->shouldReceive('findBy')->andReturn([]);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldNotReceive('persist');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(moduleService(['system' => $systemService]));
+    $di['event_dispatcher'] = new class {
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            return $event;
+        }
+    };
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $serviceMock->setDi($di);
+
+    $invoiceModel = createEntity(Invoice::class, ['clientId' => 5]);
+    $invoiceModel->setStatus(Invoice::STATUS_PAID);
+    setEntityId($invoiceModel, 10);
+
+    $valid = ['title' => 'Partial chargeback R-1 of payment P-9.', 'amount' => 25.0];
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, null, ['gateway_refund' => false, 'custom_line' => 'nope']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Custom refund line is invalid');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, null, ['gateway_refund' => false, 'custom_line' => ['title' => '  ', 'amount' => 25.0]]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'needs a title');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, null, ['gateway_refund' => false, 'custom_line' => ['title' => 'X', 'amount' => 0]]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'greater than zero');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, null, ['gateway_refund' => false, 'custom_line' => ['title' => 'X', 'amount' => -5]]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'cannot be negative');
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, [11 => 1], ['gateway_refund' => false, 'custom_line' => $valid]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'cannot be combined');
+
+    $invoiceModel->setRefund(90.0);
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, null, ['gateway_refund' => false, 'custom_line' => $valid]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'exceeds the remaining refundable amount');
+
+    $invoiceModel->setRefund(100.0);
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel, null, null, ['gateway_refund' => false, 'custom_line' => $valid]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'No remaining refundable amount');
+});
+
+test('refundInvoice stamps a custom line into the gateway refund metadata', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getTotalWithTax')->andReturnUsing(
+        static fn (Invoice $inv): float => $inv->getCreditNoteForInvoiceId() === null ? 100.0 : -25.0
+    );
+    $serviceMock->shouldReceive('countIncome')->once();
+    $serviceMock->shouldReceive('addNote')->atLeast()->times(4);
+    $serviceMock->shouldReceive('toApiArray')->andReturn(['id' => 7, 'total' => -25.0]);
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
+
+    $invoiceModel = createEntity(Invoice::class, ['clientId' => 5]);
+    $invoiceModel->setStatus(Invoice::STATUS_PAID);
+    $invoiceModel->setCurrency('USD');
+    $invoiceModel->setTaxrate('0');
+    setEntityId($invoiceModel, 19);
+
+    $payGateway = createEntity(PayGateway::class, []);
+    setEntityId($payGateway, 7);
+    $invoiceModel->setGateway($payGateway);
+
+    $line = createEntity(InvoiceItem::class, ['type' => InvoiceItem::TYPE_ORDER, 'price' => 100.0, 'quantity' => 1, 'taxed' => false]);
+    setEntityId($line, 12);
+
+    $stripeTx = createEntity(Transaction::class, []);
+    $stripeTx->setGateway($payGateway);
+    $stripeTx->setTxnId('pi_123');
+    $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
+
+    $title = 'Partial chargeback R-1 of payment P-9.';
+    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter->shouldReceive('supportsRefunds')->andReturn(true);
+    $adapter->shouldReceive('listRefundsForTransaction')->once()->andReturn([]);
+    $adapter->shouldReceive('refundPayment')->once()
+        ->with('pi_123', 25.0, Mockery::any(), Mockery::on(static fn (array $metadata): bool => ($metadata['lines'] ?? null) === 'custom:25.00:' . $title))
+        ->andReturn('re_123');
+
+    $payGatewayService = Mockery::mock(ServicePayGateway::class);
+    $payGatewayService->shouldReceive('getPaymentAdapter')->once()->with($payGateway)->andReturn($adapter);
+
+    $events = [];
+    $eventDispatcher = new class($events) {
+        public function __construct(private array &$events)
+        {
+        }
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_refund_logic', 'manual')->andReturn('credit_note');
+    $systemService->shouldReceive('getParamValue')->with('invoice_number_padding')->andReturn(5);
+    $systemService->shouldReceive('getCompany')->andReturn([]);
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn(90);
+    $systemService->shouldReceive('reserveNextNumericParamValue')->once()->with('invoice_cn_starting_number', 1)->andReturn(13);
+    $systemService->shouldReceive('getParamValue')->with('invoice_cn_series', 'CN-')->andReturn('CN-');
+    $systemService->shouldReceive('getParamValue')->with('invoice_email_attach_pdf')->andReturn(false);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once();
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->andReturn([$line]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('lockAndGetStatus')->once()->with(19)->andReturn(Invoice::STATUS_PAID);
+    $invoiceRepo->shouldReceive('findBy')->andReturn([]);
+    $txRepo = Mockery::mock(TransactionRepository::class);
+    $txRepo->shouldReceive('findBy')->andReturnUsing(fn (array $criteria): array => ($criteria['type'] ?? null) === Payment_Transaction::TXTYPE_REFUND ? [] : [$stripeTx]);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+
+    $persisted = [];
+    $em->shouldReceive('persist')->atLeast()->once()->andReturnUsing(function (object $entity) use (&$persisted): void {
+        if ($entity instanceof Invoice && $entity->getId() === null) {
+            setEntityId($entity, 7);
+        }
+        $persisted[] = $entity;
+    });
+    $em->shouldReceive('flush')->atLeast()->once();
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(function ($name, $sub = '') use ($systemService, $emailService, $payGatewayService) {
+        if ($name === 'Invoice' && $sub === 'PayGateway') {
+            return $payGatewayService;
+        }
+
+        return moduleService(['system' => $systemService, 'email' => $emailService])($name, (string) $sub);
+    });
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+    expect($serviceMock->refundInvoice($invoiceModel, null, null, ['custom_line' => ['title' => $title, 'amount' => 25.0]]))->toBe(7);
+});
+
+test('refundInvoice aborts before Stripe when the deposit credit cannot be reversed', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getReservedCredit')->byDefault()->andReturn(0.0);
+    $serviceMock->shouldReceive('getTotal')->never();
+    $serviceMock->shouldReceive('countIncome')->never();
+
+    $invoiceModel = createEntity(Invoice::class, ['clientId' => 5]);
+    $invoiceModel->setStatus(Invoice::STATUS_PAID);
+    $invoiceModel->setCurrency('USD');
+    $invoiceModel->setTaxrate('0');
+    setEntityId($invoiceModel, 17);
+
+    $payGateway = createEntity(PayGateway::class, []);
+    setEntityId($payGateway, 7);
+    $invoiceModel->setGateway($payGateway);
+
+    $stripeTx = createEntity(Transaction::class, []);
+    $stripeTx->setGateway($payGateway);
+    $stripeTx->setTxnId('pi_123');
+    $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
+
+    $adapter = Mockery::mock('Payment_Adapter_Stripe');
+    $adapter->shouldReceive('supportsRefunds')->andReturn(true);
+    $adapter->shouldReceive('listRefundsForTransaction')->never();
+    $adapter->shouldNotReceive('refundPayment');
+
+    $payGatewayService = Mockery::mock(ServicePayGateway::class);
+    $payGatewayService->shouldReceive('getPaymentAdapter')->once()->andReturn($adapter);
+
+    $clientModel = createEntity(Client::class, []);
+    setEntityId($clientModel, 5);
+
+    $balanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $balanceService->shouldReceive('getClientBalance')->once()->andReturn(5.0);
+    $balanceService->shouldNotReceive('getClientBalanceForUpdate');
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->andReturn([createEntity(InvoiceItem::class, ['price' => 20.0, 'quantity' => 1, 'taxed' => false, 'type' => 'deposit'])]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findBy')->andReturn([]);
+    $txRepo = Mockery::mock(TransactionRepository::class);
+    $txRepo->shouldReceive('findBy')->once()->andReturn([$stripeTx]);
+    $clientRepo = Mockery::mock(ClientRepository::class);
+    $clientRepo->shouldReceive('find')->with(5)->andReturn($clientModel);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+    $em->shouldReceive('getRepository')->with(Client::class)->andReturn($clientRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(function ($name, $sub = '') use ($payGatewayService, $balanceService) {
+        if ($name === 'Invoice' && $sub === 'PayGateway') {
+            return $payGatewayService;
+        }
+        if ($name === 'Client' && $sub === 'Balance') {
+            return $balanceService;
+        }
+
+        return Mockery::mock()->shouldIgnoreMissing();
+    });
+    $di['event_dispatcher'] = Mockery::mock()->shouldIgnoreMissing();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+    expect(fn () => $serviceMock->refundInvoice($invoiceModel))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'insufficient');
+});
+
+test('tryPayWithCredits refuses an invoice whose bank debit is clearing', function (): void {
+    $invoice = createEntity(Invoice::class);
+    $invoice->id = 10;
+    $invoice->client_id = 20;
+    $invoice->issued = 1;
+    $invoice->status = Invoice::STATUS_UNPAID;
+
+    $balanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $balanceService->shouldNotReceive('getClientBalanceForUpdate');
+
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('fetchAllAssociative')->once()->andReturn([]);
+    $connection->shouldReceive('isTransactionActive')->andReturnFalse();
+    $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\SQLitePlatform());
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->once()->andReturn(['amount' => '10.00', 'currency' => 'USD', 'created_at' => '2026-01-01 10:00:00']);
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('isInvoiceTypeDeposit')->once()->with($invoice)->andReturn(false);
+    $service->shouldNotReceive('getTotalWithTax');
+    $service->shouldNotReceive('markAsPaid');
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('refresh')->byDefault();
+    $em->shouldReceive('wrapInTransaction')->andReturnUsing(fn (callable $callback): mixed => $callback());
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_UNPAID, 'issued' => true]));
+    $em->shouldReceive('getConnection')->andReturn($connection);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn (): object => $balanceService);
+    $service->setDi($di);
+
+    expect($service->tryPayWithCredits($invoice))->toBeFalse();
+});
+
+test('skips before due invoice reminder while a bank debit is clearing', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('isInvoiceReminderIntervalEnabled')->once()->andReturn(true);
+    $serviceMock->shouldNotReceive('sendInvoiceReminder');
+
+    $eventMock = new BeforeInvoiceIsDueEvent(1, 7, [7]);
+
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->once()->andReturn(['amount' => '10.00', 'currency' => 'USD', 'created_at' => '2026-01-01 10:00:00']);
+    $connection->shouldNotReceive('executeStatement');
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($connection);
+
+    $serviceMock->setDi($di);
+
+    $serviceMock->onEventBeforeInvoiceIsDue($eventMock);
+    expect(true)->toBeTrue();
+});
+
+test('unpaid invoices expose a payment still clearing', function (): void {
+    $service = new Service();
+    $invoiceModel = createEntity(Invoice::class);
+    $invoiceModel->hash = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+    $invoiceModel->status = Invoice::STATUS_UNPAID;
+
+    $invoiceItemModel = createEntity(InvoiceItem::class, []);
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getCompany')->atLeast()->once();
+    $systemService->shouldReceive('getParamValue')->atLeast()->once()->andReturn(5);
+
+    $subscriptionServiceMock = Mockery::mock(ServiceSubscription::class);
+    $subscriptionServiceMock->shouldReceive('getSubscriptionPeriod')->byDefault()->andReturn('1W');
+    $invoiceItemServiceMock = Mockery::mock(ServiceInvoiceItem::class);
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->atLeast()->once()->andReturn([$invoiceItemModel]);
+
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->andReturn(['amount' => '25.00', 'currency' => 'EUR', 'created_at' => '2026-01-05 10:00:00']);
+    $em->shouldReceive('getConnection')->andReturn($connection);
+
+    $periodMock = Mockery::mock(FOSSBilling\Core\Period::class);
+    $periodMock->shouldReceive('getUnit');
+    $periodMock->shouldReceive('getQty');
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(function ($serviceName, $sub = '') use ($systemService, $subscriptionServiceMock, $invoiceItemServiceMock) {
+        $service = null;
+        if ($sub == 'InvoiceItem') {
+            $service = $invoiceItemServiceMock;
+        }
+        if (is_string($serviceName) && strtolower($serviceName) === 'system') {
+            $service = $systemService;
+        }
+        if ($sub === 'Subscription') {
+            $service = $subscriptionServiceMock;
+        }
+
+        return $service;
+    });
+    $di['period'] = $di->protect(fn (): Mockery\MockInterface => $periodMock);
+
+    $service->setDi($di);
+
+    $result = $service->toApiArray($invoiceModel);
+    expect($result['pending_payment'])->toBe(['amount' => '25.00', 'currency' => 'EUR', 'created_at' => '2026-01-05 10:00:00']);
+});
+
+test('processInvoice refuses a new payment while one is still clearing', function (): void {
+    $service = new Service();
+    $invoice = createEntity(Invoice::class, ['id' => 70, 'status' => Invoice::STATUS_UNPAID, 'client_id' => 20]);
+
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findByHash')->once()->with('abc123')->andReturn($invoice);
+
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('quoteSingleIdentifier')->with('transaction')->andReturn('"transaction"');
+    $connection->shouldReceive('fetchAssociative')->once()->andReturn(['amount' => '10.00', 'currency' => 'USD', 'created_at' => '2026-01-01 10:00:00']);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getConnection')->andReturn($connection);
+
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect(fn () => $service->processInvoice(['hash' => 'abc123', 'gateway_id' => 5]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'still clearing');
+});
+
+test('dismissing a PayPal refund attempt and writing its audit note commit together', function (bool $failNote): void {
+    $db = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $db->executeStatement('CREATE TABLE invoice_gateway_refund_attempt (id VARCHAR(32) PRIMARY KEY, invoice_id INTEGER, state TEXT)');
+    $id = str_repeat('a', 32);
+    $db->insert('invoice_gateway_refund_attempt', ['id' => $id, 'invoice_id' => 15, 'state' => 'pending']);
+    $invoice = createEntity(Invoice::class, ['id' => 15, 'status' => Invoice::STATUS_PAID]);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(fn (callable $fn): mixed => $db->transactional(fn (): mixed => $fn()));
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn(invoiceLockingRepository(['status' => Invoice::STATUS_PAID]));
+    $em->shouldReceive('refresh')->with($invoice);
+    $em->shouldReceive('getConnection')->andReturn($db);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('withInvoiceRefundLock')->once()->andReturnUsing(fn (Invoice $inv, callable $fn): Invoice => $fn());
+    $note = $service->shouldReceive('addNote')->once()->with($invoice, Mockery::on(fn (string $note): bool => str_contains($note, 'Staff #7') && str_contains($note, $id)));
+    if ($failNote) {
+        $note->andThrow(new RuntimeException('audit failed'));
+    } else {
+        $note->andReturnTrue();
+    }
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    if ($failNote) {
+        expect(fn () => $service->dismissGatewayRefundAttempt($invoice, $id, 7))->toThrow(RuntimeException::class, 'audit failed');
+    } else {
+        expect($service->dismissGatewayRefundAttempt($invoice, $id, 7))->toBeTrue();
+    }
+    expect($db->fetchOne('SELECT state FROM invoice_gateway_refund_attempt WHERE id = ?', [$id]))->toBe($failNote ? 'pending' : 'not_refunded');
+})->with([false, true]);
+
+test('reconciliation records the already returned refund and completes the attempt', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getTotal')->andReturn(20.0);
+    $serviceMock->shouldReceive('getTax')->andReturn(0.0);
+    $serviceMock->shouldReceive('countIncome')->once();
+    $serviceMock->shouldReceive('addNote')->atLeast()->times(4);
+    $serviceMock->shouldReceive('toApiArray')->andReturn(['id' => 3, 'total' => -20.0]);
+    $serviceMock->shouldReceive('extendInvoiceHashLifetime')->once();
+
+    $invoiceModel = createEntity(Invoice::class, ['clientId' => 5]);
+    $invoiceModel->setStatus(Invoice::STATUS_PAID);
+    $invoiceModel->setCurrency('USD');
+    $invoiceModel->setTaxrate('0');
+    setEntityId($invoiceModel, 12);
+
+    $payGateway = createEntity(PayGateway::class, []);
+    setEntityId($payGateway, 7);
+    $payGateway->setGateway('PayPalEmail');
+    $invoiceModel->setGateway($payGateway);
+
+    $stripeTx = createEntity(Transaction::class, []);
+    $stripeTx->setGateway($payGateway);
+    $stripeTx->setTxnId('CAPTURE-123');
+    $stripeTx->setType('paypal_rest')->setTxnStatus('Completed')->setAmount('20.00');
+    $stripeTx->setStatus(Transaction::STATUS_PROCESSED);
+
+    $db = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $db->executeStatement('CREATE TABLE invoice_gateway_refund_attempt (id VARCHAR(32) PRIMARY KEY, invoice_id INTEGER, fingerprint VARCHAR(64), state TEXT, created_at TEXT)');
+    $attemptId = Box\Mod\Invoice\GatewayRefundAttempt::prepare($db, 12, hash('sha256', json_encode([7, 'CAPTURE-123', 20.0, 'USD', 'full'], JSON_THROW_ON_ERROR)), true);
+    $serviceMock->shouldReceive('withInvoiceRefundLock')->once()->andReturnUsing(fn (Invoice $invoice, callable $callback): Invoice => $callback());
+
+    $events = [];
+    $eventDispatcher = new class($events) {
+        public function __construct(private array &$events)
+        {
+        }
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $systemService = Mockery::mock(SystemService::class);
+    $systemService->shouldReceive('getParamValue')->with('invoice_refund_logic', 'manual')->andReturn('credit_note');
+    $systemService->shouldReceive('getParamValue')->with('invoice_number_padding')->andReturn(5);
+    $systemService->shouldReceive('getCompany')->andReturn([]);
+    $systemService->shouldReceive('getParamValue')->with('invoice_hash_lifetime_days', '90')->andReturn(90);
+    $systemService->shouldReceive('reserveNextNumericParamValue')->once()->with('invoice_cn_starting_number', 1)->andReturn(8);
+    $systemService->shouldReceive('getParamValue')->with('invoice_cn_series', 'CN-')->andReturn('CN-');
+    $systemService->shouldReceive('getParamValue')->with('invoice_email_attach_pdf')->andReturn(false);
+
+    $emailService = Mockery::mock(EmailService::class);
+    $emailService->shouldReceive('sendTemplate')->once();
+
+    [$em, $invoiceItemRepo] = invoiceItemEmAndRepo();
+    $invoiceItemRepo->shouldReceive('findByInvoiceId')->andReturn([createEntity(InvoiceItem::class, ['price' => 20.0, 'quantity' => 1, 'taxed' => false])]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('lockAndGetStatus')->once()->with(12)->andReturn(Invoice::STATUS_PAID);
+    $invoiceRepo->shouldReceive('findBy')->andReturn([]);
+    $txRepo = Mockery::mock(TransactionRepository::class);
+    $txRepo->shouldReceive('findBy')->once()->andReturnUsing(fn (array $criteria): array => ($criteria['type'] ?? null) === Payment_Transaction::TXTYPE_REFUND ? [] : [$stripeTx]);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $txRepo->shouldReceive('findOneBy')->once()->andReturn(null);
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+    $em->shouldReceive('getConnection')->andReturn($db);
+
+    $persisted = [];
+    $em->shouldReceive('persist')->atLeast()->once()->andReturnUsing(function (object $entity) use (&$persisted): void {
+        if ($entity instanceof Invoice && $entity->getId() === null) {
+            setEntityId($entity, 3);
+        }
+        $persisted[] = $entity;
+    });
+    $em->shouldReceive('flush')->atLeast()->once();
+
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn ($name, $sub = '') => moduleService(['system' => $systemService, 'email' => $emailService])($name, (string) $sub));
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $serviceMock->setDi($di);
+    expect($serviceMock->reconcileGatewayRefund($invoiceModel, $attemptId, 're_123', null, 7))->toBe(3);
+    expect($db->fetchOne('SELECT state FROM invoice_gateway_refund_attempt WHERE id = ?', [$attemptId]))->toBe('completed');
+
+    $refundRows = array_values(array_filter($persisted, fn ($e): bool => $e instanceof Transaction && $e->getType() === Payment_Transaction::TXTYPE_REFUND));
+    expect($refundRows)->toHaveCount(1)
+        ->and($refundRows[0]->getTxnId())->toBe('re_123')
+        ->and($refundRows[0]->getStatus())->toBe(Transaction::STATUS_PROCESSED);
+});
+
+test('reconciliation rejects different refund lines before recording money', function (): void {
+    $db = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $db->executeStatement('CREATE TABLE invoice_gateway_refund_attempt (id VARCHAR(32) PRIMARY KEY, invoice_id INTEGER, fingerprint VARCHAR(64), state TEXT, created_at TEXT)');
+    $attempt = Box\Mod\Invoice\GatewayRefundAttempt::prepare($db, 12, hash('sha256', 'different selection'), true);
+    $invoice = createEntity(Invoice::class, ['id' => 12, 'client_id' => 5, 'status' => Invoice::STATUS_PAID, 'currency' => 'USD', 'taxrate' => '0']);
+    $gateway = createEntity(PayGateway::class, ['id' => 7]);
+    $invoice->setGateway($gateway);
+    $payment = createEntity(Transaction::class, ['id' => 5]);
+    $gateway->setGateway('PayPalEmail');
+    $payment->setGateway($gateway)->setTxnId('PAY-1')->setStatus(Transaction::STATUS_PROCESSED)->setTxnStatus('Completed')->setType('paypal_rest')->setAmount('20.00');
+    [$em, $itemRepo] = invoiceItemEmAndRepo();
+    $em->shouldReceive('getConnection')->andReturn($db);
+    $itemRepo->shouldReceive('findByInvoiceId')->with(12)->andReturn([createEntity(InvoiceItem::class, ['id' => 4, 'price' => 20, 'quantity' => 1, 'taxed' => false])]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findBy')->andReturn([]);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $txRepo = Mockery::mock(TransactionRepository::class);
+    $txRepo->shouldReceive('findBy')->once()->andReturn([$payment]);
+    $txRepo->shouldNotReceive('findOneBy');
+    $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
+    $service = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $service->shouldReceive('withInvoiceRefundLock')->once()->andReturnUsing(fn (Invoice $inv, callable $fn): Invoice => $fn());
+    $service->shouldNotReceive('countIncome');
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+
+    expect(fn () => $service->reconcileGatewayRefund($invoice, $attempt, 'REF-1', null, 7))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'do not match');
+    expect($db->fetchOne('SELECT state FROM invoice_gateway_refund_attempt WHERE id = ?', [$attempt]))->toBe('pending');
+});
+
+test('refund lookup finds completed PayPal payments but skips notifications and other gateways', function (string $gatewayCode, string $paymentType): void {
+    $invoice = createEntity(Invoice::class, ['id' => 12]);
+    $gateway = createEntity(PayGateway::class, ['id' => 7]);
+    $gateway->setGateway($gatewayCode);
+    $invoice->setGateway($gateway);
+    $otherGateway = createEntity(PayGateway::class, ['id' => 8]);
+    $otherGateway->setGateway('Stripe');
+    $other = createEntity(Transaction::class);
+    $other->setGateway($otherGateway)->setTxnId('pi_other')->setStatus(Transaction::STATUS_PROCESSED);
+    $notification = createEntity(Transaction::class);
+    $notification->setGateway($gateway)->setTxnId('NOTIFY-1')->setType('paypal_ipn')->setTxnStatus('Completed')->setAmount('20')->setStatus(Transaction::STATUS_PROCESSED);
+    $payment = createEntity(Transaction::class);
+    $payment->setGateway($gateway)->setTxnId('PAY-1')->setType($paymentType)->setTxnStatus('Completed')->setAmount('20')->setStatus(Transaction::STATUS_PROCESSED);
+    $repo = Mockery::mock(TransactionRepository::class);
+    $repo->shouldReceive('findBy')->once()->andReturn([$other, $notification, $payment]);
+    $di = container();
+    $di['em']->shouldReceive('getRepository')->with(Transaction::class)->andReturn($repo);
+    $service = new Service();
+    $service->setDi($di);
+
+    expect((new ReflectionMethod(Service::class, 'findRefundablePaymentTransaction'))->invoke($service, $invoice))->toBe($payment);
+})->with([
+    ['PayPalEmail', 'paypal_rest'],
+    ['PayPalEmail', 'web_accept'],
+    ['PayPalAutoPay', 'paypal_nvp'],
+]);
+
+test('ordinary checkout respects durable charge attempts until reconciliation', function (string $state, ?string $paymentId, int $attemptInvoice): void {
+    $db = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $schema = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($db);
+    (new Doctrine\ORM\Tools\SchemaTool($schema))->createSchema([$schema->getClassMetadata(Box\Mod\Invoice\Entity\GatewayChargeAttempt::class)]);
+    $db->executeStatement('CREATE TABLE "transaction" (id INTEGER PRIMARY KEY, invoice_id INTEGER, status TEXT, txn_status TEXT, amount TEXT, currency TEXT, created_at TEXT)');
+    $db->executeStatement('CREATE TABLE invoice_item (invoice_id INTEGER, type TEXT, rel_id INTEGER, order_id INTEGER)');
+    $attempt = Box\Mod\Invoice\GatewayChargeAttempts::begin($db, $attemptInvoice, 7);
+    if ($paymentId !== null) {
+        Box\Mod\Invoice\GatewayChargeAttempts::recordPayment($db, $attempt, $paymentId);
+    }
+    if ($state !== 'pending') {
+        Box\Mod\Invoice\GatewayChargeAttempts::resolve($db, $attempt, $state);
+    }
+    $before = $db->fetchAssociative('SELECT * FROM invoice_gateway_charge_attempt WHERE id = ?', [$attempt]);
+    $invoice = createEntity(Invoice::class, ['id' => 70, 'status' => Invoice::STATUS_UNPAID, 'client_id' => 20]);
+    $invoiceRepo = Mockery::mock(InvoiceRepository::class);
+    $invoiceRepo->shouldReceive('findByHash')->with('checkout-hash')->andReturn($invoice);
+    $gateway = createEntity(PayGateway::class, ['id' => 5, 'enabled' => true]);
+    $gatewayRepo = Mockery::mock(PayGatewayRepository::class);
+    $gatewayRepo->shouldReceive('find')->once()->with(5)->andReturn($gateway);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('getConnection')->andReturn($db);
+    $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+    $em->shouldReceive('getRepository')->with(PayGateway::class)->andReturn($gatewayRepo);
+    $adapter = new class {
+        public int $calls = 0;
+
+        public function getConfig(): array
+        {
+            return [];
+        }
+
+        public function getHtml(mixed $api, int $invoiceId, bool $subscribe): string
+        {
+            ++$this->calls;
+
+            return 'checkout generated';
+        }
+    };
+    $subscription = Mockery::mock(ServiceSubscription::class);
+    $subscription->shouldReceive('isSubscribable')->once()->with(70)->andReturnFalse();
+    $gatewayService = Mockery::mock(ServicePayGateway::class);
+    $gatewayService->shouldReceive('canPerformSinglePayment')->once()->with($gateway)->andReturnTrue();
+    $gatewayService->shouldReceive('getPaymentAdapter')->once()->andReturn($adapter);
+    $fees = Mockery::mock(Box\Mod\Invoice\ServiceGatewayFees::class);
+    $fees->shouldReceive('apply')->once()->with($invoice, $gateway);
+    $requested = [];
+    $di = container();
+    $di['em'] = $em;
+    $di['api_system'] = new stdClass();
+    $di['mod_service'] = $di->protect(function (string $module, string $sub) use ($subscription, $gatewayService, $fees, &$requested): object {
+        $requested[] = $sub;
+
+        return match ($sub) {
+            'Subscription' => $subscription,
+            'PayGateway' => $gatewayService,
+            'GatewayFees' => $fees,
+        };
+    });
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getAmountPaid')->once()->with($invoice)->andReturn(0.0);
+    $service->setDi($di);
+    $data = ['hash' => 'checkout-hash', 'gateway_id' => 5];
+
+    try {
+        if ($state === 'pending' && $attemptInvoice === 70) {
+            expect(fn () => $service->processInvoice($data))
+                ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'needs reconciliation');
+            expect($requested)->toBeEmpty()->and($adapter->calls)->toBe(0)
+                ->and((int) $db->fetchOne('SELECT COUNT(*) FROM "transaction"'))->toBe(0)
+                ->and($db->fetchAssociative('SELECT * FROM invoice_gateway_charge_attempt WHERE id = ?', [$attempt]))->toBe($before);
+            Box\Mod\Invoice\GatewayChargeAttempts::resolve($db, $attempt, 'failed');
+        }
+        expect($service->processInvoice($data)['result'])->toBe('checkout generated')
+            ->and($adapter->calls)->toBe(1)
+            ->and((int) $db->fetchOne('SELECT COUNT(*) FROM invoice_gateway_charge_attempt'))->toBe(1);
+    } finally {
+        $db->close();
+    }
+})->with([
+    'unknown provider outcome without a transaction' => ['pending', null, 70],
+    'known provider reference awaiting settlement' => ['pending', 'provider-reference', 70],
+    'definitively failed attempt' => ['failed', null, 70],
+    'reconciled settled attempt' => ['settled', 'provider-reference', 70],
+    'another invoice awaiting reconciliation' => ['pending', null, 71],
+]);
+
+test('guarded draft cleanup keeps a payment arriving before the invoice lock is acquired', function (): void {
+    $invoice = createEntity(Invoice::class, ['id' => 55, 'status' => Invoice::STATUS_UNPAID]);
+    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $connection->executeStatement('CREATE TABLE client_order (id INTEGER PRIMARY KEY, unpaid_invoice_id INTEGER)');
+    $connection->executeStatement('CREATE TABLE "transaction" (id INTEGER PRIMARY KEY, invoice_id INTEGER, status TEXT, txn_status TEXT, amount TEXT, currency TEXT, created_at TEXT)');
+    $connection->insert('client_order', ['id' => 7, 'unpaid_invoice_id' => 55]);
+
+    [$em] = invoiceItemEmAndRepo();
+    $em->shouldReceive('getConnection')->andReturn($connection);
+    $em->shouldReceive('refresh')->once()->with($invoice, Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE)->andReturnUsing(static function () use ($connection): void {
+        $connection->executeStatement("INSERT INTO \"transaction\" VALUES (1, 55, 'processing', 'processing', '10.00', 'USD', '2026-01-01')");
+    });
+    $em->shouldNotReceive('remove', 'flush');
+    $di = container();
+    $di['em'] = $em;
+    $service = new Service();
+    $service->setDi($di);
+
+    expect($service->rmInvoice($invoice, false, false, true))->toBeFalse()
+        ->and($connection->fetchOne('SELECT unpaid_invoice_id FROM client_order WHERE id = 7'))->toBe(55)
+        ->and(Box\Mod\Invoice\PendingPayments::forInvoice($connection, 55))->not->toBeNull();
 });

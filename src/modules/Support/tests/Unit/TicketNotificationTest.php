@@ -17,8 +17,8 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMSetup;
 use Doctrine\ORM\Tools\SchemaTool;
-use FOSSBilling\Identity\Guest;
-use FOSSBilling\InformationException;
+use FOSSBilling\Core\Exception\InformationException;
+use FOSSBilling\Core\Identity\Guest;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\HttpFoundation\Request;
 

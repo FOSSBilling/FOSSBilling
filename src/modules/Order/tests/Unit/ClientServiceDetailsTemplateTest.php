@@ -40,6 +40,11 @@ function renderClientServiceDetails(array $orderOverrides = [], array $service =
             return [];
         }
 
+        public function order_cancel_request_get(): ?array
+        {
+            return null;
+        }
+
         public function order_upgradables(array $data): array
         {
             return [8 => 'Larger plan'];
@@ -102,7 +107,7 @@ test('service details retain extension slots, service controls and request conte
     foreach (['content.start', 'details.after', 'actions.end', 'service.before', 'service.after'] as $slot) {
         expect($html)->toContain('data-widget="client.order.manage.' . $slot . '"');
     }
-    expect($html)->toContain('Service controls loaded', 'Send Upgrade Request', 'It does not cancel your service immediately.', 'name="rel_task" value="cancel"', 'name="rel_task" value="upgrade"', 'name="rel_id" value="5"');
+    expect($html)->toContain('Service controls loaded', 'Send Upgrade Request', 'Staff will review your cancellation request.', 'name="type" id="cancel-type-period" value="end_of_period"', 'name="rel_task" value="upgrade"', 'name="rel_id" value="5"');
     expect($html)->toContain('aria-describedby="cancel-description"', 'Keep Service');
     expect(strpos($html, 'Billing and Renewal'))->toBeLessThan(strpos($html, 'Service controls loaded'))
         ->and(strpos($html, 'Service controls loaded'))->toBeLessThan(strpos($html, 'Service Record'));
@@ -131,8 +136,9 @@ test('service request dialogs use labelled unique fields and the shared API form
     @$document->loadHTML($html);
     $xpath = new DOMXPath($document);
     expect($xpath->query('//h1')->length)->toBe(1)
-        ->and($xpath->query('//form[@data-fb-api and @action="/api/client/support/ticket_create"]')->length)->toBe(3)
-        ->and($html)->toContain('editor-textarea', 'name="rel_task" value="cancel"', 'name="rel_task" value="upgrade"', 'onServiceTicketCreated');
+        ->and($xpath->query('//form[@data-fb-api and @action="/api/client/support/ticket_create"]')->length)->toBe(2)
+        ->and($xpath->query('//form[@data-fb-api and @action="/api/client/order/cancel_request"]')->length)->toBe(1)
+        ->and($html)->toContain('editor-textarea', 'name="reason"', 'name="id" value="5"', 'name="rel_task" value="upgrade"', 'onServiceTicketCreated');
     $ids = [];
     foreach ($xpath->query('//*[@id]') as $element) {
         $id = $element->getAttribute('id');

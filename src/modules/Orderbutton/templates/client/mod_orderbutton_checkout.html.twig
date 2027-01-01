@@ -49,7 +49,7 @@
                         {% if request.show_custom_form_values %}
                             <tr>
                                 <td colspan="3" class="cart-custom-fields">
-                                    {% if item.form_id and guest.extension_is_on({"mod":"formbuilder"}) %}
+                                    {% if item.form_id and guest.extension_is_on({"module":"formbuilder"}) %}
                                         {% set form = guest.formbuilder_get({"id": item.form_id}) %}
                                         {# debug form #}
                                         <div class="well">
@@ -195,7 +195,7 @@
                                                                 {% if gtw.logo.avif|default(null) %}
                                                                     <source srcset="{{ gtw.logo.avif }}" type="image/avif">
                                                                 {% endif %}
-                                                                <img class="fb-image-contain" src="{{ gtw.logo.logo }}" alt="" width="48" height="32">
+                                                                <img class="fb-image-contain" src="{{ gtw.logo.logo }}" alt=""{% if gtw.logo.custom|default(false) %} style="width: {{ gtw.logo.width }}; max-width: 100%; max-height: 150px;"{% else %} width="48" height="32"{% endif %}>
                                                             </picture>
                                                             <span>{{ gtw.title }}</span>
                                                         </label>

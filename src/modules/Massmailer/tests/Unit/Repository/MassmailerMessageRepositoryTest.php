@@ -57,7 +57,7 @@ test('get search query builder groups search clause when status filter is presen
     expect($result)->toBe($queryBuilder);
     expect($whereCalls)->toBe([
         'm.status = :status',
-        '(m.subject LIKE :search OR m.content LIKE :search OR m.fromEmail LIKE :search OR m.fromName LIKE :search)',
+        '(m.subject LIKE :search ESCAPE \'!\' OR m.content LIKE :search ESCAPE \'!\' OR m.fromEmail LIKE :search ESCAPE \'!\' OR m.fromName LIKE :search ESCAPE \'!\')',
     ]);
     expect($parameters)->toBe(['status' => 'draft', 'search' => '%newsletter%']);
 });

@@ -77,8 +77,8 @@ test('the Email adapter allows transferring a registered domain via RDAP', funct
 test('the Email adapter refuses transferring an unregistered domain via RDAP', function (): void {
     $adapter = createEmailAdapter(['use_rdap' => '1'], createEmailRdapResponder(fn (): MockResponse => new MockResponse('', ['http_code' => 404])));
 
-    $adapter->isDomaincanBeTransferred(createEmailDomain());
-})->throws(Registrar_Exception::class, 'not registered');
+    expect($adapter->isDomaincanBeTransferred(createEmailDomain()))->toBeFalse();
+});
 
 test('the Email adapter falls back to allowing a transfer when RDAP cannot determine availability', function (): void {
     $adapter = createEmailAdapter(['use_rdap' => '1'], createEmailRdapResponder(fn (): MockResponse => new MockResponse('', ['http_code' => 429])));

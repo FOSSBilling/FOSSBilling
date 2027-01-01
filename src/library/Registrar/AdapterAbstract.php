@@ -56,7 +56,7 @@ abstract class Registrar_AdapterAbstract
      *
      * @param Registrar_Domain $domain domain object containing the details of the domain to check
      *
-     * @return bool True if the domain is available, otherwise the adapter should throw an exception
+     * @return bool True if the domain is available, false if it is already registered
      *
      * @throws Registrar_Exception if there was an error while checking the domain availability
      */
@@ -67,7 +67,7 @@ abstract class Registrar_AdapterAbstract
      *
      * @param Registrar_Domain $domain domain object containing the details of the domain to check
      *
-     * @return bool True if the domain can be transferred, otherwise the adapter should throw an exception
+     * @return bool True if the domain can be transferred, false if it cannot
      *
      * @throws Registrar_Exception if there was an error while checking the domain transferability
      */
@@ -206,6 +206,14 @@ abstract class Registrar_AdapterAbstract
     abstract public function unlock(Registrar_Domain $domain);
 
     /**
+     * HTTP client exception messages quote the request URL, credentials included.
+     */
+    protected function redactSecrets(string $text): string
+    {
+        return preg_replace('/\b(api-?key|auth-userid)=[^&"\s]*/i', '$1=***REDACTED***', $text) ?? 'Message redacted';
+    }
+
+    /**
      * Sets the logger object to use for logging messages.
      *
      * @param Psr\Log\LoggerInterface $log the logger object to use
@@ -228,7 +236,7 @@ abstract class Registrar_AdapterAbstract
     {
         $log = $this->_log;
         if (!$log instanceof Psr\Log\LoggerInterface) {
-            $log = new FOSSBilling\Logger();
+            $log = new FOSSBilling\Core\Logging\Logger();
         }
 
         return $log;

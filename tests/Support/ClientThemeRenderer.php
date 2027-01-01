@@ -11,8 +11,8 @@ declare(strict_types=1);
 
 namespace Tests\Support;
 
-use FOSSBilling\Twig\Enum\AppArea;
-use FOSSBilling\Twig\TwigLoader;
+use FOSSBilling\Core\Twig\AppArea;
+use FOSSBilling\Core\Twig\TwigLoader;
 use Twig\Environment;
 use Twig\Loader\ArrayLoader;
 use Twig\Loader\ChainLoader;

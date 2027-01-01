@@ -21,6 +21,8 @@
 {% endblock %}
 
 {% block content %}
+    {% set cancel_request = client.order_cancel_request_get({id: order.id}) %}
+    {% set cancellation_started = order.meta.cancel_at_period_end|default('0') == '1' or order.meta.scheduled_cancel_claim|default('0') in ['1', '2'] %}
     {{ render_widgets('client.order.manage.content.start', { 'order': order }) }}
 
     <div class="row">
@@ -76,6 +78,10 @@
                         <p class="mb-0">{{ 'Cancellation is scheduled for the end of the current period. Contact support if you want to change this request.'|trans }}</p>
                     {% elseif order.status == 'pending_setup' %}
                         <p class="mb-0">{{ 'Your service is awaiting setup. Management options will appear once it is active.'|trans }}</p>
+                    {% elseif cancellation_started %}
+                        <p class="mb-0">{{ 'Cancellation is scheduled or awaiting staff review.'|trans }}</p>
+                    {% elseif cancel_request %}
+                        <p class="mb-0">{{ 'Your cancellation request is waiting to be processed.'|trans }}</p>
                     {% elseif order.can_renew|default(false) %}
                         <p>{{ 'Renewal creates an invoice. Available account credit may be applied.'|trans }}</p>
                         <a class="btn btn-primary"
@@ -110,7 +116,9 @@
                     {% if upgradables and order.status != 'canceled' and not order.meta.cancel_at_period_end|default(false) %}
                         <button class="btn btn-outline-secondary" type="button" id="request-upgrade" data-bs-toggle="modal" data-bs-target="#upgrade-request-modal">{{ 'Request Upgrade'|trans }}</button>
                     {% endif %}
-                    {% if order.status == 'active' and not order.meta.cancel_at_period_end|default(false) %}
+                    {% if cancel_request and not cancellation_started and order.status != 'canceled' %}
+                        <a class="btn btn-outline-secondary" {{ fb_api_link({href: 'order/cancel_request_withdraw'|api_url(query: {id: order.id, request_id: cancel_request.id}), modal: {type: 'confirm', title: 'Withdraw the cancellation request?'|trans}, reload: true}) }}>{{ 'Withdraw Cancellation Request'|trans }}</a>
+                    {% elseif order.status == 'active' and not cancellation_started %}
                         <button class="btn btn-outline-danger client-action-destructive" type="button" id="request-cancel" data-bs-toggle="modal" data-bs-target="#cancel-request-modal">{{ 'Request Cancellation'|trans }}</button>
                     {% endif %}
                     {{ render_widgets('client.order.manage.actions.end', { 'order': order }) }}
@@ -180,28 +188,26 @@
                             <h2 class="modal-title fs-5" id="cancel-modal">{{ 'Submit Cancellation Request'|trans }}</h2>
                             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ 'Close'|trans }}"></button>
                         </div>
-                        <form action="{{ 'support/ticket_create'|api_url }}" {{ fb_api_form({callback: 'onServiceTicketCreated'}) }} id="cancel-request-form" class="request-cancellation client-modal-form">
+                        <form method="post" action="{{ 'order/cancel_request'|api_url }}" id="cancel-request-form" class="client-modal-form" {{ fb_api_form({message: 'Cancellation request received'|trans, reload: true}) }}>
                             <div class="modal-body">
-                                <p class="small text-secondary">{{ 'Service'|trans }}: {{ order.title }} (#{{ order.id }})</p>
-                                <input type="hidden" name="rel_type" value="order">
-                                <input type="hidden" name="rel_id" value="{{ order.id }}">
-                                <input type="hidden" name="rel_task" value="cancel">
-                                <p id="cancel-description">{{ 'This sends a cancellation request to support. It does not cancel your service immediately. Include when you would like the service to end.'|trans }}</p>
+                                <p id="cancel-description">{{ 'Staff will review your cancellation request. Choose when you would like the service to end.'|trans }}</p>
+                                <input type="hidden" name="id" value="{{ order.id }}">
                                 <div class="mb-3">
-                                    <label for="cancel-helpdesk" class="form-label">{{ 'Help Desk'|trans }}</label>
-                                    <select class="form-select" name="support_helpdesk_id" id="cancel-helpdesk" required>
-                                        {% for id, title in client.support_helpdesk_get_pairs %}
-                                            <option value="{{ id }}"{% if request.support_helpdesk_id == id %} selected{% endif %}>{{ title }}</option>
-                                        {% endfor %}
-                                    </select>
+                                    <label class="form-label">{{ 'When should the service end?'|trans }}</label>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="radio" name="type" id="cancel-type-immediate" value="immediate" checked>
+                                        <label class="form-check-label" for="cancel-type-immediate">{{ 'Immediately'|trans }}</label>
+                                    </div>
+                                    {% if order.expires_at %}
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="radio" name="type" id="cancel-type-period" value="end_of_period">
+                                        <label class="form-check-label" for="cancel-type-period">{{ 'At the end of the billing period in effect when the request is accepted'|trans }}</label>
+                                    </div>
+                                    {% endif %}
                                 </div>
                                 <div class="mb-3">
-                                    <label for="cancel-subject" class="form-label">{{ 'Subject'|trans }}</label>
-                                    <input class="form-control" type="text" name="subject" id="cancel-subject" value="{{ request.subject|default('Cancellation Request'|trans ~ ': ' ~ order.title)|e }}" required/>
-                                </div>
-                                <div class="mb-3">
-                                    <label for="cancel-content" class="form-label">{{ 'Reason'|trans }}</label>
-                                    <textarea class="form-control" id="cancel-content" name="content" rows="5" required>{{ request.content|e }}</textarea>
+                                    <label for="cancel-reason" class="form-label">{{ 'Reason'|trans }}</label>
+                                    <textarea class="form-control" id="cancel-reason" name="reason" rows="5" required></textarea>
                                 </div>
                             </div>
                             <div class="modal-footer">

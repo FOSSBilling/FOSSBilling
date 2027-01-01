@@ -14,6 +14,15 @@
 {% endblock %}
 
 {% block content %}
+                {% set ticket_limit = client.support_ticket_limit %}
+                {% if ticket_limit %}
+                    {% if ticket_limit.left == 0 %}
+                        <div class="alert alert-danger" role="alert">{{ 'You have reached your limit of :limit. You can open a new ticket on :date.'|trans({ ':limit': ticket_limit.limit, ':date': ticket_limit.date|format_date }) }}</div>
+                    {% elseif ticket_limit.left == 1 %}
+                        <div class="alert alert-warning" role="alert">{{ 'You can open one more ticket until :date.'|trans({ ':date': ticket_limit.date|format_date }) }}</div>
+                    {% endif %}
+                {% endif %}
+
     {% set views = {'on_hold': 'Awaiting Your Reply'|trans, 'open': 'Waiting for Support'|trans, 'closed': 'Closed'|trans, 'all': 'All Tickets'|trans} %}
     {% set replies = client.support_ticket_get_list({'per_page': 10, 'page': request.page|default(1), 'status': 'on_hold', 'sort': 'updated_at', 'direction': 'DESC'}) %}
     {% set selected_status = request.status|default(null) in views|keys ? request.status : (replies.total ? 'on_hold' : 'all') %}
@@ -113,6 +122,14 @@
                         </select>
                     </div>
                     <div class="mb-3">
+                        <label for="ticket-priority" class="form-label">{{ 'Urgency'|trans }}</label>
+                        <select class="form-select" name="priority" id="ticket-priority">
+                            {% for level, title in guest.support_ticket_priorities %}
+                                <option value="{{ level }}"{% if level == (request.priority|default('medium')) %} selected{% endif %}>{{ title }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-3">
                         <label for="subject" class="form-label">{{ 'Subject'|trans }}</label>
                         <input type="text" name="subject" class="form-control" id="subject" required value="{{ request.subject|e }}">
                     </div>
@@ -123,6 +140,7 @@
                         <label for="message" class="form-label">{{ 'Message'|trans }} <span class="text-danger" aria-hidden="true">*</span></label>
                         <textarea name="content" class="editor-textarea form-control" id="message" rows="5" required>{{ request.content|e }}</textarea>
                     </div>
+                    {{ include('mod_support_ticket_upload.html.twig') }}
                 </div>
                 <div class="modal-footer">
                     <button type="submit" class="btn btn-primary">{{ 'Create Ticket'|trans }}</button>

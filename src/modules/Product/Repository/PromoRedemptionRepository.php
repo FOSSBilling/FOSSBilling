@@ -12,12 +12,11 @@ declare(strict_types=1);
 namespace Box\Mod\Product\Repository;
 
 use Box\Mod\Product\Entity\PromoRedemption;
-use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\Doctrine\RowLock;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\SortOptions;
 
 class PromoRedemptionRepository extends EntityRepository
 {
@@ -146,7 +145,7 @@ class PromoRedemptionRepository extends EntityRepository
         $connection = $this->getEntityManager()->getConnection();
 
         if (!$connection->isTransactionActive()) {
-            throw new \FOSSBilling\Exception('Promo redemption cannot be locked outside of a transaction.');
+            throw new \FOSSBilling\Core\Exception\BaseException('Promo redemption cannot be locked outside of a transaction.');
         }
 
         $platform = $connection->getDatabasePlatform();
@@ -171,18 +170,10 @@ class PromoRedemptionRepository extends EntityRepository
             ['client_id' => $clientId]
         );
 
-        // PostgreSQL rejects locking clauses on aggregate queries outright, so the COUNT goes
-        // without FOR UPDATE there. That loses nothing: under PostgreSQL's default READ COMMITTED
-        // isolation every statement sees a fresh snapshot, so once the client-row mutex above is
-        // held, this read already reflects everything committed before it. The locking read only
-        // matters where the transaction snapshot can predate the mutex wait (MySQL/MariaDB
-        // REPEATABLE READ).
-        $countLock = ($platform instanceof SQLitePlatform || $platform instanceof PostgreSQLPlatform) ? '' : ' FOR UPDATE';
-
         $count = (int) $connection->fetchOne(
             'SELECT COUNT(pr.id) FROM promo_redemption pr'
             . ' WHERE pr.promo_id = :promo_id AND pr.client_id = :client_id'
-            . ' AND pr.phase = :phase AND pr.status IN (:statuses)' . $countLock,
+            . ' AND pr.phase = :phase AND pr.status IN (:statuses)' . RowLock::aggregateSuffix($connection),
             [
                 'promo_id' => $promoId,
                 'client_id' => $clientId,
@@ -201,6 +192,24 @@ class PromoRedemptionRepository extends EntityRepository
             ->select('COUNT(pr.id)')
             ->where('IDENTITY(pr.promo) = :promoId')
             ->setParameter('promoId', $promoId)
+            ->getQuery()
+            ->getSingleScalarResult();
+    }
+
+    /**
+     * Sum of non-released recurring-promo discounts recorded against one invoice.
+     */
+    public function sumRecurringDiscountForInvoice(int $invoiceId): float
+    {
+        return (float) $this->createQueryBuilder('pr')
+            ->select('COALESCE(SUM(pr.discountAmount), 0)')
+            ->join('pr.promo', 'p')
+            ->where('pr.invoiceId = :id')
+            ->andWhere('pr.status <> :released')
+            ->andWhere('p.recurring = :recurring')
+            ->setParameter('id', $invoiceId)
+            ->setParameter('released', PromoRedemption::STATUS_RELEASED)
+            ->setParameter('recurring', true)
             ->getQuery()
             ->getSingleScalarResult();
     }

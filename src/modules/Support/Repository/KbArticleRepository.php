@@ -15,7 +15,8 @@ use Box\Mod\Support\Entity\KbArticle;
 use Box\Mod\Support\KbSearch;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\SortOptions;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\SortOptions;
 
 class KbArticleRepository extends EntityRepository
 {
@@ -27,7 +28,6 @@ class KbArticleRepository extends EntityRepository
 
         $categoryId = $data['kb_article_category_id'] ?? null;
         $status = $data['status'] ?? null;
-        $search = $data['search'] ?? null;
 
         if ($categoryId !== null && $categoryId !== '') {
             $qb->andWhere('IDENTITY(a.category) = :categoryId')
@@ -39,16 +39,23 @@ class KbArticleRepository extends EntityRepository
                 ->setParameter('status', $status);
         }
 
+        $excludeCategoryIds = array_filter(array_map(intval(...), (array) ($data['exclude_category_ids'] ?? [])));
+        if ($excludeCategoryIds !== []) {
+            $qb->andWhere('IDENTITY(a.category) IS NULL OR IDENTITY(a.category) NOT IN (:exclude_category_ids)')
+                ->setParameter('exclude_category_ids', $excludeCategoryIds);
+        }
+
+        $search = is_string($data['search'] ?? null) ? $data['search'] : null;
         if ($search !== null && trim($search) !== '') {
             foreach (KbSearch::terms($search) as $index => $term) {
                 $qb->andWhere(sprintf(
-                    '(LOWER(a.title) LIKE :searchTerm%s OR LOWER(a.content) LIKE :searchTerm%s OR LOWER(c.title) LIKE :searchTerm%s OR LOWER(c.description) LIKE :searchTerm%s)',
+                    '(LOWER(a.title) LIKE :searchTerm%s ESCAPE \'!\' OR LOWER(a.content) LIKE :searchTerm%s ESCAPE \'!\' OR LOWER(c.title) LIKE :searchTerm%s ESCAPE \'!\' OR LOWER(c.description) LIKE :searchTerm%s ESCAPE \'!\')',
                     $index,
                     $index,
                     $index,
                     $index
                 ))
-                    ->setParameter('searchTerm' . $index, '%' . $term . '%');
+                    ->setParameter('searchTerm' . $index, SearchQueryHelper::likeContains($term));
             }
         }
 

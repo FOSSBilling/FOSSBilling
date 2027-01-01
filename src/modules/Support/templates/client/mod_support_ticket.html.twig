@@ -79,6 +79,7 @@
                 <h2 class="h3 mb-0" id="ticket-conversation-heading">{{ 'Conversation'|trans }}</h2>
                 {% if ticket_messages|length > 1 %}<a href="#message-{{ (ticket_messages|last).id }}">{{ 'Jump to Latest Message'|trans }}</a>{% endif %}
             </div>
+            {% if not is_guest_ticket %}{{ include('mod_support_ticket_secrets.html.twig') }}{% endif %}
             <ol class="list-unstyled d-flex flex-column gap-3 mb-0">
                 {% for message in ticket_messages %}
                     <li class="card client-ticket-message {{ message.author.role|default('') == 'admin' ? 'border-primary' : '' }}" id="message-{{ message.id }}">
@@ -100,6 +101,20 @@
                         </div>
                         <div class="card-body">
                             <article class="markdown-body bg-transparent text-reset">{{ (message.content ?? '')|markdown_to_html }}</article>
+                            {% if message.author.role|default('') == 'admin' and ticket.ratings_on|default(false) %}
+                            <div class="mt-2 small" data-message-rating="{{ message.id }}">
+                                {% if ticket.message_ratings[message.id]|default(null) %}
+                                <span class="text-warning">{{ '★★★★★'|slice(0, ticket.message_ratings[message.id]) }}{{ '☆☆☆☆☆'|slice(0, 5 - ticket.message_ratings[message.id]) }}</span>
+                                <span class="text-muted">{{ 'You rated this reply.'|trans }}</span>
+                                {% else %}
+                                <span class="text-muted me-1">{{ 'Rate this reply:'|trans }}</span>
+                                {% for stars in 1..5 %}
+                                <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" data-rate-message="{{ message.id }}" data-rate-stars="{{ stars }}" title="{{ stars }}/5">☆</button>
+                                {% endfor %}
+                                {% endif %}
+                            </div>
+                            {% endif %}
+                            {{ include('mod_support_ticket_files.html.twig', { message: message }) }}
                         </div>
                     </li>
                 {% else %}
@@ -110,6 +125,9 @@
         <div>
             <div class="row">
                 <div class="col-md-12">
+                    {% if ticket.status == 'closed' and ticket.feedback_url|default('') %}
+                        <div class="mt-3 alert alert-info text-center">{{ 'How did we do?'|trans }} <a href="{{ ticket.feedback_url }}" class="alert-link">{{ 'Give Feedback'|trans }}</a></div>
+                    {% endif %}
                     {% if not can_reply %}
                         <p class="mt-4 text-secondary">{{ 'Need more help?'|trans }} <a href="{{ new_ticket_url }}">{{ 'Open a New Ticket'|trans }}</a></p>
                     {% else %}
@@ -125,6 +143,9 @@
                                     <label for="ticket-reply-text" class="form-label">{{ 'Message'|trans }} <span class="text-danger" aria-hidden="true">*</span></label>
                                     <textarea name="content" cols="5" rows="10" class="editor-textarea form-control" required="required"
                                               id="ticket-reply-text"></textarea>
+                                    {% if not is_guest_ticket %}
+                                        {{ include('mod_support_ticket_upload.html.twig', { ticket_id: ticket.id|default('') }) }}
+                                    {% endif %}
                                     <button class="mt-2 btn btn-primary" type="submit" id="post-reply-btn">{{ ticket.status == 'closed' ? 'Send Reply and Reopen'|trans : 'Send Reply'|trans }}</button>
                                 </form>
                             </div>
@@ -151,6 +172,17 @@
         }
 
         document.addEventListener('DOMContentLoaded', function () {
+            document.querySelectorAll('[data-rate-message]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const payload = {% if is_guest_ticket %}{ hash: {{ ticket.hash|json_encode|raw }} }{% else %}{ id: {{ ticket.id|json_encode|raw }} }{% endif %};
+                    payload.message_id = btn.getAttribute('data-rate-message');
+                    payload.rating = btn.getAttribute('data-rate-stars');
+                    FOSSBilling.api.{{ support_role }}.post('support/ticket_message_rate', payload,
+                        () => window.location.reload(),
+                        (res) => FOSSBilling.message(`${res.message} (${res.code})`, 'error'));
+                });
+            });
+
             const replyText = document.getElementById('ticket-reply-text');
             const focusReply = () => {
                 if (replyText?.editor) {

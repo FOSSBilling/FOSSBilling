@@ -276,7 +276,7 @@ test('to api array', function (): void {
     $model = productTestCreateProductEntity(1)
         ->setProductCategory($modelProductCategory)
         ->setProductPayment($modelProductPayment)
-        ->setConfig('{}');
+        ->setConfig([]);
 
     $di = container();
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceMock);
@@ -380,7 +380,7 @@ test('get selected addons for cart returns prepared addon items', function (): v
     $parentProduct = productTestCreateProductEntity(10);
     $addon = productTestCreateProductEntity(20)->setStatus('enabled')->setType(Service::CUSTOM)->setIsAddon(true);
 
-    $validator = Mockery::mock(FOSSBilling\Validate::class);
+    $validator = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validator->shouldNotReceive('checkRequiredParamsForArray');
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -404,7 +404,7 @@ test('get selected addons for cart keeps quantity when addon allows it', functio
     $parentProduct = productTestCreateProductEntity(10);
     $addon = productTestCreateProductEntity(20)->setStatus('enabled')->setType(Service::CUSTOM)->setIsAddon(true)->setAllowQuantitySelect(true);
 
-    $validator = Mockery::mock(FOSSBilling\Validate::class);
+    $validator = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validator->shouldNotReceive('checkRequiredParamsForArray');
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -428,7 +428,7 @@ test('get selected addons for cart coerces quantity to one when addon disallows 
     $parentProduct = productTestCreateProductEntity(10);
     $addon = productTestCreateProductEntity(20)->setStatus('enabled')->setType(Service::CUSTOM)->setIsAddon(true)->setAllowQuantitySelect(false);
 
-    $validator = Mockery::mock(FOSSBilling\Validate::class);
+    $validator = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validator->shouldNotReceive('checkRequiredParamsForArray');
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -448,7 +448,7 @@ test('get selected addons for cart coerces quantity to one when addon disallows 
 });
 
 test('validate selected addons rejects quantity for addons without quantity selection', function (): void {
-    $parentProduct = productTestCreateProductEntity(10)->setAddons(json_encode([20]));
+    $parentProduct = productTestCreateProductEntity(10)->setAddons([20]);
     $addon = productTestCreateProductEntity(20)->setStatus('enabled')->setIsAddon(true)->setAllowQuantitySelect(false);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -456,11 +456,11 @@ test('validate selected addons rejects quantity for addons without quantity sele
 
     expect(fn () => $serviceMock->validateSelectedAddonsForProduct($parentProduct, [
         20 => ['selected' => true, 'quantity' => 3],
-    ]))->toThrow(FOSSBilling\InformationException::class, 'invalid for the associated product');
+    ]))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'invalid for the associated product');
 });
 
 test('validate selected addons allows quantity for addons with quantity selection', function (): void {
-    $parentProduct = productTestCreateProductEntity(10)->setAddons(json_encode([20]));
+    $parentProduct = productTestCreateProductEntity(10)->setAddons([20]);
     $addon = productTestCreateProductEntity(20)->setStatus('enabled')->setIsAddon(true)->setAllowQuantitySelect(true);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -535,7 +535,7 @@ test('reduce stock throws when the atomic decrement finds insufficient stock', f
     $service->setDi($di);
 
     expect(fn (): bool => $service->reduceStock($product, 2))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('is stock available uses doctrine product state', function (): void {
@@ -660,7 +660,7 @@ test('releaseReservedStockForOrder restores stock and clears the reservation', f
         'Order' => $orderServiceMock,
         default => throw new RuntimeException("Unexpected module service {$module}"),
     });
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $service->setDi($di);
 
     $service->releaseReservedStockForOrder($order, 'order_canceled');
@@ -876,8 +876,16 @@ test('get related product discount uses domain pricing implementation', function
 
     $tldService = productTestCreateDomainTldServiceMock($tld);
 
+    $offerProduct = productTestCreateProductEntity(2)
+        ->setType(Service::HOSTING)
+        ->setConfig(['free_domain' => true, 'free_domain_periods' => ['2Y'], 'free_tlds' => []]);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('find')->with(2)->andReturn($offerProduct);
+
     $di = container();
-    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Period => new FOSSBilling\Period($period));
+    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($period));
+    $di['em'] = productTestCreateEntityManagerReturning($productRepo);
     $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
         if ($serviceName === 'servicedomain' && $sub === 'Tld') {
             return $tldService;
@@ -890,6 +898,7 @@ test('get related product discount uses domain pricing implementation', function
     $product = productTestCreateProductEntity(1)->setType(Service::DOMAIN);
 
     $discount = $service->getRelatedProductDiscount($product, [[
+        'product_id' => 2,
         'config' => [
             'action' => 'register',
             'domain' => [
@@ -897,8 +906,6 @@ test('get related product discount uses domain pricing implementation', function
                 'register_sld' => 'example',
                 'register_tld' => '.com',
             ],
-            'free_domain' => true,
-            'free_domain_periods' => ['2Y'],
             'period' => '2Y',
         ],
     ]], [
@@ -909,6 +916,120 @@ test('get related product discount uses domain pricing implementation', function
     ]);
 
     expect($discount)->toBe(33.0);
+});
+
+test('get related product discount ignores injected cart-item free domain keys', function (): void {
+    $service = new Service();
+    $tld = productTestCreateTldModel([
+        'tld' => '.com',
+        'price_registration' => 13,
+        'price_renew' => 20,
+        'price_transfer' => 15,
+    ]);
+
+    // Hosting product offers no free domain; cart item smuggles the offer.
+    $offerProduct = productTestCreateProductEntity(2)
+        ->setType(Service::HOSTING)
+        ->setConfig([]);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('find')->with(2)->andReturn($offerProduct);
+
+    $tldService = Mockery::mock(Box\Mod\Servicedomain\ServiceTld::class);
+    $tldService->shouldReceive('findOneByTld')->with('.com')->andReturn($tld)->byDefault();
+
+    $di = container();
+    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($period));
+    $di['em'] = productTestCreateEntityManagerReturning($productRepo);
+    $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
+        if ($serviceName === 'servicedomain' && $sub === 'Tld') {
+            return $tldService;
+        }
+
+        throw new RuntimeException('Unexpected service request');
+    });
+    $service->setDi($di);
+
+    $product = productTestCreateProductEntity(1)->setType(Service::DOMAIN);
+
+    $discount = $service->getRelatedProductDiscount($product, [[
+        'product_id' => 2,
+        'config' => [
+            'action' => 'register',
+            'domain' => [
+                'action' => 'register',
+                'register_sld' => 'example',
+                'register_tld' => '.com',
+            ],
+            'free_domain' => true,
+            'free_domain_periods' => ['2Y'],
+            'free_tlds' => [],
+            'period' => '2Y',
+        ],
+    ]], [
+        'action' => 'register',
+        'register_sld' => 'example',
+        'register_tld' => '.com',
+        'period' => '2Y',
+    ]);
+
+    expect($discount)->toBe(0.0);
+});
+
+test('get related product discount denies self-discount from a domain row', function (): void {
+    $service = new Service();
+    $tld = productTestCreateTldModel([
+        'tld' => '.com',
+        'price_registration' => 13,
+        'price_renew' => 20,
+        'price_transfer' => 15,
+    ]);
+
+    $tldService = Mockery::mock(Box\Mod\Servicedomain\ServiceTld::class);
+    $tldService->shouldReceive('findOneByTld')->with('.com')->andReturn($tld)->byDefault();
+
+    $domainProduct = productTestCreateProductEntity(1)->setType(Service::DOMAIN);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('find')->with(1)->andReturn($domainProduct);
+
+    $di = container();
+    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($period));
+    $di['em'] = productTestCreateEntityManagerReturning($productRepo);
+    $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
+        if ($serviceName === 'servicedomain' && $sub === 'Tld') {
+            return $tldService;
+        }
+
+        throw new RuntimeException('Unexpected service request');
+    });
+    $service->setDi($di);
+
+    $discount = $service->getRelatedProductDiscount($domainProduct, [[
+        'product_id' => 1,
+        'config' => [
+            'free_domain' => true,
+            'free_domain_periods' => ['1Y'],
+            'free_tlds' => [],
+            'period' => '1Y',
+            'tld' => '.com',
+            'domain' => [
+                'action' => 'register',
+                'register_sld' => 'example',
+                'register_tld' => '.com',
+            ],
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+        ],
+    ]], [
+        'action' => 'register',
+        'register_sld' => 'example',
+        'register_tld' => '.com',
+        'period' => '1Y',
+    ]);
+
+    expect($discount)->toBe(0.0);
 });
 
 test('get domain pricing array uses the tld repository', function (): void {
@@ -964,7 +1085,7 @@ test('get product order line config uses domain pricing implementation', functio
     $tldService = productTestCreateDomainTldServiceMock($tld);
 
     $di = container();
-    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Period => new FOSSBilling\Period($period));
+    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($period));
     $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
         if ($serviceName === 'servicedomain' && $sub === 'Tld') {
             return $tldService;
@@ -998,7 +1119,7 @@ test('get product renewal line config uses domain pricing implementation', funct
     $tldService = productTestCreateDomainTldServiceMock($tld);
 
     $di = container();
-    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Period => new FOSSBilling\Period($period));
+    $di['period'] = $di->protect(fn (string $period): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($period));
     $di['mod_service'] = $di->protect(function (string $serviceName, ?string $sub = null) use ($tldService) {
         if ($serviceName === 'servicedomain' && $sub === 'Tld') {
             return $tldService;
@@ -1054,22 +1175,43 @@ test('create product', function (): void {
 
     $newProductId = 1;
 
-    $toolMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolMock->shouldReceive('slug')->atLeast()->once()->andReturn('title');
-
     $productRepo = Mockery::mock(ProductRepository::class);
     $productRepo->shouldReceive('getMaxPriority')->once()->andReturn(0);
     $productRepo->shouldReceive('findOneBy')->once()->with(['slug' => 'title'])->andReturn(null);
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo, null, productTestCreateProductEntity($newProductId), productTestCreateProductPaymentEntity(1));
-    $di['tools'] = $toolMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
     $result = $service->createProduct('title', 'domain');
     expect($result)->toBeInt();
     expect($result)->toEqual($newProductId);
+});
+
+test('product slug collisions reserve room for the suffix', function (): void {
+    $baseSlug = str_repeat('a', 255);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('findOneBy')
+        ->once()
+        ->with(['slug' => $baseSlug])
+        ->andReturn(productTestCreateProductEntity(1));
+    $productRepo->shouldReceive('findOneBy')
+        ->once()
+        ->with(Mockery::type('array'))
+        ->andReturn(null);
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
+    $service = new Service();
+    $service->setDi($di);
+
+    $slug = (new ReflectionMethod($service, 'generateUniqueProductSlug'))->invoke($service, str_repeat('a', 300));
+
+    expect($slug)->toMatch('/^a+-\d{1,4}$/')
+        ->and(strlen($slug))->toBe(255)
+        ->and($slug)->not->toContain('--');
 });
 
 test('update product missing pricing type', function (): void {
@@ -1089,7 +1231,7 @@ test('update product missing pricing type', function (): void {
     $modelProduct = productTestCreateProductEntity(1);
 
     expect(fn () => $serviceMock->updateProduct($modelProduct, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'Pricing type is required');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Pricing type is required');
 });
 
 test('update product', function (): void {
@@ -1141,7 +1283,7 @@ test('update product', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories(null, null, null, null, $categoryRepo);
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $serviceMock->setDi($di);
 
@@ -1155,7 +1297,7 @@ test('update product rejects invalid suspension grace days', function (mixed $in
     $product = productTestCreateProductEntity(1);
 
     expect(fn (): bool => $service->updateProduct($product, ['suspension_grace_days' => $invalidGraceDays]))
-        ->toThrow(FOSSBilling\InformationException::class, 'Suspension grace days must be a non-negative integer.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Suspension grace days must be a non-negative integer.');
 })->with([-1, '-1', '1.5', '01', PHP_INT_MAX . '0']);
 
 test('update priority', function (): void {
@@ -1178,7 +1320,7 @@ test('update priority', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1188,7 +1330,7 @@ test('update priority', function (): void {
 
 test('update config', function (): void {
     $service = new Service();
-    $modelProduct = productTestCreateProductEntity(1)->setConfig('{"settings":5,"max":"10"}');
+    $modelProduct = productTestCreateProductEntity(1)->setConfig(['settings' => 5, 'max' => '10']);
 
     $data = [
         'config' => [
@@ -1201,7 +1343,7 @@ test('update config', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1220,7 +1362,7 @@ test('get addons', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1233,16 +1375,12 @@ test('create addon', function (): void {
     $service = new Service();
     $newProductId = 1;
 
-    $toolMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolMock->shouldReceive('slug')->atLeast()->once()->andReturn('title');
-
     $productRepo = Mockery::mock(ProductRepository::class);
     $productRepo->shouldReceive('findOneBy')->once()->with(['slug' => 'title'])->andReturn(null);
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo, null, productTestCreateProductEntity($newProductId), productTestCreateProductPaymentEntity(1));
-    $di['logger'] = new FOSSBilling\Logger();
-    $di['tools'] = $toolMock;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1264,7 +1402,7 @@ test('delete product active order exception', function (): void {
     $service->setDi($di);
 
     expect(fn (): bool => $service->deleteProduct($model))
-        ->toThrow(FOSSBilling\Exception::class, 'Cannot remove product which has active orders.');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Cannot remove product which has active orders.');
 });
 
 test('get product category pairs', function (): void {
@@ -1285,13 +1423,30 @@ test('get product category pairs', function (): void {
     expect($result)->toEqual($expectArray);
 });
 
+test('get enabled visible product category pairs', function (): void {
+    $service = new Service();
+    $expectArray = [
+        '1' => 'title4test',
+    ];
+
+    $categoryRepo = Mockery::mock(ProductCategoryRepository::class);
+    $categoryRepo->shouldReceive('getEnabledVisiblePairs')->once()->andReturn($expectArray);
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories(null, null, null, null, $categoryRepo);
+
+    $service->setDi($di);
+    $result = $service->getEnabledVisibleProductCategoryPairs();
+    expect($result)->toEqual($expectArray);
+});
+
 test('update category', function (): void {
     $service = new Service();
     $model = productTestCreateProductCategoryEntity(1);
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1309,7 +1464,7 @@ test('create category', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories(null, null, null, null, $categoryRepo, productTestCreateProductCategoryEntity($newCategoryId));
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1328,7 +1483,7 @@ test('create category with explicit priority', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories(null, null, null, null, $categoryRepo, productTestCreateProductCategoryEntity($newCategoryId));
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1346,7 +1501,7 @@ test('update category priority', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories(null, null, null, null, $categoryRepo);
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1365,7 +1520,7 @@ test('update category preserves omitted fields on a priority-only update', funct
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1388,12 +1543,12 @@ test('update category priority rejects non-integer values without changing anyth
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories(null, null, null, null, $categoryRepo);
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
     expect(fn (): bool => $service->updateCategoryPriority(['priority' => [1 => 20, 2 => $badValue]]))
-        ->toThrow(FOSSBilling\InformationException::class, 'Priority must be an integer.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Priority must be an integer.');
     expect($model->getPriority())->toEqual(10);
 })->with([
     'non-numeric string' => ['high'],
@@ -1439,7 +1594,7 @@ test('remove product category category has products exception', function (): voi
     $service->setDi($di);
 
     expect(fn (): bool => $service->removeProductCategory($modelProductCategory))
-        ->toThrow(FOSSBilling\Exception::class, 'Cannot remove product category with products');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Cannot remove product category with products');
 });
 
 test('remove product category', function (): void {
@@ -1450,7 +1605,7 @@ test('remove product category', function (): void {
 
     $di = container();
     $di['em'] = productTestCreateEntityManagerWithRepositories($productRepository);
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1487,7 +1642,7 @@ test('create promo', function (): void {
     };
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['em'] = $emMock;
 
     $service->setDi($di);
@@ -1510,12 +1665,12 @@ test('duplicate promo', function (): void {
         ->setRecurring(true)
         ->setUsed(5)
         ->setMaxUses(10)
-        ->setProducts('[1]')
-        ->setPeriods('["1M"]')
-        ->setClientGroups('[2]')
-        ->setRequiresProducts('[5]')
-        ->setStartAt(new DateTime('2012-01-01'))
-        ->setEndAt(new DateTime('2012-01-02'));
+        ->setProducts([1])
+        ->setPeriods(['1M'])
+        ->setClientGroups([2])
+        ->setRequiresProducts([5])
+        ->setStartAt(new DateTimeImmutable('2012-01-01'))
+        ->setEndAt(new DateTimeImmutable('2012-01-02'));
 
     $promoRepo = Mockery::mock(PromoRepository::class);
     $promoRepo->shouldReceive('findOneBy')->once()->with(['code' => 'PROMO-COPY'])->andReturn(null);
@@ -1545,7 +1700,7 @@ test('duplicate promo', function (): void {
     };
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['em'] = $emMock;
 
     $service->setDi($di);
@@ -1562,10 +1717,45 @@ test('duplicate promo', function (): void {
     expect($emMock->captured->isFreeSetup())->toBeTrue();
     expect($emMock->captured->isOncePerClient())->toBeTrue();
     expect($emMock->captured->isRecurring())->toBeTrue();
-    expect($emMock->captured->getProducts())->toBe('[1]');
-    expect($emMock->captured->getPeriods())->toBe('["1M"]');
-    expect($emMock->captured->getClientGroups())->toBe('[2]');
-    expect($emMock->captured->getRequiresProducts())->toBe('[5]');
+    expect($emMock->captured->getProducts())->toBe([1]);
+    expect($emMock->captured->getPeriods())->toBe(['1M']);
+    expect($emMock->captured->getClientGroups())->toBe([2]);
+    expect($emMock->captured->getRequiresProducts())->toBe([5]);
+});
+
+test('createPromoRedemption snapshots free setup as false for price-only redemptions', function (): void {
+    $service = new Service();
+
+    $promoEntity = productTestCreatePromoEntity(1)->setFreeSetup(true)->setRequiresProducts([5]);
+    $client = createEntity(Client::class, ['id' => 7]);
+    $order = createEntity(Order::class, ['id' => 5, 'client_id' => 7]);
+
+    $emMock = new class {
+        public ?PromoRedemption $captured = null;
+
+        public function persist(object $entity): void
+        {
+            $reflection = new ReflectionProperty($entity, 'id');
+            $reflection->setValue($entity, 11);
+            $this->captured = $entity;
+        }
+
+        public function flush(): void
+        {
+        }
+    };
+
+    $di = container();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['em'] = $emMock;
+
+    $service->setDi($di);
+    $result = $service->createPromoRedemption($promoEntity, $client, $order, null, PromoRedemption::PHASE_CHECKOUT, 10.0, 'USD');
+
+    expect($result)->toBe(11)
+        ->and($emMock->captured)->not->toBeNull()
+        ->and($emMock->captured->getFreeSetup())->toBeFalse()
+        ->and($emMock->captured->getRequiredProductIds())->toBe([5]);
 });
 
 test('duplicate promo generates alternate code when copy code already exists', function (): void {
@@ -1603,7 +1793,7 @@ test('duplicate promo generates alternate code when copy code already exists', f
     };
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['em'] = $emMock;
 
     $service->setDi($di);
@@ -1616,8 +1806,8 @@ test('duplicate promo generates alternate code when copy code already exists', f
 test('to promo api array', function (): void {
     $service = new Service();
     $model = productTestCreatePromoEntity(1)
-        ->setProducts('{}')
-        ->setPeriods('{}');
+        ->setProducts([])
+        ->setPeriods([]);
 
     $repoMock = Mockery::mock(PromoRedemptionRepository::class);
     $repoMock->shouldReceive('countByPromoId')->once()->with(1)->andReturn(0);
@@ -1637,7 +1827,6 @@ test('to promo api array', function (): void {
     };
 
     $di = container();
-    $di['tools'] = Mockery::mock(FOSSBilling\Tools::class)->shouldIgnoreMissing();
     $di['em'] = $emMock;
 
     $service->setDi($di);
@@ -1646,13 +1835,65 @@ test('to promo api array', function (): void {
     expect($result)->toBeArray();
 });
 
+test('to promo api array resolves group-restricted client groups', function (): void {
+    $service = new Service();
+    $model = productTestCreatePromoEntity(1)
+        ->setProducts([])
+        ->setPeriods([])
+        ->setClientGroups([1]);
+
+    $connection = new class {
+        public function fetchAllAssociative(string $sql, array $params = []): array
+        {
+            // Portable across drivers: the table name is validated, never quoted.
+            expect($sql)->toBe('SELECT id, title FROM client_group WHERE id in (?)')
+                ->and($params)->toBe([1]);
+
+            return [['id' => 1, 'title' => 'VIP']];
+        }
+    };
+
+    $repoMock = Mockery::mock(PromoRedemptionRepository::class);
+    $repoMock->shouldReceive('countByPromoId')->once()->with(1)->andReturn(0);
+
+    $promoRepo = Mockery::mock(PromoRepository::class);
+    $promoRepo->shouldReceive('countLinkedOrdersByPromoId')->once()->with(1)->andReturn(0);
+
+    $emMock = new readonly class($promoRepo, $repoMock, $connection) {
+        public function __construct(private object $promoRepo, private object $redemptionRepo, private object $connection)
+        {
+        }
+
+        public function getRepository(string $class): object
+        {
+            return $class === Promo::class ? $this->promoRepo : $this->redemptionRepo;
+        }
+
+        public function getConnection(): object
+        {
+            return $this->connection;
+        }
+    };
+
+    $di = container();
+    $di['em'] = $emMock;
+
+    $service->setDi($di);
+
+    // Regression test: resolving cgroups must use the service container rather
+    // than an uninitialized helper, or group-restricted promos fatal here.
+    $result = $service->toPromoApiArray($model);
+    expect($result['cgroups'])->toBe([1 => 'VIP'])
+        ->and($result['client_groups'])->toBe([1]);
+});
+
 test('to promo api array includes usage stats for deep requests', function (): void {
     $service = new Service();
     $model = productTestCreatePromoEntity(1)
         ->setUsed(5)
         ->setMaxUses(10)
-        ->setProducts('{}')
-        ->setPeriods('{}');
+        ->setProducts([])
+        ->setPeriods([]);
 
     $repoMock = Mockery::mock(PromoRedemptionRepository::class);
     $repoMock->shouldReceive('getUsageStatsByPromoId')->once()->with(1)->andReturn([
@@ -1682,7 +1923,6 @@ test('to promo api array includes usage stats for deep requests', function (): v
     };
 
     $di = container();
-    $di['tools'] = Mockery::mock(FOSSBilling\Tools::class)->shouldIgnoreMissing();
     $di['em'] = $emMock;
 
     $service->setDi($di);
@@ -1792,9 +2032,9 @@ test('promo can be applied', function (Promo $promo, bool $expectedResult): void
 })->with([
     'inactive' => [fn (): Promo => productTestCreatePromoEntity(1)->setActive(false), false],
     'max uses reached' => [fn (): Promo => productTestCreatePromoEntity(2)->setActive(true)->setMaxUses(5)->setUsed(5), false],
-    'not yet started' => [fn (): Promo => productTestCreatePromoEntity(3)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTime('tomorrow')), false],
-    'already ended' => [fn (): Promo => productTestCreatePromoEntity(4)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTime('yesterday'))->setEndAt(new DateTime('yesterday')), false],
-    'within window' => [fn (): Promo => productTestCreatePromoEntity(5)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTime('yesterday'))->setEndAt(new DateTime('tomorrow')), true],
+    'not yet started' => [fn (): Promo => productTestCreatePromoEntity(3)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTimeImmutable('tomorrow')), false],
+    'already ended' => [fn (): Promo => productTestCreatePromoEntity(4)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTimeImmutable('yesterday'))->setEndAt(new DateTimeImmutable('yesterday')), false],
+    'within window' => [fn (): Promo => productTestCreatePromoEntity(5)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTimeImmutable('yesterday'))->setEndAt(new DateTimeImmutable('tomorrow')), true],
 ]);
 
 test('can client use promo returns false when promo cannot be applied', function (): void {
@@ -1884,7 +2124,7 @@ test('use promo limit reached', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->usePromo($promo))
-        ->toThrow(FOSSBilling\InformationException::class, 'This promo code has reached its maximum number of uses.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This promo code has reached its maximum number of uses.');
 });
 
 test('reserve promo for order', function (): void {
@@ -2028,7 +2268,7 @@ test('get renewal promo adjustment for domain order', function (): void {
         'product_id' => 17,
         'discount' => 2.0,
         'currency' => 'EUR',
-        'config' => json_encode(['period' => '1Y']),
+        'config' => ['period' => '1Y'],
     ]);
 
     // The Order entity uses isPromoRecurring() but production code accesses ->promo_recurring.
@@ -2111,7 +2351,7 @@ test('get renewal promo adjustment ignores missing promo for non-domain order', 
     $serviceMock->shouldReceive('findPromoById')
         ->once()
         ->with(15)
-        ->andThrow(new FOSSBilling\InformationException('Promo not found'));
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Promo not found'));
 
     $redemptionRepo = Mockery::mock(PromoRedemptionRepository::class);
     $redemptionRepo->shouldReceive('findBy')->once()->andReturn([]);
@@ -2182,14 +2422,14 @@ test('is promo available for client group', function (Promo $promo, ?Client $cli
 
     expect($service->isPromoAvailableForClientGroup($promo))->toBe($expectedResult);
 })->with([
-    'no restrictions' => [fn (): Promo => productTestCreatePromoEntity(1)->setClientGroups(json_encode([])), fn (): Client => createEntity(Client::class), true],
-    'restricted and no client group' => [fn (): Promo => productTestCreatePromoEntity(2)->setClientGroups(json_encode([1, 2])), fn (): object => productTestClientWithGroups(), false],
-    'restricted and wrong client group' => [fn (): Promo => productTestCreatePromoEntity(3)->setClientGroups(json_encode([1, 2])), fn (): object => productTestClientWithGroups(3), false],
-    'restricted and matching client group' => [fn (): Promo => productTestCreatePromoEntity(4)->setClientGroups(json_encode([1, 2])), fn (): object => productTestClientWithGroups(2), true],
-    'restricted and matching one of several client groups' => [fn (): Promo => productTestCreatePromoEntity(7)->setClientGroups(json_encode([1, 2])), fn (): object => productTestClientWithGroups(3, 2), true],
-    'restricted and none of several client groups match' => [fn (): Promo => productTestCreatePromoEntity(8)->setClientGroups(json_encode([1, 2])), fn (): object => productTestClientWithGroups(3, 4), false],
-    'no restrictions and no client' => [fn (): Promo => productTestCreatePromoEntity(5)->setClientGroups(json_encode([])), null, true],
-    'restricted and no client' => [fn (): Promo => productTestCreatePromoEntity(6)->setClientGroups(json_encode([1, 2])), null, false],
+    'no restrictions' => [fn (): Promo => productTestCreatePromoEntity(1)->setClientGroups([]), fn (): Client => createEntity(Client::class), true],
+    'restricted and no client group' => [fn (): Promo => productTestCreatePromoEntity(2)->setClientGroups([1, 2]), fn (): object => productTestClientWithGroups(), false],
+    'restricted and wrong client group' => [fn (): Promo => productTestCreatePromoEntity(3)->setClientGroups([1, 2]), fn (): object => productTestClientWithGroups(3), false],
+    'restricted and matching client group' => [fn (): Promo => productTestCreatePromoEntity(4)->setClientGroups([1, 2]), fn (): object => productTestClientWithGroups(2), true],
+    'restricted and matching one of several client groups' => [fn (): Promo => productTestCreatePromoEntity(7)->setClientGroups([1, 2]), fn (): object => productTestClientWithGroups(3, 2), true],
+    'restricted and none of several client groups match' => [fn (): Promo => productTestCreatePromoEntity(8)->setClientGroups([1, 2]), fn (): object => productTestClientWithGroups(3, 4), false],
+    'no restrictions and no client' => [fn (): Promo => productTestCreatePromoEntity(5)->setClientGroups([]), null, true],
+    'restricted and no client' => [fn (): Promo => productTestCreatePromoEntity(6)->setClientGroups([1, 2]), null, false],
 ]);
 
 test('release reserved promo redemptions for invoice releases reservations and decrements operational counter', function (): void {
@@ -2408,7 +2648,7 @@ test('update promo', function (): void {
     };
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['em'] = $emMock;
 
     $service->setDi($di);
@@ -2449,7 +2689,7 @@ test('delete promo', function (): void {
     };
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['em'] = $emMock;
 
     $service->setDi($di);
@@ -2485,7 +2725,7 @@ test('delete promo blocks deletion when redemption history exists', function ():
     $service->setDi($di);
 
     expect(fn (): bool => $service->deletePromo($promoEntity))
-        ->toThrow(FOSSBilling\InformationException::class, 'Promotions with redemption history cannot be deleted. Disable the promotion instead.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Promotions with redemption history cannot be deleted. Disable the promotion instead.');
 });
 
 test('delete promo blocks deletion when linked orders exist without ledger history', function (): void {
@@ -2515,7 +2755,7 @@ test('delete promo blocks deletion when linked orders exist without ledger histo
     $service->setDi($di);
 
     expect(fn (): bool => $service->deletePromo($promoEntity))
-        ->toThrow(FOSSBilling\InformationException::class, 'Promotions with redemption history cannot be deleted. Disable the promotion instead.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Promotions with redemption history cannot be deleted. Disable the promotion instead.');
 });
 
 test('is promo linked to tld returns true when promo has no product restrictions', function (): void {
@@ -2530,7 +2770,7 @@ test('is promo linked to tld returns true when promo has no product restrictions
 test('is promo linked to tld uses main domain product linkage', function (): void {
     $service = new Service();
     $promo = new Promo();
-    $promo->setProducts(json_encode([10]));
+    $promo->setProducts([10]);
 
     $domainProduct = productTestCreateProductEntity(10)
         ->setIsAddon(false);
@@ -2546,7 +2786,7 @@ test('is promo linked to tld uses main domain product linkage', function (): voi
 test('is promo linked to tld returns false when domain product is not linked', function (): void {
     $service = new Service();
     $promo = new Promo();
-    $promo->setProducts(json_encode([25]));
+    $promo->setProducts([25]);
 
     $domainProduct = productTestCreateProductEntity(10)
         ->setIsAddon(false);
@@ -2750,7 +2990,7 @@ test('get starting from price domain type', function (): void {
 
 test('get upgradable pairs', function (): void {
     $service = new Service();
-    $productModel = productTestCreateProductEntity(1)->setUpgrades('{}');
+    $productModel = productTestCreateProductEntity(1)->setUpgrades([]);
 
     $expected = [];
 
@@ -2872,9 +3112,9 @@ test('product pricing reports invalid stored payment types as configuration erro
         ->setProductPayment($payment);
 
     expect(fn (): float|int|string => $service->getProductPrice($product, ['period' => '1M']))
-        ->toThrow(FOSSBilling\InformationException::class, 'Product 9 has an invalid pricing type. Please contact the administrator.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Product 9 has an invalid pricing type. Please contact the administrator.');
     expect(fn (): float => $service->getProductSetupPrice($product, ['period' => '1M']))
-        ->toThrow(FOSSBilling\InformationException::class, 'Product 9 has an invalid pricing type. Please contact the administrator.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Product 9 has an invalid pricing type. Please contact the administrator.');
 
     expect($payment->getType())->toBe($type);
 })->with([
@@ -2896,7 +3136,7 @@ test('get product price rejects a period that is not configured for the product'
     $service->setDi(container());
 
     expect(fn (): float|int|string => $service->getProductPrice($product, ['period' => '3Y']))
-        ->toThrow(FOSSBilling\InformationException::class, 'Selected billing period is not available for this product');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Selected billing period is not available for this product');
 });
 
 test('update product accepts a custom recurring period and drops periods no longer submitted', function (): void {
@@ -2915,7 +3155,7 @@ test('update product accepts a custom recurring period and drops periods no long
     ]);
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $serviceMock->setDi($di);
 
     $data = [
@@ -2949,7 +3189,7 @@ test('update product rejects an invalid custom period code', function (): void {
     ]);
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $serviceMock->setDi($di);
 
     $data = [
@@ -2962,7 +3202,7 @@ test('update product rejects an invalid custom period code', function (): void {
     ];
 
     expect(fn () => $serviceMock->updateProduct($modelProduct, $data))
-        ->toThrow(FOSSBilling\InformationException::class, 'Invalid billing period 10Y');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Invalid billing period 10Y');
 });
 
 test('can upgrade to returns true', function (): void {
@@ -3013,7 +3253,7 @@ test('assert upgrade allowed by ids throws helpful exception', function (): void
     });
 
     expect(fn () => $serviceMock->assertUpgradeAllowedByIds(1, 2))
-        ->toThrow(FOSSBilling\InformationException::class, 'Sorry, but "Starter" is not allowed to be upgraded to "Pro"');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Sorry, but "Starter" is not allowed to be upgraded to "Pro"');
 });
 
 test('prepareCartProductConfig strips client-supplied admin-controlled keys', function (): void {
@@ -3021,7 +3261,7 @@ test('prepareCartProductConfig strips client-supplied admin-controlled keys', fu
 
     $product = productTestCreateProductEntity(1)
         ->setType('hosting')
-        ->setConfig('{"hosting_plan_id":1,"server_id":2,"allow_domain_register":true}');
+        ->setConfig(['hosting_plan_id' => 1, 'server_id' => 2, 'allow_domain_register' => true]);
 
     // Real class implementing the contract. Using stdClass + a closure property
     // would NOT satisfy method_exists(), which is how the central filter detects
@@ -3072,7 +3312,7 @@ test('prepareCartProductConfig preserves all allowlisted client keys', function 
 
     $product = productTestCreateProductEntity(1)
         ->setType('hosting')
-        ->setConfig('{"hosting_plan_id":1}');
+        ->setConfig(['hosting_plan_id' => 1]);
 
     $hostingService = new class {
         public function clientSettableConfigKeys(): array
@@ -3110,7 +3350,7 @@ test('prepareCartProductConfig does not filter when service has no clientSettabl
     // A custom service that does NOT implement the contract.
     $product = productTestCreateProductEntity(1)
         ->setType('custom')
-        ->setConfig('{"some_admin_field":"admin_value"}');
+        ->setConfig(['some_admin_field' => 'admin_value']);
 
     $customService = new stdClass();
 
@@ -3134,6 +3374,274 @@ test('prepareCartProductConfig does not filter when service has no clientSettabl
     expect($result)->toHaveKey('arbitrary_field', 'attacker_value');
     expect($result)->toHaveKey('another_field', 12345);
     expect($result)->toHaveKey('period', '1M');
+});
+
+test('prepareCartProductConfig keeps the fields of the order form attached to the product', function (): void {
+    $service = new Service();
+
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $licenseService = new class {
+        public function clientSettableConfigKeys(): array
+        {
+            return ['period', 'quantity'];
+        }
+    };
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'end_user', 'required' => 1]]];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => $licenseService,
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+
+    $service->setDi($di);
+
+    $result = $service->prepareCartProductConfig($product, [
+        'period' => '1Y',
+        'end_user' => 'ACME Ltd',
+        'plugin' => 'Injected', // not a form field - should be stripped
+    ]);
+
+    expect($result)->toHaveKey('period', '1Y');
+    expect($result)->toHaveKey('end_user', 'ACME Ltd');
+    expect($result)->not->toHaveKey('plugin');
+});
+
+test('prepareCartProductConfig tolerates a missing order form', function (): void {
+    $service = new Service();
+
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $licenseService = new class {
+        public function clientSettableConfigKeys(): array
+        {
+            return ['period', 'quantity'];
+        }
+    };
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            throw new FOSSBilling\Core\Exception\InformationException('Form was not found');
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => $licenseService,
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+
+    $service->setDi($di);
+
+    $result = $service->prepareCartProductConfig($product, [
+        'period' => '1Y',
+        'end_user' => 'ACME Ltd',
+    ]);
+
+    expect($result)->toHaveKey('period', '1Y');
+    expect($result)->not->toHaveKey('end_user');
+});
+
+test('prepareCartProductConfig does not let form fields override admin-controlled product config', function (): void {
+    $service = new Service();
+
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple', 'length' => 24]);
+
+    $licenseService = new Box\Mod\Servicelicense\Service();
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return [
+                'id' => $formId,
+                'fields' => [
+                    ['name' => 'end_user', 'required' => 1],
+                    ['name' => 'plugin', 'required' => 0],
+                    ['name' => 'length', 'required' => 0],
+                    // Service-read admin key absent from the stored product config.
+                    ['name' => 'validate_ip', 'required' => 0],
+                ],
+            ];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => $licenseService,
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+
+    $service->setDi($di);
+
+    $result = $service->prepareCartProductConfig($product, [
+        'period' => '1Y',
+        'end_user' => 'ACME Ltd',
+        'plugin' => 'Injected',
+        'length' => 999,
+        'validate_ip' => 1,
+    ]);
+
+    expect($result)->toHaveKey('period', '1Y')
+        ->and($result)->toHaveKey('end_user', 'ACME Ltd')
+        ->and($result['plugin'])->toBe('Simple')
+        ->and($result['length'])->toBe(24)
+        ->and($result)->not->toHaveKey('validate_ip');
+});
+
+test('assertOrderFormFieldsCompatible rejects an order form with conflicting field names', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return [
+                'id' => $formId,
+                'fields' => [
+                    ['name' => 'end_user'],
+                    ['name' => 'validate_ip'],
+                ],
+            ];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->assertOrderFormFieldsCompatible($product))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order form fields conflict with product configuration keys: validate_ip');
+});
+
+test('assertOrderFormFieldsCompatible accepts an order form with client-settable fields', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'end_user']]];
+        }
+    };
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->assertOrderFormFieldsCompatible($product))
+        ->not->toThrow(Throwable::class);
+});
+
+test('assertFormFieldNameCompatible rejects a field colliding with an attached product config', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setTitle('License Product')
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig(['plugin' => 'Simple']);
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('findBy')->once()->with(['formId' => 5])->andReturn([$product]);
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories($productRepo);
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->assertFormFieldNameCompatible(5, 'validate_ip'))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "validate_ip" conflicts with a configuration key of product "License Product".');
+});
+
+test('updateProduct rejects attaching a form with conflicting field names', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setConfig(['plugin' => 'Simple']);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'validate_ip']]];
+        }
+    };
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->updateProduct($product, ['form_id' => 5]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order form fields conflict with product configuration keys: validate_ip');
+});
+
+test('updateConfig rejects adding a config key that conflicts with an attached form field', function (): void {
+    $service = new Service();
+    $product = productTestCreateProductEntity(1)
+        ->setType('license')
+        ->setFormId(5)
+        ->setConfig([]);
+
+    $formbuilderService = new class {
+        public function getForm(int $formId): array
+        {
+            return ['id' => $formId, 'fields' => [['name' => 'end_user']]];
+        }
+    };
+
+    $di = container();
+    $di['em'] = productTestCreateEntityManagerWithRepositories();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['mod_service'] = $di->protect(fn (string $serviceName): object => match ($serviceName) {
+        'servicelicense' => new Box\Mod\Servicelicense\Service(),
+        'formbuilder' => $formbuilderService,
+        default => throw new RuntimeException('Unexpected service request ' . $serviceName),
+    });
+    $service->setDi($di);
+
+    expect(fn () => $service->updateConfig($product, ['new_config_name' => 'end_user', 'new_config_value' => 'ACME']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order form fields conflict with product configuration keys: end_user');
 });
 
 test('enrich promo redemption builds invoice serie_nr from serie and nr', function (): void {
@@ -3400,12 +3908,12 @@ test('getPromoRequiredProducts decodes and normalizes the bundle condition', fun
     $service = new Service();
 
     expect($service->getPromoRequiredProducts(productTestCreatePromoEntity(1)))->toBe([]);
-    expect($service->getPromoRequiredProducts(productTestCreatePromoEntity(2)->setRequiresProducts('[5,"7",0,-2,5]')))->toBe([5, 7]);
+    expect($service->getPromoRequiredProducts(productTestCreatePromoEntity(2)->setRequiresProducts([5, '7', 0, -2, 5])))->toBe([5, 7]);
 });
 
 test('findMissingRequiredProductIds reports only the absent products', function (): void {
     $service = new Service();
-    $promo = productTestCreatePromoEntity(7)->setRequiresProducts('[5,9]');
+    $promo = productTestCreatePromoEntity(7)->setRequiresProducts([5, 9]);
 
     expect($service->findMissingRequiredProductIds($promo, [5, 9, 12]))->toBe([]);
     expect($service->findMissingRequiredProductIds($promo, [5]))->toBe([9]);
@@ -3414,7 +3922,7 @@ test('findMissingRequiredProductIds reports only the absent products', function 
 
 test('isPromoCartConditionMet checks line products against the bundle condition', function (): void {
     $service = new Service();
-    $promo = productTestCreatePromoEntity(7)->setRequiresProducts('[5,9]');
+    $promo = productTestCreatePromoEntity(7)->setRequiresProducts([5, 9]);
 
     $lines = [
         ['product' => productTestCreateProductEntity(5), 'config' => []],
@@ -3429,7 +3937,7 @@ test('isPromoCartConditionMet checks line products against the bundle condition'
 test('findEligibleAutoPromos skips promos whose bundle condition is unmet', function (): void {
     $client = createEntity(Client::class, ['id' => 9]);
     $product = productTestCreateProductEntity(5);
-    $promo = productTestCreatePromoEntity(7)->setAutoApply(true)->setRequiresProducts('[5,9]');
+    $promo = productTestCreatePromoEntity(7)->setAutoApply(true)->setRequiresProducts([5, 9]);
 
     $promoRepo = Mockery::mock(PromoRepository::class);
     $promoRepo->shouldReceive('findAutoApplyPromos')->once()->andReturn([$promo]);
@@ -3461,7 +3969,7 @@ test('resolvePromoReference throws for unknown codes', function (): void {
     $serviceMock->shouldReceive('findActivePromoByCode')->once()->with('NOPE')->andReturn(null);
 
     expect(fn () => $serviceMock->resolvePromoReference('NOPE', null))
-        ->toThrow(FOSSBilling\InformationException::class, 'The promo code has expired or does not exist');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The promo code has expired or does not exist');
 });
 
 test('reservePromosForOrder reserves every promo and records the primary', function (): void {
@@ -3846,3 +4354,342 @@ test('transferReservedPromoRedemptionsForOrders does nothing without orders', fu
 
     expect($serviceMock->transferReservedPromoRedemptionsForOrders([], $replacement))->toBe(0);
 });
+
+/**
+ * @return array{0: Service, 1: Order}
+ */
+function freeDomainRenewalService(array $domainConfig, array $hostingOrders, array $productsById, ?int $paidThrough = null): array
+{
+    $domainOrder = createEntity(Order::class, array_merge([
+        'id' => 20,
+        'clientId' => 7,
+        'productId' => 3,
+        'groupId' => 'group-1',
+        'status' => Order::STATUS_ACTIVE,
+        'period' => '1Y',
+        'expiresAt' => new DateTimeImmutable('2030-01-01 00:00:00'),
+        'config' => $domainConfig,
+    ]));
+
+    $orderRepo = Mockery::mock(OrderRepository::class);
+    $orderRepo->shouldReceive('find')->with(20)->andReturn($domainOrder);
+    $orderRepo->shouldReceive('findBy')->withAnyArgs()->andReturnUsing(
+        fn (array $criteria): array => array_values(array_filter(
+            $hostingOrders,
+            fn (Order $candidate): bool => in_array($candidate->getStatus(), (array) ($criteria['status'] ?? []), true)
+                && $candidate->getGroupId() === ($criteria['groupId'] ?? null)
+                && (int) $candidate->getClientId() === (int) ($criteria['clientId'] ?? 0)
+        ))
+    );
+
+    $productRepo = Mockery::mock(ProductRepository::class);
+    $productRepo->shouldReceive('find')->withAnyArgs()->andReturnUsing(fn (int $id): ?Product => $productsById[$id] ?? null);
+
+    $em = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $em->shouldReceive('contains')->andReturn(false);
+    $em->shouldReceive('getRepository')->with(Order::class)->andReturn($orderRepo);
+    $em->shouldReceive('getRepository')->with(Product::class)->andReturn($productRepo);
+
+    $di = container();
+    $di['em'] = $em;
+    $di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
+    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection->shouldReceive('fetchOne')->andReturn($paidThrough === null ? false : (string) $paidThrough);
+    $em->shouldReceive('getConnection')->byDefault()->andReturn($connection);
+
+    $service = new Service();
+    $service->setDi($di);
+
+    return [$service, $domainOrder];
+}
+
+function freeRenewalHostingProduct(array $settings): Product
+{
+    return createEntity(Product::class, [
+        'id' => 5,
+        'type' => Service::HOSTING,
+        'config' => $settings,
+    ]);
+}
+
+function freeRenewalHostingOrder(array $overrides = []): Order
+{
+    return createEntity(Order::class, array_merge([
+        'id' => 21,
+        'clientId' => 7,
+        'productId' => 5,
+        'groupId' => 'group-1',
+        'status' => Order::STATUS_ACTIVE,
+        'period' => '1Y',
+        'expiresAt' => new DateTimeImmutable('2031-01-01 00:00:00'),
+        'config' => ['domain' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com']],
+    ], $overrides));
+}
+
+test('a registered domain renews free while its hosting is active', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [freeRenewalHostingOrder()],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeTrue();
+});
+
+test('a transferred domain renews free while its hosting is active', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'transfer', 'transfer_sld' => 'example', 'transfer_tld' => '.com'],
+        [freeRenewalHostingOrder(['config' => ['domain' => ['action' => 'transfer', 'transfer_sld' => 'example', 'transfer_tld' => '.com']]])],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_transfer' => true])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeTrue();
+});
+
+test('a domain renews free while its hosting is suspended', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [freeRenewalHostingOrder(['status' => Order::STATUS_SUSPENDED])],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => [], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeTrue();
+});
+
+test('a domain pays the TLD price once its hosting ends', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [freeRenewalHostingOrder(['status' => Order::STATUS_CANCELED])],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => [], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('a domain pays the TLD price when renewals are not enabled', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [freeRenewalHostingOrder()],
+        [5 => freeRenewalHostingProduct(['free_domain' => true, 'free_tlds' => [], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('a domain pays the TLD price for a TLD outside the free list', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.net'],
+        [freeRenewalHostingOrder(['config' => ['domain' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.net']]])],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('a transfer pays the TLD price without free transfers', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'transfer', 'transfer_sld' => 'example', 'transfer_tld' => '.com'],
+        [freeRenewalHostingOrder(['config' => ['domain' => ['action' => 'transfer', 'transfer_sld' => 'example', 'transfer_tld' => '.com']]])],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('a domain pays the TLD price when the hosting period does not qualify', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [freeRenewalHostingOrder(['period' => '1M'])],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => [], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('a domain without a hosting order in its group pays the TLD price', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [],
+        [],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('a non-domain order never renews free', function (): void {
+    [$service] = freeDomainRenewalService(
+        ['action' => 'owndomain', 'owndomain_sld' => 'example', 'owndomain_tld' => '.com'],
+        [freeRenewalHostingOrder()],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => [], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('free domain renewal is bounded by the paid hosting term', function (): void {
+    [$service, $domain] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [freeRenewalHostingOrder()],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']])],
+    );
+
+    expect($service->hasFreeDomainRenewal(20))->toBeTrue();
+    $domain->setExpiresAt(new DateTimeImmutable('2031-01-01 00:00:00'));
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+    $domain->setExpiresAt(new DateTimeImmutable('2030-01-01 00:00:00'));
+    $domain->setPeriod('2Y');
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('free domain renewals consume hosting terms even when renewal dates reset to today', function (): void {
+    $config = ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'];
+    $hosting = [freeRenewalHostingOrder(['expiresAt' => new DateTimeImmutable('2032-01-01 00:00:00')])];
+    $products = [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']])];
+    [$service] = freeDomainRenewalService($config, $hosting, $products, (new DateTimeImmutable('2032-01-01 00:00:00'))->getTimestamp());
+    $service->getDi()['mod_config'] = $service->getDi()->protect(fn (): array => ['order_renewal_logic' => 'from_today']);
+
+    expect($service->hasFreeDomainRenewal(20))->toBeFalse();
+});
+
+test('free renewal offer exists before hosting payment and is consumed only after payment', function (): void {
+    $hosting = freeRenewalHostingOrder(['expiresAt' => new DateTimeImmutable('2030-01-01 00:00:00')]);
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [$hosting],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']])],
+    );
+    expect($service->isFreeDomainRenewalOffered(20))->toBeTrue()->and($service->hasFreeDomainRenewal(20))->toBeFalse();
+    $hosting->setExpiresAt(new DateTimeImmutable('2031-01-01 00:00:00'));
+    expect($service->hasFreeDomainRenewal(20))->toBeTrue();
+});
+
+test('hosting renewed moments before an overdue domain covers the same calendar term', function (string $logic): void {
+    $hosting = freeRenewalHostingOrder(['expiresAt' => (new DateTimeImmutable('today noon'))->modify('+1 year -1 minute')]);
+    [$service, $domain] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        [$hosting],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']])],
+    );
+    $domain->setExpiresAt((new DateTimeImmutable())->modify('-1 day'));
+    $service->getDi()['mod_config'] = $service->getDi()->protect(fn (): array => ['order_renewal_logic' => $logic]);
+    expect($service->hasFreeDomainRenewal(20))->toBeTrue();
+})->with(['from_today', 'from_greater']);
+
+test('renewal draft pruning releases promo reservations only for that order and invoice', function (): void {
+    $redemption = (new PromoRedemption())->setPhase(PromoRedemption::PHASE_RENEWAL)->setStatus(PromoRedemption::STATUS_RESERVED);
+    $repo = Mockery::mock(PromoRedemptionRepository::class);
+    $repo->shouldReceive('findBy')->once()->with(['clientOrderId' => 10, 'status' => PromoRedemption::STATUS_RESERVED, 'invoiceId' => 11])->andReturn([$redemption]);
+    $em = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $em->shouldReceive('getRepository')->with(PromoRedemption::class)->andReturn($repo);
+    $em->shouldReceive('flush')->once();
+    $service = new Service();
+    $di = container();
+    $di['em'] = $em;
+    $service->setDi($di);
+    $service->releaseReservedPromoRedemptionsForOrder(createEntity(Order::class, ['id' => 10]), 'renewal_cancellation_hold', 11);
+    expect($redemption->getStatus())->toBe(PromoRedemption::STATUS_RELEASED)
+        ->and($redemption->getReleaseReason())->toBe('renewal_cancellation_hold');
+});
+
+test('domain waits for eligible paid hosting setup across invoices without granting the term', function (string $invoiceStatus, string $taskStatus, bool $matchingDomain, int $invoiceOwner, bool $pending, string $paidPeriod = '1Y'): void {
+    $hosting = freeRenewalHostingOrder([
+        'status' => Order::STATUS_FAILED_RENEW,
+        'config' => ['domain' => ['action' => 'register', 'register_sld' => $matchingDomain ? 'example' : 'other', 'register_tld' => '.com']],
+    ]);
+    [$service] = freeDomainRenewalService(
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'], [$hosting],
+        [5 => freeRenewalHostingProduct(['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']])]
+    );
+    $db = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $db->executeStatement('CREATE TABLE client_order_meta (client_order_id INTEGER, name TEXT, value TEXT)');
+    $db->executeStatement('CREATE TABLE client_order (id INTEGER PRIMARY KEY, client_id INTEGER, group_id TEXT, expires_at TEXT, status TEXT, period TEXT, product_id INTEGER, config TEXT)');
+    $db->insert('client_order', ['id' => 21, 'client_id' => 7, 'group_id' => 'group-1', 'expires_at' => '2030-01-01', 'status' => 'failed_renew', 'period' => '1Y', 'product_id' => 5, 'config' => json_encode($hosting->getConfig(), JSON_THROW_ON_ERROR)]);
+    $db->executeStatement('CREATE TABLE product (id INTEGER PRIMARY KEY, type TEXT, config TEXT)');
+    $offer = ['free_domain_renewals' => true, 'free_domain' => true, 'free_tlds' => ['.com'], 'free_domain_periods' => ['1Y']];
+    $db->insert('product', ['id' => 5, 'type' => 'hosting', 'config' => json_encode($offer, JSON_THROW_ON_ERROR)]);
+    $db->executeStatement('CREATE TABLE invoice (id INTEGER PRIMARY KEY, client_id INTEGER, status TEXT)');
+    $db->executeStatement('CREATE TABLE invoice_item (id INTEGER PRIMARY KEY, invoice_id INTEGER, type TEXT, task TEXT, rel_id TEXT, order_id INTEGER, status TEXT, period TEXT)');
+    $db->insert('invoice', ['id' => 10, 'client_id' => 7, 'status' => 'paid']);
+    $db->insert('invoice_item', ['invoice_id' => 10, 'type' => 'order', 'task' => 'renew', 'rel_id' => '20', 'status' => 'pending_setup']);
+    $db->insert('invoice', ['id' => 99, 'client_id' => $invoiceOwner, 'status' => $invoiceStatus]);
+    $db->insert('invoice_item', ['id' => 99, 'invoice_id' => 99, 'type' => 'order', 'task' => 'renew', 'rel_id' => $pending ? '20' : '21', 'order_id' => $pending ? 21 : null, 'status' => $taskStatus, 'period' => $paidPeriod]);
+    $service->getDi()['em']->shouldReceive('getConnection')->byDefault()->andReturn($db);
+    expect($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => $pending]);
+    if ($invoiceStatus === 'unpaid' && $matchingDomain && $invoiceOwner === 7) {
+        $db->update('invoice', ['status' => 'paid'], ['id' => 99]);
+        expect($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => true]);
+    }
+    if ($pending) {
+        $outcome = ['client_order_id' => 21, 'name' => 'paid_renewal_outcome_99'];
+        $db->insert('client_order_meta', $outcome + ['value' => 'pending']);
+        expect($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => false]);
+        $db->update('client_order_meta', ['value' => 'retry'], $outcome);
+        expect($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => true]);
+        $db->update('client_order_meta', ['value' => 'completed'], $outcome);
+        expect($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => false]);
+        $db->update('invoice_item', ['status' => 'executed'], ['invoice_id' => 99]);
+        $db->update('client_order', ['status' => 'active', 'expires_at' => '2031-01-01'], ['id' => 21]);
+        expect($service->freeDomainRenewalState(20))->toBe(['until' => (new DateTimeImmutable('2031-01-01'))->getTimestamp(), 'pending' => false]);
+        $db->update('product', ['config' => json_encode(['free_domain_renewals' => false] + $offer, JSON_THROW_ON_ERROR)], ['id' => 5]);
+        expect($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => false]);
+        $db->update('product', ['config' => json_encode($offer, JSON_THROW_ON_ERROR)], ['id' => 5]);
+        // The managed hosting order still has its original billing period and domain.
+        $db->update('client_order', ['period' => '1M'], ['id' => 21]);
+        expect($hosting->getPeriod())->toBe('1Y')
+            ->and($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => false]);
+        $db->update('client_order', ['period' => '1Y', 'config' => '{}'], ['id' => 21]);
+        expect($service->freeDomainRenewalState(20))->toBe(['until' => null, 'pending' => false]);
+    }
+})->with([
+    'linked hosting on another paid invoice' => ['paid', 'pending_setup', true, 7, true],
+    'newly paid hosting awaiting activation' => ['paid', 'pending_payment', true, 7, true],
+    'paid hosting item that is too short' => ['paid', 'pending_setup', true, 7, false, '1M'],
+    'unpaid hosting invoice' => ['unpaid', 'pending_setup', true, 7, false],
+    'executed hosting item' => ['paid', 'executed', true, 7, false],
+    'failed hosting item' => ['paid', 'failed', true, 7, false],
+    'unrelated domain' => ['paid', 'pending_setup', false, 7, false],
+    'another client invoice' => ['paid', 'pending_setup', true, 8, false],
+]);
+
+test('a domain order renews for the years of its period', function (?string $period, ?int $years): void {
+    $service = new Service();
+    $di = container();
+    $di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
+    $service->setDi($di);
+
+    $order = createEntity(Order::class, ['period' => $period]);
+
+    expect($service->getDomainRenewalYears($order))->toBe($years);
+})->with([
+    'years' => ['2Y', 2],
+    'one year' => ['1Y', 1],
+    'whole years in months' => ['24M', 2],
+    'part of a year' => ['6M', null],
+    'weeks' => ['2W', null],
+    'no period' => [null, null],
+    'empty' => ['', null],
+    'invalid' => ['XY', null],
+]);
+
+test('a domain renewal config uses the years of the order period', function (?string $period, string $expectedPeriod): void {
+    $service = new Service();
+    $di = container();
+    $di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
+    $service->setDi($di);
+
+    $order = createEntity(Order::class, [
+        'period' => $period,
+        'config' => ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com', 'period' => '1Y'],
+    ]);
+
+    $config = $service->getDomainRenewalConfig($order);
+
+    expect($config['period'])->toBe($expectedPeriod)
+        ->and($config['register_sld'])->toBe('example');
+})->with([
+    'two years' => ['2Y', '2Y'],
+    'one year' => ['1Y', '1Y'],
+    'whole years in months' => ['24M', '2Y'],
+    'part of a year keeps config' => ['6M', '1Y'],
+    'no period keeps config' => [null, '1Y'],
+]);

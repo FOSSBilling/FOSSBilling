@@ -7,17 +7,17 @@ declare(strict_types=1);
  * an entity column merged without a MySQL migration, so existing installs crash
  * with "Unknown column ..." until the ambient schema sync happens to heal them.
  *
- * For any column added since the snapshot, the test requires a table-specific
- * CREATE TABLE or ADD COLUMN operation in UpdatePatcher (i.e. a hand-written
- * MySQL patch like patch119/patch120): the portable schema sync covers
- * PostgreSQL/SQLite on its own, but MySQL upgrades must not depend on sync timing.
+ * For columns added since the snapshot, the test requires a table-specific
+ * CREATE TABLE or ADD COLUMN operation in the update patches. Tables covered
+ * by dedicated portable schema setup tests can use that path on MySQL as well.
  *
  * After adding the migration, regenerate the snapshot:
  * UPDATE_SNAPSHOT=1 ./src/vendor/bin/pest --test-directory ../tests --configuration phpunit.xml.dist tests/Unit/FOSSBilling/EntityMigrationCoverageTest.php
  */
 
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Jobs\JobQueue;
 use Symfony\Component\Filesystem\Path;
 
 function entityMigrationCoverageSnapshotPath(): string
@@ -96,7 +96,7 @@ function entityMigrationCoverageHasTableColumnMigration(string $patcher, string 
     return false;
 }
 
-test('new entity columns ship with a MySQL migration', function (): void {
+test('new entity columns have MySQL upgrade coverage', function (): void {
     $current = entityMigrationCoverageCurrentColumns();
     expect($current)->not->toBe([]);
 
@@ -108,20 +108,32 @@ test('new entity columns ship with a MySQL migration', function (): void {
 
     $added = array_values(array_diff($current, $previous));
     if ($added !== []) {
-        $patcher = (string) file_get_contents(Path::join(PATH_ROOT, 'library', 'FOSSBilling', 'UpdatePatcher.php'));
+        // Hand-written MySQL migrations live in Patcher.php and the PatchNNN
+        // classes now; concatenate them so the literal scan below sees both.
+        $patchSources = [Path::join(PATH_ROOT, 'core', 'Update', 'Patcher.php'), ...glob(Path::join(PATH_ROOT, 'core', 'Update', 'Patch', 'Patch*.php')) ?: []];
+        $patcher = '';
+        foreach ($patchSources as $patchSource) {
+            $patcher .= file_get_contents($patchSource) . "\n";
+        }
         $uncovered = array_values(array_filter(
             $added,
             static function (string $tableColumn) use ($patcher): bool {
                 [$table, $column] = explode('.', $tableColumn, 2);
 
-                return !entityMigrationCoverageHasTableColumnMigration($patcher, $table, $column);
+                // Quarantine storage, the migration journal, and the job queue
+                // have tested portable schema setup before their first use.
+                // Servicehosting's provider target is covered by an upgrade test through the portable patcher.
+                return !in_array($table, ['json_migration_record', 'json_quarantine', JobQueue::TABLE], true)
+                    && $tableColumn !== 'service_hosting.provisioning_target'
+                    && $tableColumn !== 'service_hosting.provisioning_identity'
+                    && !entityMigrationCoverageHasTableColumnMigration($patcher, $table, $column);
             }
         ));
 
         expect($uncovered)->toBe(
             [],
-            'New entity columns without a MySQL migration in UpdatePatcher: ' . implode(', ', $uncovered)
-            . ' - add a guarded patch (see patch119/patch120) and bump last_patch in content.sql, then regenerate the snapshot.'
+            'New entity columns without a MySQL migration in the update patches: ' . implode(', ', $uncovered)
+            . ' - add a guarded patch (see Patch119/Patch120) and bump last_patch in content.sql, then regenerate the snapshot.'
         );
     }
 

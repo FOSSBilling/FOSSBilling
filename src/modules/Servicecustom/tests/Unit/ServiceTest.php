@@ -157,7 +157,7 @@ test('validate custom form invalid url exception', function (): void {
     ];
 
     expect(fn () => $service->validateCustomForm($data, $product))
-        ->toThrow(FOSSBilling\InformationException::class, 'Field Website must be a valid URL with a TLD (e.g., https://example.com)');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field Website must be a valid URL with a TLD (e.g., https://example.com)');
 });
 
 test('validate custom form valid url', function (): void {
@@ -229,7 +229,7 @@ test('validate custom form url array input throws information exception', functi
     ];
 
     expect(fn () => $service->validateCustomForm($data, $product))
-        ->toThrow(FOSSBilling\InformationException::class, 'Field Website must be a valid URL with a TLD (e.g., https://example.com)');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field Website must be a valid URL with a TLD (e.g., https://example.com)');
 });
 
 test('action create', function (): void {
@@ -237,12 +237,12 @@ test('action create', function (): void {
     $order = createEntity(Order::class, [
         'product_id' => 1,
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $product = new Product();
     $product->setPlugin('plugin');
-    $product->setPluginConfig('plugin_config');
+    $product->setPluginConfig(['endpoint' => 'plugin.example']);
 
     $em = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $em->shouldReceive('persist')->atLeast()->once();
@@ -263,14 +263,15 @@ test('action create', function (): void {
     $service->setDi($di);
 
     $result = $service->action_create($order);
-    expect($result)->toBeInstanceOf(ServiceCustom::class);
+    expect($result)->toBeInstanceOf(ServiceCustom::class)
+        ->and($result->getPluginConfig())->toBe(['endpoint' => 'plugin.example']);
 });
 
 test('action activate', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceCustomModel = new ServiceCustom();
@@ -291,7 +292,7 @@ test('action activate order service not created exception', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceMock = Mockery::mock(OrderService::class);
@@ -309,7 +310,7 @@ test('action renew', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceCustomModel = new ServiceCustom();
@@ -335,7 +336,7 @@ test('active service not found exception', function (): void {
     $order = createEntity(Order::class, [
         'id' => 1,
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceMock = Mockery::mock(OrderService::class);
@@ -353,7 +354,7 @@ test('action suspend', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceCustomModel = new ServiceCustom();
@@ -378,7 +379,7 @@ test('action unsuspend', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceCustomModel = new ServiceCustom();
@@ -403,7 +404,7 @@ test('action cancel', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceCustomModel = new ServiceCustom();
@@ -428,7 +429,7 @@ test('action uncancel', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceCustomModel = new ServiceCustom();
@@ -453,7 +454,7 @@ test('action delete', function (): void {
     $service = new Service();
     $order = createEntity(Order::class, [
         'client_id' => 1,
-        'config' => 'config',
+        'config' => ['setting' => 'value'],
     ]);
 
     $serviceCustomModel = new ServiceCustom();
@@ -486,7 +487,7 @@ test('get config', function (): void {
     $service->setDi($di);
 
     $model = new ServiceCustom();
-    $model->setConfig(json_encode($decoded));
+    $model->setConfig($decoded);
 
     $result = $service->getConfig($model);
 
@@ -501,7 +502,7 @@ test('to api array', function (): void {
     $model = createEntity(ServiceCustom::class, ['id' => 1]);
     $model->setClientId(1);
     $model->setPlugin('plugin');
-    $model->setConfig('{"config_param":"config_value"}');
+    $model->setConfig(['config_param' => 'config_value']);
     $model->onPrePersist();
 
     $result = $service->toApiArray($model);
@@ -513,12 +514,12 @@ test('to api array', function (): void {
     expect($result['created_at'])->toEqual($model->getCreatedAt()?->format('Y-m-d H:i:s'));
 });
 
-test('custom call forbidden method exception', function (): void {
+test('custom call forbidden method exception', function (string $method): void {
     $service = new Service();
 
-    expect(fn () => $service->customCall(new ServiceCustom(), 'delete'))
+    expect(fn () => $service->customCall(new ServiceCustom(), $method))
         ->toThrow(Exception::class);
-});
+})->with(['delete', 'Delete', 'RENEW', 'Activate', 'uncancel']);
 
 test('get service custom by order id', function (): void {
     $service = new Service();
@@ -553,7 +554,7 @@ test('get service custom by order id rejects order owned by another client', fun
     $service->setDi($di);
 
     expect(fn (): ?\Box\Mod\Servicecustom\Entity\ServiceCustom => $service->getServiceCustomByOrderId(1, 42))
-        ->toThrow(FOSSBilling\InformationException::class, 'Order not found');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Order not found');
 });
 
 test('get service custom by order id order service not found exception', function (): void {
@@ -592,7 +593,7 @@ test('get service custom by order id rejects expired order for client context', 
     $orderService->shouldReceive('assertOrderUsable')
         ->once()
         ->with($expiredOrder)
-        ->andThrow(new FOSSBilling\InformationException('Subscription expired'));
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Subscription expired'));
     $orderService->shouldNotReceive('getOrderService');
 
     $di = container();
@@ -601,7 +602,7 @@ test('get service custom by order id rejects expired order for client context', 
     $service->setDi($di);
 
     expect(fn (): ?\Box\Mod\Servicecustom\Entity\ServiceCustom => $service->getServiceCustomByOrderId(1, 42))
-        ->toThrow(FOSSBilling\InformationException::class, 'Subscription expired');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Subscription expired');
 });
 
 test('update config', function (): void {
@@ -615,7 +616,7 @@ test('update config', function (): void {
 
     $di = container();
     $di['em'] = $em;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $serviceMock->setDi($di);
 
     $config = ['param1' => 'value1'];
@@ -634,7 +635,7 @@ test('update config not array exception', function (): void {
 
     $di = container();
     $di['em'] = $em;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $serviceMock->setDi($di);
 
     $config = '';

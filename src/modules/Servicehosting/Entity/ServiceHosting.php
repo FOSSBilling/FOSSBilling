@@ -13,8 +13,8 @@ namespace Box\Mod\Servicehosting\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Servicehosting\Repository\ServiceHostingRepository::class)]
 #[ORM\Table(name: 'service_hosting')]
@@ -54,6 +54,18 @@ class ServiceHosting implements TimestampInterface
 
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $username = null;
+
+    #[ORM\Column(name: 'provisioning_step', type: Types::STRING, length: 32, nullable: true)]
+    private ?string $provisioningStep = null;
+
+    #[ORM\Column(name: 'provisioning_target', type: Types::STRING, length: 64, nullable: true)]
+    private ?string $provisioningTarget = null;
+
+    #[ORM\Column(name: 'provisioning_identity', type: Types::STRING, length: 64, nullable: true)]
+    private ?string $provisioningIdentity = null;
+
+    #[ORM\Column(name: 'provisioning_context', type: Types::JSON, nullable: true)]
+    private ?array $provisioningContext = null;
 
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $pass = null;
@@ -146,6 +158,54 @@ class ServiceHosting implements TimestampInterface
     public function setUsername(?string $username): self
     {
         $this->username = $username;
+
+        return $this;
+    }
+
+    public function getProvisioningStep(): ?string
+    {
+        return $this->provisioningStep;
+    }
+
+    public function setProvisioningStep(?string $step): self
+    {
+        $this->provisioningStep = $step;
+
+        return $this;
+    }
+
+    public function getProvisioningTarget(): ?string
+    {
+        return $this->provisioningTarget;
+    }
+
+    public function setProvisioningTarget(?string $target): self
+    {
+        $this->provisioningTarget = $target;
+
+        return $this;
+    }
+
+    public function getProvisioningIdentity(): ?string
+    {
+        return $this->provisioningIdentity;
+    }
+
+    public function getProvisioningContext(): ?array
+    {
+        return $this->provisioningContext;
+    }
+
+    public function setProvisioningContext(?array $context): static
+    {
+        $this->provisioningContext = $context;
+
+        return $this;
+    }
+
+    public function setProvisioningIdentity(?string $identity): self
+    {
+        $this->provisioningIdentity = $identity;
 
         return $this;
     }

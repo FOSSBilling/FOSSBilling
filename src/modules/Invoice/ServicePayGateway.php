@@ -16,9 +16,10 @@ use Box\Mod\Invoice\Entity\PayGateway;
 use Box\Mod\Invoice\Entity\Subscription;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Repository\PayGatewayRepository;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\Sanitizer\GatewaySvgSanitizer;
-use FOSSBilling\Tools;
+use Doctrine\DBAL\LockMode;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Sanitizer\GatewaySvgSanitizer;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\Finder\Exception\DirectoryNotFoundException;
@@ -135,7 +136,7 @@ class ServicePayGateway implements InjectionAwareInterface
     {
         $available = $this->getAvailable();
         if (!in_array($code, $available)) {
-            throw new \FOSSBilling\Exception('Payment gateway is not available for installation.');
+            throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway is not available for installation.');
         }
 
         $new = new PayGateway();
@@ -167,7 +168,7 @@ class ServicePayGateway implements InjectionAwareInterface
         ];
 
         if ($identity instanceof \Box\Mod\Staff\Entity\Admin) {
-            $config = json_decode($model->getConfig() ?? '', true) ?? [];
+            $config = $model->getConfig() ?? [];
             $secretFields = $this->getSecretFields($model);
             foreach ($secretFields as $field) {
                 $value = $config[$field] ?? null;
@@ -208,7 +209,7 @@ class ServicePayGateway implements InjectionAwareInterface
                 $declared = $class::getSecretFields();
                 $secrets = array_merge($secrets, $declared);
             }
-        } catch (\Throwable) {
+        } catch (\FOSSBilling\Core\Exception\BaseException) {
             // Gateway adapter could not be resolved; fall back to the form's own 'secret' flags below.
         }
 
@@ -222,7 +223,35 @@ class ServicePayGateway implements InjectionAwareInterface
             }
         }
 
-        return array_values(array_unique($secrets));
+        return array_values(array_unique([...$secrets, ...$this->secretCodec()->names($model->getConfig() ?? [])]));
+    }
+
+    private function secretCodec(): \FOSSBilling\Core\Security\SecretFields
+    {
+        return new \FOSSBilling\Core\Security\SecretFields($this->di['crypt']);
+    }
+
+    public function migrateConfigSecrets(bool $onlyPlaintext = false): void
+    {
+        foreach ($this->getPayGatewayRepository()->findAll() as $model) {
+            $stored = $model->getConfig() ?? [];
+
+            try {
+                $fields = $this->getSecretFields($model);
+            } catch (\FOSSBilling\Core\Exception\BaseException) {
+                $this->di['logger']->warning('Credential encryption deferred for unavailable gateway adapter #{id}', ['id' => $model->getId()]);
+
+                continue;
+            }
+            // Plaintext rows are the durable deferred work. Cron retries them after an adapter returns.
+            $protected = $onlyPlaintext
+                ? array_replace($stored, $this->secretCodec()->store(array_filter($stored, is_string(...)), $fields))
+                : $this->secretCodec()->store($stored, $fields);
+            if ($protected !== $stored) {
+                $model->setConfig($protected);
+            }
+        }
+        $this->di['em']->flush();
     }
 
     public function copy(PayGateway $model): int
@@ -245,10 +274,9 @@ class ServicePayGateway implements InjectionAwareInterface
 
     public function update(PayGateway $model, array $data, ?UploadedFile $file = null): bool
     {
-        $newEnabled = isset($data['enabled']) ? (bool) $data['enabled'] : $model->isEnabled();
-        $newTestMode = isset($data['test_mode']) ? (bool) $data['test_mode'] : $model->isTestMode();
-        $existingConfig = json_decode($model->getConfig() ?? '', true) ?? [];
+        $existingConfig = $model->getConfig() ?? [];
         $mergedConfig = $existingConfig;
+        $secretFields = [];
         if (isset($data['config']) && is_array($data['config'])) {
             $secretFields = $this->getSecretFields($model);
             foreach ($data['config'] as $key => $value) {
@@ -256,14 +284,14 @@ class ServicePayGateway implements InjectionAwareInterface
                     ? $this->normalizeSecretValue($key, $value, $existingConfig[$key] ?? null, $model)
                     : $value;
             }
-        }
-
-        if ($newEnabled) {
-            $this->validateGatewayConfig($model, $mergedConfig, $newTestMode);
+            if (array_key_exists('fee', $data['config'])) {
+                $mergedConfig['fee'] = ServiceGatewayFees::clean(is_array($data['config']['fee']) ? $data['config']['fee'] : []);
+            }
         }
 
         $customLogo = $model->getCustomLogo();
-        if (Tools::normalizeBoolean($data['remove_custom_logo'] ?? false)) {
+        $logoChanged = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['remove_custom_logo'] ?? false) || $file !== null || (!empty($data['logo_url']));
+        if (\FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($data['remove_custom_logo'] ?? false)) {
             $customLogo = null;
         } elseif ($file !== null) {
             $customLogo = $this->storeUploadedLogo($file);
@@ -271,25 +299,137 @@ class ServicePayGateway implements InjectionAwareInterface
             $customLogo = $this->importGatewayLogo($data['logo_url']);
         }
 
-        $model->setName($data['title'] ?? $model->getName());
-        $model->setCustomLogo($customLogo);
+        $this->withGatewayTransaction(function () use ($model, $data, $customLogo, $logoChanged, $mergedConfig): void {
+            $replacementId = isset($data['replacement_id']) && $data['replacement_id'] !== '' ? (int) $data['replacement_id'] : null;
+            if ($model->getId() !== null) {
+                $this->lockGatewayRows([$model->getId(), $replacementId]);
+                $this->di['em']->refresh($model, LockMode::PESSIMISTIC_WRITE);
+            }
+            $wasEnabled = $model->isEnabled();
+            $newEnabled = isset($data['enabled']) ? (bool) $data['enabled'] : $wasEnabled;
+            $newTestMode = isset($data['test_mode']) ? (bool) $data['test_mode'] : $model->isTestMode();
+            if ($newEnabled) {
+                $this->validateGatewayConfig($model, $this->secretCodec()->reveal($mergedConfig), $newTestMode);
+            }
+            // Validate and move unpaid invoices before disabling the gateway.
+            // Any failure rolls back both migration and gateway configuration.
+            if ($wasEnabled && !$newEnabled) {
+                $this->moveUnpaidInvoicesLocked((int) $model->getId(), $replacementId);
+            }
 
-        if (isset($data['config']) && is_array($data['config'])) {
-            $model->setConfig(json_encode($mergedConfig));
-        }
+            $model->setName($data['title'] ?? $model->getName());
+            if ($logoChanged) {
+                $model->setCustomLogo($customLogo);
+            }
+            if (isset($data['config']) && is_array($data['config'])) {
+                $model->setConfig($this->secretCodec()->store($mergedConfig, $this->getSecretFields($model)));
+            }
+            if (isset($data['accepted_currencies']) && is_array($data['accepted_currencies'])) {
+                $model->setAcceptedCurrencies($data['accepted_currencies']);
+            }
+            $model->setEnabled($newEnabled);
+            $model->setAllowSingle((bool) ($data['allow_single'] ?? $model->isAllowSingle()));
+            $model->setAllowRecurrent((bool) ($data['allow_recurrent'] ?? $model->isAllowRecurrent()));
+            $model->setTestMode($newTestMode);
+            $this->di['em']->flush();
+        });
 
-        if (isset($data['accepted_currencies']) && is_array($data['accepted_currencies'])) {
-            $model->setAcceptedCurrencies(json_encode($data['accepted_currencies']));
-        }
-
-        $model->setEnabled($newEnabled);
-        $model->setAllowSingle((bool) ($data['allow_single'] ?? $model->isAllowSingle()));
-        $model->setAllowRecurrent((bool) ($data['allow_recurrent'] ?? $model->isAllowRecurrent()));
-        $model->setTestMode($newTestMode);
-        $this->di['em']->flush();
         $this->di['logger']->info('Updated payment gateway {model_gateway}', ['model_gateway' => $model->getGateway()]);
 
         return true;
+    }
+
+    /**
+     * Move a gateway's unpaid invoices to an enabled replacement, re-pricing
+     * each one's fee line. Throws when unpaid invoices exist without a valid
+     * replacement.
+     */
+    public function moveUnpaidInvoices(int $gatewayId, ?int $replacementId): void
+    {
+        $this->withGatewayTransaction(fn () => $this->moveUnpaidInvoicesLocked($gatewayId, $replacementId));
+    }
+
+    private function withGatewayTransaction(callable $action): void
+    {
+        $connection = $this->di['em']->getConnection();
+        $mysql = $connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+        $isolation = $mysql ? $connection->getTransactionIsolation() : null;
+        if ($connection->isTransactionActive()) {
+            if ($mysql && $isolation !== \Doctrine\DBAL\TransactionIsolationLevel::READ_COMMITTED) {
+                throw new \FOSSBilling\Core\Exception\InformationException('Gateway changes require a fresh READ COMMITTED transaction. Retry the whole operation outside the current transaction.');
+            }
+            $this->di['em']->wrapInTransaction($action);
+
+            return;
+        }
+        if ($mysql) {
+            $connection->setTransactionIsolation(\Doctrine\DBAL\TransactionIsolationLevel::READ_COMMITTED);
+        }
+
+        try {
+            $this->di['em']->wrapInTransaction($action);
+        } finally {
+            if ($mysql) {
+                $connection->setTransactionIsolation($isolation);
+            }
+        }
+    }
+
+    private function moveUnpaidInvoicesLocked(int $gatewayId, ?int $replacementId): void
+    {
+        $this->lockGatewayRows([$gatewayId, $replacementId]);
+        $invoiceRepository = $this->di['em']->getRepository(Invoice::class);
+        $invoices = $invoiceRepository->findUnpaidByGatewayId($gatewayId);
+        if ($invoices === []) {
+            return;
+        }
+
+        $replacement = $replacementId !== null && $replacementId !== $gatewayId
+            ? $this->di['em']->getRepository(PayGateway::class)->find($replacementId)
+            : null;
+        if ($replacement instanceof PayGateway) {
+            $this->di['em']->refresh($replacement, LockMode::PESSIMISTIC_WRITE);
+        }
+        if (!$replacement instanceof PayGateway || !$replacement->isEnabled()) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Choose an enabled gateway for the unpaid invoices of this gateway.');
+        }
+
+        $feesService = $this->di['mod_service']('Invoice', 'GatewayFees');
+        foreach ($invoices as $invoice) {
+            $moveInvoice = function () use ($invoiceRepository, $invoice, $gatewayId, $replacement, $feesService): void {
+                $state = $invoiceRepository->lockAndGetState((int) $invoice->getId());
+                if ($state === null || $state['status'] !== Invoice::STATUS_UNPAID) {
+                    return;
+                }
+                // A plain refresh can reuse an older MySQL transaction snapshot.
+                $this->di['em']->refresh($invoice, LockMode::PESSIMISTIC_WRITE);
+                // Selection may precede a concurrent payment or gateway change.
+                if ($invoice->getStatus() !== Invoice::STATUS_UNPAID || $invoice->getGateway()?->getId() !== $gatewayId) {
+                    return;
+                }
+                if (PendingPayments::forInvoice($this->di['em']->getConnection(), (int) $invoice->getId()) !== null) {
+                    throw new \FOSSBilling\Core\Exception\InformationException('A payment is still clearing on this gateway. Retry the gateway change after it settles.');
+                }
+                $invoice->setGateway($replacement);
+                $this->di['em']->persist($invoice);
+                $this->di['em']->flush();
+                $feesService->apply($invoice, $replacement);
+            };
+            $moveInvoice();
+        }
+
+        $this->di['logger']->info('Moved {count} unpaid invoices from gateway #{gateway_id} to gateway #{replacement_id}', ['count' => count($invoices), 'gateway_id' => $gatewayId, 'replacement_id' => $replacementId]);
+    }
+
+    /** Gateway rows precede invoice locks; every updater uses the same ID order. */
+    private function lockGatewayRows(array $ids): void
+    {
+        $ids = array_unique(array_filter($ids, static fn (?int $id): bool => $id !== null && $id > 0));
+        sort($ids, SORT_NUMERIC);
+        $connection = $this->di['em']->getConnection();
+        foreach ($ids as $id) {
+            $connection->fetchOne('SELECT id FROM pay_gateway WHERE id = ?' . RowLock::suffix($connection), [$id]);
+        }
     }
 
     /**
@@ -310,9 +450,9 @@ class ServicePayGateway implements InjectionAwareInterface
             }
             new $class($adapterConfig);
         } catch (\Payment_Exception $e) {
-            throw new \FOSSBilling\Exception($e->getMessage(), null, 819);
+            throw new \FOSSBilling\Core\Exception\BaseException($e->getMessage(), null, 819);
         } catch (\Throwable $e) {
-            throw new \FOSSBilling\Exception('Payment gateway configuration error: ' . $e->getMessage(), null, 819);
+            throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway configuration error: ' . $e->getMessage(), null, 819);
         }
     }
 
@@ -347,16 +487,24 @@ class ServicePayGateway implements InjectionAwareInterface
         $id = (int) $model->getId();
 
         if ($this->di['em']->getRepository(Invoice::class)->existsByGatewayId($id)) {
-            throw new \FOSSBilling\InformationException('Cannot remove payment gateway with existing invoices');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove payment gateway with existing invoices');
         }
 
         if ($this->di['em']->getRepository(Subscription::class)->existsByGatewayId($id)) {
-            throw new \FOSSBilling\InformationException('Cannot remove payment gateway with existing subscriptions');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove payment gateway with existing subscriptions');
         }
 
         if ($this->di['em']->getRepository(Transaction::class)->existsByGatewayId($id)) {
-            throw new \FOSSBilling\InformationException('Cannot remove payment gateway with existing transactions');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove payment gateway with existing transactions');
         }
+
+        // These rows are only caches with no standalone meaning once their
+        // gateway is gone. The entity mappings declare onDelete CASCADE, but
+        // the schema has never had real foreign keys, so nothing cascades
+        // for them - delete them explicitly to avoid orphaned rows.
+        $connection = $this->di['em']->getConnection();
+        $connection->executeStatement('DELETE FROM pay_gateway_customer WHERE pay_gateway_id = ?', [$id]);
+        $connection->executeStatement('DELETE FROM pay_gateway_product WHERE pay_gateway_id = ?', [$id]);
 
         $this->di['em']->remove($model);
         $this->di['em']->flush();
@@ -384,22 +532,22 @@ class ServicePayGateway implements InjectionAwareInterface
 
                 if (!empty($config['logo'])) {
                     $gateway['logo'] = $config['logo'];
-                    $gateway['logo']['logo'] = $this->resolveGatewayLogo($config['logo']);
+                    $gateway['logo']['logo'] = $this->resolveGatewayLogo($config['logo'], $gtw->getGateway());
                 } else {
                     // Templates read gtw.logo.logo/height/width unconditionally,
                     // so always provide the key even when the adapter ships no logo.
                     $gateway['logo'] = [
-                        'logo' => $this->resolveGatewayLogo([]),
+                        'logo' => $this->resolveGatewayLogo([], $gtw->getGateway()),
                         'height' => '50px',
                         'width' => '50px',
                     ];
                 }
 
                 if (($customLogoUrl = $this->getCustomLogoUrl($gtw)) !== null) {
-                    // Custom images reuse the adapter's display size.
+                    // Custom images keep their aspect ratio; width follows the adapter size, height capped in templates.
                     $height = $gateway['logo']['height'] ?? '50px';
                     $width = $gateway['logo']['width'] ?? '150px';
-                    $gateway['logo'] = ['logo' => $customLogoUrl, 'avif' => $this->getCustomLogoUrl($gtw, true), 'height' => $height, 'width' => $width];
+                    $gateway['logo'] = ['logo' => $customLogoUrl, 'avif' => $this->getCustomLogoUrl($gtw, true), 'height' => $height, 'width' => $width, 'custom' => true];
                 }
 
                 $result[] = $gateway;
@@ -423,7 +571,7 @@ class ServicePayGateway implements InjectionAwareInterface
             return null;
         }
 
-        return $this->di['tools']->url('/public/gateways/custom/' . $filename);
+        return $this->di['url']->link('/public/gateways/custom/' . $filename);
     }
 
     /** Import once; client pages always use the stored local image. */
@@ -432,7 +580,7 @@ class ServicePayGateway implements InjectionAwareInterface
         if (!is_string($url) || strlen($url) > 2048 || !filter_var($url, FILTER_VALIDATE_URL)
             || !in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true)
             || parse_url($url, PHP_URL_USER) !== null || parse_url($url, PHP_URL_PASS) !== null) {
-            throw new \FOSSBilling\Exception('Enter a valid HTTP or HTTPS image URL without credentials.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Enter a valid HTTP or HTTPS image URL without credentials.');
         }
 
         $client = new NoPrivateNetworkHttpClient($this->di['http_client']);
@@ -450,17 +598,17 @@ class ServicePayGateway implements InjectionAwareInterface
                 },
             ]);
             if ($response->getStatusCode() !== 200) {
-                throw new \FOSSBilling\Exception('Could not download the payment gateway image.');
+                throw new \FOSSBilling\Core\Exception\InformationException('Could not download the payment gateway image.');
             }
             $bytes = '';
             foreach ($client->stream($response) as $chunk) {
                 $bytes .= $chunk->getContent();
                 if (strlen($bytes) > self::MAX_LOGO_BYTES) {
-                    throw new \FOSSBilling\Exception('Payment gateway images must be no larger than 2 MB.');
+                    throw new \FOSSBilling\Core\Exception\InformationException('Payment gateway images must be no larger than 2 MB.');
                 }
             }
         } catch (ExceptionInterface) {
-            throw new \FOSSBilling\Exception('Could not download the payment gateway image. Use a publicly accessible image URL, no larger than 2 MB.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Could not download the payment gateway image. Use a publicly accessible image URL, no larger than 2 MB.');
         } finally {
             $response?->cancel();
         }
@@ -471,10 +619,10 @@ class ServicePayGateway implements InjectionAwareInterface
     private function storeUploadedLogo(UploadedFile $file): string
     {
         if (!$file->isValid()) {
-            throw new \FOSSBilling\Exception('Payment gateway image upload failed.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Payment gateway image upload failed.');
         }
         if ($file->getSize() > self::MAX_LOGO_BYTES) {
-            throw new \FOSSBilling\Exception('Payment gateway images must be no larger than 2 MB.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Payment gateway images must be no larger than 2 MB.');
         }
 
         return $this->storeGatewayLogo($this->filesystem->readFile($file->getPathname()));
@@ -483,7 +631,7 @@ class ServicePayGateway implements InjectionAwareInterface
     private function storeGatewayLogo(string $bytes): string
     {
         if (strlen($bytes) > self::MAX_LOGO_BYTES) {
-            throw new \FOSSBilling\Exception('Payment gateway images must be no larger than 2 MB.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Payment gateway images must be no larger than 2 MB.');
         }
 
         $avif = null;
@@ -499,12 +647,12 @@ class ServicePayGateway implements InjectionAwareInterface
             $bytes = GatewaySvgSanitizer::sanitize($bytes);
             $extension = 'svg';
         } elseif ($extension === null || $image[0] <= 0 || $image[1] <= 0 || $image[0] * $image[1] > self::MAX_LOGO_PIXELS) {
-            throw new \FOSSBilling\Exception('Use a PNG, JPEG, WebP, AVIF, or SVG image with no more than 4 million pixels.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Use a PNG, JPEG, WebP, AVIF, or SVG image with no more than 4 million pixels.');
         } else {
             [$bytes, $extension, $avif] = $this->normalizeRasterLogo($bytes, $extension);
         }
         if (strlen($bytes) > self::MAX_LOGO_BYTES || ($avif !== null && strlen($avif) > self::MAX_LOGO_BYTES)) {
-            throw new \FOSSBilling\Exception('The processed payment gateway image exceeds 2 MB. Use a smaller image.');
+            throw new \FOSSBilling\Core\Exception\InformationException('The processed payment gateway image exceeds 2 MB. Use a smaller image.');
         }
 
         // Gateway copies share stored images.
@@ -536,7 +684,7 @@ class ServicePayGateway implements InjectionAwareInterface
         }
         $image = @imagecreatefromstring($bytes);
         if ($image === false) {
-            throw new \FOSSBilling\Exception('Could not decode the payment gateway image.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Could not decode the payment gateway image.');
         }
         imagepalettetotruecolor($image);
         imagesavealpha($image, true);
@@ -554,7 +702,7 @@ class ServicePayGateway implements InjectionAwareInterface
 
         try {
             if (!@$encoder($image, null, $quality) || ob_get_length() === 0) {
-                throw new \FOSSBilling\Exception('Could not process the payment gateway image.');
+                throw new \FOSSBilling\Core\Exception\InformationException('Could not process the payment gateway image.');
             }
 
             return (string) ob_get_contents();
@@ -563,22 +711,30 @@ class ServicePayGateway implements InjectionAwareInterface
         }
     }
 
-    public function resolveGatewayLogo(array $logoConfig): string
+    public function resolveGatewayLogo(array $logoConfig, ?string $gateway = null): string
     {
         $filename = $logoConfig['logo'] ?? 'default.png';
+        $encodedFilename = implode('/', array_map(rawurlencode(...), explode('/', $filename)));
+
+        if ($gateway !== null && $gateway !== '') {
+            $nestedPath = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $gateway, $filename);
+            if ($this->filesystem->exists($nestedPath)) {
+                return $this->di['url']->link("/library/Payment/Adapter/{$gateway}/{$encodedFilename}");
+            }
+        }
 
         $libraryPath = Path::join(PATH_LIBRARY, 'Payment', 'Adapter', $filename);
         $publicPath = Path::join(PATH_ROOT, 'public', 'gateways', $filename);
 
         if ($this->filesystem->exists($libraryPath)) {
-            return $this->di['tools']->url("/library/Payment/Adapter/{$filename}");
+            return $this->di['url']->link("/library/Payment/Adapter/{$encodedFilename}");
         }
 
         if ($this->filesystem->exists($publicPath)) {
-            return $this->di['tools']->url("/public/gateways/{$filename}");
+            return $this->di['url']->link("/public/gateways/{$encodedFilename}");
         }
 
-        return $this->di['tools']->url('/public/gateways/default.png');
+        return $this->di['url']->link('/public/gateways/default.png');
     }
 
     public function canPerformRecurrentPayment(PayGateway $model): bool
@@ -612,9 +768,25 @@ class ServicePayGateway implements InjectionAwareInterface
         return (bool) $class::requiresManualApproval();
     }
 
+    /** Receipt type when the adapter can settle a staff-linked wallet credit locally. */
+    public static function getReconciledPaymentReceiptType(Transaction $transaction): ?string
+    {
+        $code = $transaction->getGateway()?->getGateway();
+        if ($transaction->getCreditRecoveryState() !== Transaction::WALLET_CREDIT_LINKED || $code === null || $code === '') {
+            return null;
+        }
+        // This decision needs saved payment history only, even if gateway credentials are missing.
+        $class = "Payment_Adapter_{$code}";
+        if (!class_exists($class) || !is_callable([$class, 'getReconciledPaymentReceiptType'])) {
+            return null;
+        }
+
+        return $class::getReconciledPaymentReceiptType($transaction->getTxnStatus());
+    }
+
     public function getPaymentAdapter(PayGateway $pg, ?Invoice $model = null, $optional = []): object
     {
-        $config = json_decode($pg->getConfig() ?? '', true) ?? [];
+        $config = $this->secretCodec()->reveal($pg->getConfig() ?? []);
         $defaults = [];
         $defaults['auto_redirect'] = false;
         $defaults['gateway_id'] = (int) $pg->getId();
@@ -623,11 +795,11 @@ class ServicePayGateway implements InjectionAwareInterface
         $defaults['cancel_url'] = $this->getCancelUrl($pg, $model);
         $defaults['notify_url'] = $this->getCallbackUrl($pg, $model);
         $defaults['redirect_url'] = $this->getCallbackRedirect($pg, $model);
-        $defaults['continue_shopping_url'] = $this->di['tools']->url('/order');
+        $defaults['continue_shopping_url'] = $this->di['url']->link('/order');
         $defaults['single_page'] = true;
         if ($model instanceof Invoice) {
             $defaults['thankyou_url'] = $this->getPaymentReturnUrl($model, 'thankyou');
-            $defaults['invoice_url'] = $this->di['tools']->url("/invoice/{$model->getHash()}");
+            $defaults['invoice_url'] = $this->di['url']->link("/invoice/{$model->getHash()}");
         }
 
         if (isset($optional['auto_redirect'])) {
@@ -640,7 +812,7 @@ class ServicePayGateway implements InjectionAwareInterface
         $class = $this->getAdapterClassName($pg);
 
         if (!class_exists($class)) {
-            throw new \FOSSBilling\Exception('Payment gateway :adapter was not found.', [':adapter' => $class]);
+            throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :adapter was not found.', [':adapter' => $class]);
         }
 
         $adapter = new $class($config);
@@ -669,7 +841,7 @@ class ServicePayGateway implements InjectionAwareInterface
         $class = $this->getAdapterClassName($pg);
 
         if (!class_exists($class)) {
-            throw new \FOSSBilling\Exception('Payment gateway :adapter was not found', [':adapter' => $pg->getGateway()]);
+            throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :adapter was not found', [':adapter' => $pg->getGateway()]);
         }
 
         if (!method_exists($class, 'getConfig')) {
@@ -686,7 +858,7 @@ class ServicePayGateway implements InjectionAwareInterface
     {
         $gateway = $pg->getGateway();
         if ($gateway === null || $gateway === '') {
-            throw new \FOSSBilling\Exception('Payment gateway :adapter was not found', [':adapter' => '']);
+            throw new \FOSSBilling\Core\Exception\BaseException('Payment gateway :adapter was not found', [':adapter' => '']);
         }
         $class = "Payment_Adapter_{$gateway}";
 
@@ -707,7 +879,7 @@ class ServicePayGateway implements InjectionAwareInterface
     public function getAcceptedCurrencies(PayGateway $model): array
     {
         $accepted = $model->getAcceptedCurrencies();
-        if ($accepted === null || empty($accepted)) {
+        if ($accepted === null) {
             $currencyService = $this->di['mod_service']('currency');
             /** @var \Box\Mod\Currency\Repository\CurrencyRepository $currencyRepository */
             $currencyRepository = $currencyService->getCurrencyRepository();
@@ -715,9 +887,7 @@ class ServicePayGateway implements InjectionAwareInterface
             return array_keys($currencyRepository->getPairs());
         }
 
-        $decoded = json_decode($accepted, true);
-
-        return is_array($decoded) ? $decoded : [];
+        return $accepted;
     }
 
     public function getFormElements(PayGateway $model): array
