@@ -15,6 +15,7 @@ use Box\Mod\Cron\Event\BeforeAdminCronRunEvent;
 use Box\Mod\Currency\Entity\Currency;
 use Box\Mod\Currency\Event\AfterAdminDeleteCurrencyEvent;
 use Box\Mod\Currency\Event\BeforeAdminDeleteCurrencyEvent;
+use Box\Mod\Currency\Exception\RateNotFoundException;
 use Box\Mod\Currency\Repository\CurrencyRepository;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Exception\InformationException;
@@ -27,7 +28,6 @@ class Service implements InjectionAwareInterface
 {
     private const string AMOUNT_PLACEHOLDER = '{amount}';
     private const int MAX_FRACTION_DIGITS = 6;
-    private const int ERROR_NO_RATE = 152;
 
     protected ?\Pimple\Container $di = null;
     protected ?CurrencyRepository $currencyRepository = null;
@@ -534,7 +534,8 @@ class Service implements InjectionAwareInterface
      * This will fetch the latest rates from the configured provider and update all
      * non-default currencies accordingly.
      *
-     * @throws \FOSSBilling\Core\Exception\BaseException If default currency cannot be found
+     * @throws \FOSSBilling\Core\Exception\BaseException If default currency cannot be found or fetching rates fails
+     * @throws RateNotFoundException                     If a currency has no conversion rate; the other rates are saved first
      */
     public function updateCurrencyRates(): bool
     {
@@ -557,11 +558,7 @@ class Service implements InjectionAwareInterface
             } else {
                 try {
                     $rate = $this->getRate($defaultCurrency->getCode(), $currency->getCode());
-                } catch (\FOSSBilling\Core\Exception\BaseException $e) {
-                    if ($e->getCode() !== self::ERROR_NO_RATE) {
-                        throw $e;
-                    }
-
+                } catch (RateNotFoundException $e) {
                     // One unsupported code must not freeze the other rates.
                     $this->di['logger']->warning('Skipped currency rate update for {currency_code}: the provider returned no rate.', ['currency_code' => $currency->getCode()]);
                     $missingRate ??= $e;
@@ -602,8 +599,9 @@ class Service implements InjectionAwareInterface
      *
      * @return float Conversion rate from the source currency to the target currency
      *
-     * @throws \FOSSBilling\Core\Exception\BaseException If default currency cannot be found
-     * @throws InformationException                      If API configuration is invalid, or unable to fetch conversion rate
+     * @throws \FOSSBilling\Core\Exception\BaseException If default currency cannot be found or rate fetching fails
+     * @throws InformationException                      If API configuration is invalid
+     * @throws RateNotFoundException                     If the provider has no rate for the target currency
      */
     protected function getRate(?string $fromCurrencyCode, string $toCurrencyCode): float
     {
@@ -651,7 +649,7 @@ class Service implements InjectionAwareInterface
             return floatval($rates[$toCurrencyCode]);
         }
 
-        throw new \FOSSBilling\Core\Exception\BaseException("Unable to fetch conversion rate for currency: {$toCurrencyCode}.", null, self::ERROR_NO_RATE);
+        throw new RateNotFoundException($toCurrencyCode);
     }
 
     /**
