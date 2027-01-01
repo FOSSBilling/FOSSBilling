@@ -127,11 +127,8 @@ test('updates client', function (): void {
     $clientServiceMock->shouldReceive('emailAlreadyRegistered')
         ->andReturn(false);
 
-    $clientServiceMock->shouldReceive('revokeEmailConfirmations')->once()->with(0);
-
     $di = container();
     $di['dbal']->shouldReceive('transactional')->once()->andReturnUsing(fn (callable $operation): mixed => $operation());
-    $di['dbal']->shouldReceive('executeStatement')->once()->with('UPDATE client SET email_approved = false WHERE id = :id', ['id' => 0])->andReturn(1);
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['events_manager'] = $emMock;
     $di['mod_service'] = $di->protect(fn ($name): Mockery\MockInterface => $clientServiceMock);
@@ -139,6 +136,10 @@ test('updates client', function (): void {
     $di['tools'] = $toolsMock;
 
     $model = createEntity(Box\Mod\Client\Entity\Client::class);
+    $clientServiceMock->shouldReceive('applyEmailChange')
+        ->once()
+        ->with($model, 'email@example.com')
+        ->andReturn(false);
 
     $data = [
         'email' => 'email@example.com',

@@ -83,6 +83,11 @@ class Service implements InjectionAwareInterface
                 'display_name' => __trans('Edit Client Profiles'),
                 'description' => __trans('Allows the staff member to update client profile details and account settings.'),
             ],
+            'change_email' => [
+                'type' => 'bool',
+                'display_name' => __trans('Change Client Email Addresses'),
+                'description' => __trans('Allows the staff member to change client email addresses and email approval status.'),
+            ],
             'impersonate_login' => [
                 'type' => 'bool',
                 'display_name' => __trans('Login as Client'),
@@ -192,14 +197,40 @@ class Service implements InjectionAwareInterface
         $this->di['dbal']->delete('extension_meta', ['extension' => 'mod_client', 'client_id' => $clientId, 'meta_key' => 'confirm_email']);
     }
 
-    public function generateEmailConfirmationLink($client_id)
+    public function applyEmailChange(Client $client, string $email): bool
     {
-        // The managed client also reflects a profile email change before its flush.
-        $client = $this->clientRepository->find((int) $client_id) ?? throw new InformationException('Client not found');
+        $clientId = (int) $client->getId();
+        $connection = $this->di['dbal'];
+
+        // Lock the row and reset the stored flag even if the managed entity
+        // still has its original false value after a concurrent confirmation.
+        $connection->executeStatement('UPDATE client SET email_approved = false WHERE id = :id', ['id' => $clientId]);
+        $this->revokeEmailConfirmations($clientId);
+        // An email change must also invalidate outstanding password-reset links.
+        $connection->delete('client_password_reset', ['client_id' => $clientId]);
+
+        $client->setEmail($email);
+        $client->setEmailApproved(false);
+
+        $config = $this->di['mod_config']('client');
+
+        return isset($config['require_email_confirmation']) && (bool) $config['require_email_confirmation'];
+    }
+
+    public function generateEmailConfirmationLink($client_id, ?string $expectedEmail = null): ?string
+    {
         $hash = strtolower((string) $this->di['tools']->generatePassword(50));
         $dbal = $this->di['dbal'];
-        $dbal->transactional(function () use ($dbal, $client, $client_id, $hash): void {
+        $issued = $dbal->transactional(function () use ($dbal, $client_id, $hash, $expectedEmail): bool {
             $dbal->executeStatement('UPDATE client SET email_approved = email_approved WHERE id = :id', ['id' => $client_id]);
+            $email = $dbal->fetchOne('SELECT email FROM client WHERE id = :id' . RowLock::suffix($dbal), ['id' => $client_id]);
+            if (!is_string($email)) {
+                throw new InformationException('Client not found');
+            }
+            if ($expectedEmail !== null && $email !== $expectedEmail) {
+                return false;
+            }
+
             $this->revokeEmailConfirmations((int) $client_id);
             $dbal->insert('extension_meta', [
                 'extension' => 'mod_client',
@@ -207,11 +238,17 @@ class Service implements InjectionAwareInterface
                 'meta_key' => 'confirm_email',
                 'meta_value' => $hash,
                 'rel_type' => 'email_confirmation_v1',
-                'rel_id' => hash('sha256', (string) $client->getEmail()),
+                'rel_id' => hash('sha256', $email),
                 'created_at' => date('Y-m-d H:i:s'),
                 'updated_at' => date('Y-m-d H:i:s'),
             ]);
+
+            return true;
         });
+
+        if (!$issued) {
+            return null;
+        }
 
         return $this->di['tools']->url('/client/confirm-email/' . $hash);
     }
@@ -230,8 +267,19 @@ class Service implements InjectionAwareInterface
             $email['require_email_confirmation'] = false;
             if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
                 $clientService = $di['mod_service']('client');
+                $client = $clientService->get(['id' => $params['id']]);
+                $expectedEmail = $client->getEmail();
+                if ($expectedEmail === null) {
+                    return true;
+                }
+
+                $link = $clientService->generateEmailConfirmationLink($params['id'], $expectedEmail);
+                if ($link === null) {
+                    return true;
+                }
+
                 $email['require_email_confirmation'] = true;
-                $email['email_confirmation_link'] = $clientService->generateEmailConfirmationLink($params['id']);
+                $email['email_confirmation_link'] = $link;
             }
 
             $emailService->sendTemplate($email);
@@ -587,6 +635,11 @@ class Service implements InjectionAwareInterface
     private function getClientId(Client|\Model_Client $client): int
     {
         return (int) ($client instanceof Client ? $client->getId() : $client->id);
+    }
+
+    private function getClientEmail(Client|\Model_Client $client): ?string
+    {
+        return $client instanceof Client ? $client->getEmail() : $client->email;
     }
 
     private function getIdentityId(mixed $identity): ?int
@@ -962,6 +1015,19 @@ class Service implements InjectionAwareInterface
     {
         try {
             $clientId = $this->getClientId($client);
+            $config = $this->di['mod_config']('client');
+            $confirmationLink = null;
+            if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
+                $expectedEmail = $this->getClientEmail($client);
+                if ($expectedEmail === null) {
+                    return;
+                }
+
+                $confirmationLink = $this->generateEmailConfirmationLink($clientId, $expectedEmail);
+                if ($confirmationLink === null) {
+                    return;
+                }
+            }
 
             $email = [];
             $email['to_client'] = $clientId;
@@ -969,11 +1035,9 @@ class Service implements InjectionAwareInterface
             $email['hash'] = $this->createPasswordResetRequestForClient($client);
             $email['send_now'] = true;
             $email['require_email_confirmation'] = false;
-
-            $config = $this->di['mod_config']('client');
-            if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
+            if ($confirmationLink !== null) {
                 $email['require_email_confirmation'] = true;
-                $email['email_confirmation_link'] = $this->generateEmailConfirmationLink($clientId);
+                $email['email_confirmation_link'] = $confirmationLink;
             }
 
             $emailService = $this->di['mod_service']('email');
@@ -1066,13 +1130,23 @@ class Service implements InjectionAwareInterface
     public function sendEmailConfirmationForClient(Client|\Model_Client $client): void
     {
         $clientId = $this->getClientId($client);
+        $expectedEmail = $this->getClientEmail($client);
 
         try {
+            if ($expectedEmail === null) {
+                return;
+            }
+
+            $link = $this->generateEmailConfirmationLink($clientId, $expectedEmail);
+            if ($link === null) {
+                return;
+            }
+
             $email = [];
             $email['to_client'] = $clientId;
             $email['code'] = 'mod_client_confirm';
             $email['require_email_confirmation'] = true;
-            $email['email_confirmation_link'] = $this->generateEmailConfirmationLink($clientId);
+            $email['email_confirmation_link'] = $link;
             $email['send_now'] = true;
 
             $emailService = $this->di['mod_service']('email');

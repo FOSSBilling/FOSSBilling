@@ -121,10 +121,19 @@ class Service implements InjectionAwareInterface
 
     public function updateClient(Client $client, array $data = []): bool
     {
-        return $this->di['dbal']->transactional(fn (): bool => $this->updateClientProfile($client, $data));
+        $confirmationRequired = false;
+        $result = $this->di['dbal']->transactional(function () use ($client, $data, &$confirmationRequired): bool {
+            return $this->updateClientProfile($client, $data, $confirmationRequired);
+        });
+
+        if ($confirmationRequired) {
+            $this->di['mod_service']('client')->sendEmailConfirmationForClient($client);
+        }
+
+        return $result;
     }
 
-    private function updateClientProfile(Client $client, array $data): bool
+    private function updateClientProfile(Client $client, array $data, bool &$confirmationRequired): bool
     {
         $clientId = (int) $client->getId();
         $event_params = $data;
@@ -151,18 +160,7 @@ class Service implements InjectionAwareInterface
             }
 
             if ($client->getEmail() !== $email) {
-                // Lock the row and reset the stored flag even if the managed entity
-                // still has its original false value after a concurrent confirmation.
-                $this->di['dbal']->executeStatement('UPDATE client SET email_approved = false WHERE id = :id', ['id' => $clientId]);
-                $clientService->revokeEmailConfirmations($clientId);
-                $client->setEmail($email);
-                $client->setEmailApproved(false);
-
-                $clientConfig = $this->di['mod_config']('client');
-                if (isset($clientConfig['require_email_confirmation']) && $clientConfig['require_email_confirmation']) {
-                    $clientService = $this->di['mod_service']('client');
-                    $clientService->sendEmailConfirmationForClient($client);
-                }
+                $confirmationRequired = $clientService->applyEmailChange($client, $email);
             }
         }
 

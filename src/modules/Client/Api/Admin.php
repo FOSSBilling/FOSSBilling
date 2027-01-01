@@ -306,10 +306,18 @@ class Admin extends \FOSSBilling\Api\AbstractApi
 
         $service = $this->getDi()['mod_service']('client');
 
+        $emailChanged = isset($data['email']) && $client->getEmail() !== trim((string) $data['email']);
+        $emailApprovalChanged = !$emailChanged
+            && array_key_exists('email_approved', $data)
+            && (bool) $data['email_approved'] !== (bool) $client->getEmailApproved();
+
+        if ($emailChanged || $emailApprovalChanged) {
+            $this->checkPermissions('client', 'change_email');
+        }
+
         if (!is_null($data['email'] ?? null)) {
-            $email = $data['email'];
-            $email = $this->getDi()['tools']->validateAndSanitizeEmail($email);
-            if ($service->emailAlreadyRegistered($email, $client)) {
+            $data['email'] = $this->getDi()['tools']->validateAndSanitizeEmail($data['email']);
+            if ($service->emailAlreadyRegistered($data['email'], $client)) {
                 throw new InformationException('This email address is already registered.');
             }
         }
@@ -362,7 +370,6 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         }
 
         $simpleFields = [
-            'email' => 'setEmail',
             'first_name' => 'setFirstName',
             'last_name' => 'setLastName',
             'aid' => 'setAid',
@@ -403,8 +410,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             'custom_20' => 'setCustom20',
         ];
 
-        if (isset($data['email']) && $client->getEmail() !== trim((string) $data['email'])) {
-            $service->revokeEmailConfirmations((int) $client->getId());
+        if (array_key_exists('email', $data) && !$emailChanged) {
+            $client->setEmail($data['email']);
         }
 
         foreach ($simpleFields as $field => $setter) {
@@ -432,7 +439,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             }
         }
 
-        if (array_key_exists('email_approved', $data)) {
+        if (!$emailChanged && array_key_exists('email_approved', $data)) {
             $client->setEmailApproved((bool) $data['email_approved']);
         }
 
@@ -456,12 +463,31 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             $client->setBillingEmail($data['billing_email']);
         }
 
-        if ($client->getStatus() !== Client::ACTIVE) {
-            $client->setApiToken(null);
-        }
+        $em = $this->getDi()['em'];
+        if ($emailChanged) {
+            $confirmationRequired = false;
+            $this->getDi()['dbal']->transactional(function () use ($client, $data, $em, $service, &$confirmationRequired): void {
+                $confirmationRequired = $service->applyEmailChange($client, $data['email']);
 
-        $this->getDi()['em']->persist($client);
-        $this->getDi()['em']->flush();
+                if ($client->getStatus() !== Client::ACTIVE) {
+                    $client->setApiToken(null);
+                }
+
+                $em->persist($client);
+                $em->flush();
+            });
+
+            if ($confirmationRequired) {
+                $service->sendEmailConfirmationForClient($client);
+            }
+        } else {
+            if ($client->getStatus() !== Client::ACTIVE) {
+                $client->setApiToken(null);
+            }
+
+            $em->persist($client);
+            $em->flush();
+        }
 
         if ($client->getStatus() !== Client::ACTIVE && $previousStatus === Client::ACTIVE) {
             $profileService = $this->getDi()['mod_service']('profile');
