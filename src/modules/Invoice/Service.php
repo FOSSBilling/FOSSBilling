@@ -2727,6 +2727,9 @@ class Service implements InjectionAwareInterface
                     $this->di['em']->refresh($transaction);
                     $invoice = $transaction->getInvoice();
                     $complete = $transaction->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE || !empty($transaction->getError());
+                    if ($transaction->isGatewaySettlementPending()) {
+                        return true;
+                    }
                     $resume = true;
                 }
 
@@ -2829,10 +2832,12 @@ class Service implements InjectionAwareInterface
             $em = $this->di['em'];
             $connection = $em->getConnection();
             $em->refresh($transaction);
-            if ($transaction->getStatus() !== Transaction::STATUS_PROCESSED) {
+            $linkedPayPalCredit = !$offline && $transaction->hasReconciledPayPalAutoPayCredit();
+            $finishOlderReconciliation = $linkedPayPalCredit && $transaction->getStatus() === Transaction::STATUS_PROCESSING;
+            if (!$finishOlderReconciliation && $transaction->getStatus() !== Transaction::STATUS_PROCESSED) {
                 throw new InformationException('Gateway payment has not been committed.');
             }
-            if ($transaction->getGatewayCompletionState() === Transaction::GATEWAY_COMPLETION_DONE) {
+            if (!$finishOlderReconciliation && $transaction->getGatewayCompletionState() === Transaction::GATEWAY_COMPLETION_DONE) {
                 return;
             }
             $invoice = $transaction->getInvoice();
@@ -2847,6 +2852,9 @@ class Service implements InjectionAwareInterface
                 }
             } else {
                 $receipt = $em->getRepository(ClientBalance::class)->findOneBy(['gatewayTransactionId' => $transaction->getId()]);
+                if ($linkedPayPalCredit && $receipt instanceof ClientBalance) {
+                    $em->refresh($receipt);
+                }
                 $client = $receipt?->getClient();
                 $amount = (float) $transaction->getAmount();
                 $currency = (string) $transaction->getCurrency();
@@ -2857,8 +2865,19 @@ class Service implements InjectionAwareInterface
                         || strcasecmp($currency, (string) $invoice->getCurrency()) !== 0))) {
                     throw new InformationException('Gateway payment completion does not match its committed receipt.');
                 }
+                if ($linkedPayPalCredit) {
+                    $reference = (string) $transaction->getTxnId();
+                    if ($reference === '' || $receipt->getType() !== 'PayPal' || $receipt->getGatewayTransactionId() !== $transaction->getId()
+                        || !hash_equals($receipt->getGatewayReceiptKey(), hash('sha256', $transaction->getGateway()?->getId() . ':' . $reference))) {
+                        throw new InformationException('Gateway payment completion does not match its committed receipt.');
+                    }
+                }
+                if ($finishOlderReconciliation) {
+                    $transaction->setStatus(Transaction::STATUS_PROCESSED)->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_RUNNING);
+                    $em->flush();
+                }
                 if ($invoice instanceof Invoice
-                    && in_array($transaction->getGatewayCompletionState(), [Transaction::GATEWAY_SETTLEMENT_PENDING, Transaction::GATEWAY_SETTLEMENT_RUNNING], true)
+                    && $transaction->isGatewaySettlementPending()
                     && !$this->resumeGatewaySettlement($transaction, $invoice, $client)) {
                     return;
                 }
@@ -2879,6 +2898,13 @@ class Service implements InjectionAwareInterface
     private function resumeGatewaySettlement(Transaction $transaction, Invoice $invoice, Client $client): bool
     {
         $em = $this->di['em'];
+        if ($invoice->getStatus() === Invoice::STATUS_UNPAID && !$invoice->isIssued() && !$this->isInvoiceTypeDeposit($invoice)
+            && !$this->issueInvoice($invoice, ['use_credits' => false])) {
+            $transaction->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+            $em->flush();
+
+            return false;
+        }
 
         return $this->withCreditLock((int) $client->getId(), fn (): bool => $em->wrapInTransaction(function () use ($transaction, $invoice, $client): bool {
             if ($this->deferSettlementDuringDeletion($transaction, $invoice)) {

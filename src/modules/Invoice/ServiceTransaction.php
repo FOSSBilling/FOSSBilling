@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Invoice;
 
+use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\PayGateway;
@@ -881,7 +882,8 @@ class ServiceTransaction implements InjectionAwareInterface
                     || $model->getAmount() === null || (float) $credit['amount'] <= 0 || round((float) $credit['amount'], 2) !== round((float) $model->getAmount(), 2) || $credit['type'] !== $type) {
                     throw new InformationException('The wallet credit must match this invoice client, payment amount and gateway credit type.');
                 }
-                if ($model->getGateway()->getGateway() !== 'Custom' && str_starts_with(PaymentCredit::reference($model, []), 'transaction:')) {
+                $reference = PaymentCredit::reference($model, []);
+                if ($model->getGateway()->getGateway() !== 'Custom' && ($reference === '' || str_starts_with($reference, 'transaction:'))) {
                     throw new InformationException('Record the verified gateway payment reference in the transaction details before linking a wallet credit.');
                 }
                 $key = PaymentCredit::forTransaction($model, ['type' => $type]);
@@ -893,7 +895,6 @@ class ServiceTransaction implements InjectionAwareInterface
                 }
                 $receiptFields = ['payment_key' => $key];
                 if ($model->getGateway()->getGateway() !== 'Custom') {
-                    $reference = PaymentCredit::reference($model, []);
                     $receiptFields['gateway_receipt_key'] = hash('sha256', $model->getGateway()->getId() . ':' . $reference);
                     $receiptFields['gateway_transaction_id'] = $id;
                     if ($credit['gateway_receipt_key'] !== null && !hash_equals($credit['gateway_receipt_key'], $receiptFields['gateway_receipt_key'])) {
@@ -902,7 +903,21 @@ class ServiceTransaction implements InjectionAwareInterface
                 }
                 $db->update('client_balance', $receiptFields, ['id' => $creditId]);
             }
-            $model->setProcessingToken(null)->setCreditRecoveryState($noCredit ? 1 : 2)->setStatus(Transaction::STATUS_ERROR);
+            $model->setProcessingToken(null)->setCreditRecoveryState($noCredit ? 1 : Transaction::WALLET_CREDIT_LINKED);
+            if ($model->hasReconciledPayPalAutoPayCredit()) {
+                $invoice = $model->getInvoice();
+                $client = $em->find(Client::class, (int) $invoice?->getClientId());
+                $currency = (string) $model->getCurrency();
+                if (!$client instanceof Client || $currency === ''
+                    || strcasecmp($currency, (string) $client->getCurrency()) !== 0
+                    || strcasecmp($currency, (string) $invoice?->getCurrency()) !== 0) {
+                    throw new InformationException('The wallet credit currency must match the transaction and invoice.');
+                }
+                // Reserve the already received funds as soon as staff links them.
+                $model->setStatus(Transaction::STATUS_PROCESSED)->setGatewayCompletionState(Transaction::GATEWAY_SETTLEMENT_PENDING);
+            } else {
+                $model->setStatus(Transaction::STATUS_ERROR);
+            }
             $model->setNote(trim($model->getNote() . "\nStaff #{$staffId} reconciled wallet credit " . ($noCredit ? 'absence' : '#' . $creditId) . ': ' . mb_substr($note, 0, 1000)));
             $model->setError('Wallet history reconciled. Process the existing gateway payment to finish settlement.');
             $model->setUpdatedAt(new \DateTimeImmutable());
@@ -1018,6 +1033,13 @@ class ServiceTransaction implements InjectionAwareInterface
                 if ($tx->getGatewayCompletionState() !== Transaction::GATEWAY_COMPLETION_DONE) {
                     $this->di['mod_service']('Invoice')->completeGatewayPayment($tx);
                 }
+
+                return true;
+            }
+
+            if ($tx->getStatus() === Transaction::STATUS_PROCESSING && $tx->hasReconciledPayPalAutoPayCredit()) {
+                // Older reconciliations linked the credit but left the row unprocessed.
+                $this->di['mod_service']('Invoice')->completeGatewayPayment($tx);
 
                 return true;
             }

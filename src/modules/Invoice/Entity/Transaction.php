@@ -31,6 +31,8 @@ class Transaction implements TimestampInterface
     final public const string STATUS_PROCESSED = 'processed';
     final public const string STATUS_ERROR = 'error';
 
+    final public const int WALLET_CREDIT_LINKED = 2;
+
     final public const int GATEWAY_COMPLETION_DONE = 0;
     final public const int GATEWAY_COMPLETION_PENDING = 1;
     final public const int GATEWAY_COMPLETION_RUNNING = 2;
@@ -127,6 +129,13 @@ class Transaction implements TimestampInterface
         return $this;
     }
 
+    public function hasReconciledPayPalAutoPayCredit(): bool
+    {
+        return $this->creditRecoveryState === self::WALLET_CREDIT_LINKED
+            && $this->gateway?->getGateway() === 'PayPalAutoPay'
+            && $this->txnStatus === 'Completed';
+    }
+
     public function getProcessingToken(): ?string
     {
         return $this->processingToken;
@@ -135,6 +144,11 @@ class Transaction implements TimestampInterface
     public function getId(): ?int
     {
         return $this->id;
+    }
+
+    public function isGatewaySettlementPending(): bool
+    {
+        return in_array($this->gatewayCompletionState, [self::GATEWAY_SETTLEMENT_PENDING, self::GATEWAY_SETTLEMENT_RUNNING], true);
     }
 
     public function getGatewayCompletionState(): int
