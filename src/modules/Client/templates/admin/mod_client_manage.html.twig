@@ -6,6 +6,7 @@
 {% set can_impersonate_client = has_permission('client', 'impersonate_login') %}
 {% set can_delete_client = has_permission('client', 'delete') %}
 {% set can_edit_profile = has_permission('client', 'edit_profile') %}
+{% set can_change_email = has_permission('client', 'change_email') %}
 {% set can_change_password = has_permission('client', 'change_password') %}
 {% set can_manage_balance = has_permission('client', 'manage_balance') %}
 {% set can_manage_api_keys = has_permission('client', 'manage_api_keys') %}
@@ -254,6 +255,7 @@
                                 </div>
                                 <div class="col-xl-6">
                                     <label class="form-label d-block">{{ 'Email Address Approved'|trans }}</label>
+                                    {% if can_change_email %}
                                     <div class="d-flex flex-wrap gap-3">
                                         <label class="form-check">
                                             <input class="form-check-input" id="radioEmailApprovedYes" type="radio" name="email_approved" value="1"{% if client.email_approved == 1 %} checked{% endif %}>
@@ -264,6 +266,9 @@
                                             <span class="form-check-label">{{ 'No'|trans }}</span>
                                         </label>
                                     </div>
+                                    {% else %}
+                                    <div class="form-control-plaintext">{% if client.email_approved == 1 %}{{ 'Yes'|trans }}{% else %}{{ 'No'|trans }}{% endif %}</div>
+                                    {% endif %}
                                 </div>
                                 <div class="col-xl-6">
                                     <label class="form-label">{{ 'Groups'|trans }}</label>
@@ -274,7 +279,11 @@
                                 </div>
                                 <div class="col-xl-6">
                                     <label class="form-label">{{ 'Email'|trans }}</label>
+                                    {% if can_change_email %}
                                     <input class="form-control" type="email" name="email" value="{{ client.email }}" required>
+                                    {% else %}
+                                    <input class="form-control" type="email" value="{{ client.email }}" disabled>
+                                    {% endif %}
                                 </div>
                                 <div class="col-xl-6">
                                     <label class="form-label">{{ 'Billing Email'|trans }}</label>
