@@ -15,7 +15,7 @@ class Patch166 implements PatchInterface
     public function apply(Patcher $patcher): void
     {
         if (!$patcher->tableHasColumn('tld', 'additional_fields')) {
-            $patcher->executeSql('ALTER TABLE `tld` ADD COLUMN `additional_fields` JSON DEFAULT NULL');
+            $patcher->executeSql('ALTER TABLE `tld` ADD COLUMN `additional_fields` JSON NULL');
         }
     }
 }
