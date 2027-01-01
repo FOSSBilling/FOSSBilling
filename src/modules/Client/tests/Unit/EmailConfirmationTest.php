@@ -67,7 +67,7 @@ test('resending replaces older links and retains a valid current link', function
     expect($this->service->approveClientEmailByHash($new))->toBeTrue();
 });
 
-test('issuance binds tokens to the persisted email rather than unflushed managed state', function (): void {
+test('issuance binds tokens to the persisted email rather than stale managed state', function (): void {
     $this->client->setEmail('new@example.com');
     $hash = ($this->issue)();
 
