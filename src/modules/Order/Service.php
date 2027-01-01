@@ -2033,12 +2033,18 @@ class Service implements InjectionAwareInterface
         );
 
         $checkoutLineOrderIds = [];
+        $discountLinesByOrder = [];
         foreach ($items as $item) {
-            if (($item['type'] ?? null) !== \Model_InvoiceItem::TYPE_ORDER || !is_numeric((string) ($item['rel_id'] ?? ''))) {
+            if (!is_numeric((string) ($item['rel_id'] ?? ''))) {
                 continue;
             }
             $linkedId = (int) $item['rel_id'];
-            if ($linkedId === $deletedId) {
+            if (($item['unit'] ?? null) === 'discount') {
+                $discountLinesByOrder[$linkedId] ??= $item;
+
+                continue;
+            }
+            if ($linkedId === $deletedId || ($item['type'] ?? null) !== \Model_InvoiceItem::TYPE_ORDER) {
                 continue;
             }
             $checkoutLineOrderIds[$linkedId] ??= ($item['task'] ?? null) === \Model_InvoiceItem::TASK_ACTIVATE;
@@ -2066,16 +2072,7 @@ class Service implements InjectionAwareInterface
                 continue;
             }
 
-            $line = null;
-            foreach ($items as $item) {
-                if (($item['unit'] ?? null) === 'discount' && is_numeric((string) ($item['rel_id'] ?? '')) && (int) $item['rel_id'] === $siblingId) {
-                    $line = $item;
-
-                    break;
-                }
-            }
-
-            $reprices[] = ['sibling' => $sibling, 'removed' => $relatedPortion, 'line' => $line];
+            $reprices[] = ['sibling' => $sibling, 'removed' => $relatedPortion, 'line' => $discountLinesByOrder[$siblingId] ?? null];
         }
 
         return $reprices;

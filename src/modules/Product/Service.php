@@ -2528,14 +2528,16 @@ class Service implements InjectionAwareInterface
      */
     public function isFreeDomainDiscountSource(Order|\Model_ClientOrder $domainOrder, Order|\Model_ClientOrder $hostingOrder): bool
     {
-        $domainConfig = $this->orderConfigArrayForDomain($domainOrder);
+        $domain = $this->orderDomainSnapshot($domainOrder);
+        $hosting = $this->orderDomainSnapshot($hostingOrder);
+        $domainConfig = $domain['config'];
         $action = $domainConfig['action'] ?? null;
         if (!in_array($action, ['register', 'transfer'], true)) {
             return false;
         }
 
-        $groupId = $this->orderGroupForDomain($domainOrder);
-        $hostingGroupId = $this->orderGroupForDomain($hostingOrder);
+        $groupId = $domain['group'];
+        $hostingGroupId = $hosting['group'];
         if ($groupId === null || $groupId === '' || $hostingGroupId === null || $hostingGroupId === '') {
             return false;
         }
@@ -2545,7 +2547,7 @@ class Service implements InjectionAwareInterface
             // and domain rows separate groups from the same cart. Their
             // orders share the cart id prefix, unlike unrelated families
             // from different checkouts.
-            if ($this->orderClientForDomain($domainOrder) !== $this->orderClientForDomain($hostingOrder)) {
+            if ($domain['client'] !== $hosting['client']) {
                 return false;
             }
 
@@ -2560,54 +2562,50 @@ class Service implements InjectionAwareInterface
             return false;
         }
 
-        $domainProductId = $this->orderProductForDomain($domainOrder);
-        $domainProduct = $domainProductId !== null ? $this->getProductRepository()->find($domainProductId) : null;
+        $domainProduct = $domain['product'] !== null ? $this->getProductRepository()->find($domain['product']) : null;
         if (!$domainProduct instanceof Product || $domainProduct->getType() !== self::DOMAIN) {
             return false;
         }
 
-        $hostingProductId = $this->orderProductForDomain($hostingOrder);
-        $hostingProduct = $hostingProductId !== null ? $this->getProductRepository()->find($hostingProductId) : null;
+        $hostingProduct = $hosting['product'] !== null ? $this->getProductRepository()->find($hosting['product']) : null;
         if (!$hostingProduct instanceof Product || $hostingProduct->getType() !== self::HOSTING) {
             return false;
         }
 
-        $hostingConfig = $this->orderConfigArrayForDomain($hostingOrder);
-        $domain = $hostingConfig['domain'] ?? null;
+        $hostingDomain = $hosting['config']['domain'] ?? null;
 
-        return is_array($domain) && ($domain['action'] ?? null) === $action
-            && (string) ($domain[$action . '_sld'] ?? '') === $sld
-            && (string) ($domain[$action . '_tld'] ?? '') === $tld;
+        return is_array($hostingDomain) && ($hostingDomain['action'] ?? null) === $action
+            && (string) ($hostingDomain[$action . '_sld'] ?? '') === $sld
+            && (string) ($hostingDomain[$action . '_tld'] ?? '') === $tld;
     }
 
-    /** @return array<mixed> */
-    private function orderConfigArrayForDomain(Order|\Model_ClientOrder $order): array
+    /**
+     * @return array{config: array<mixed>, group: ?string, client: int, product: ?int}
+     */
+    private function orderDomainSnapshot(Order|\Model_ClientOrder $order): array
     {
-        $config = $order instanceof Order ? $order->getConfig() : $order->config;
-        if (is_array($config)) {
-            return $config;
+        if ($order instanceof Order) {
+            $config = $order->getConfig();
+            $groupId = $order->getGroupId();
+            $clientId = (int) $order->getClientId();
+            $productId = $order->getProductId();
+        } else {
+            $config = $order->config;
+            $groupId = $order->group_id;
+            $clientId = (int) $order->client_id;
+            $productId = $order->product_id;
         }
 
-        return json_decode((string) ($config ?? ''), true) ?? [];
-    }
+        if (!is_array($config)) {
+            $config = json_decode((string) ($config ?? ''), true) ?? [];
+        }
 
-    private function orderGroupForDomain(Order|\Model_ClientOrder $order): ?string
-    {
-        $groupId = $order instanceof Order ? $order->getGroupId() : $order->group_id;
-
-        return $groupId !== null ? (string) $groupId : null;
-    }
-
-    private function orderClientForDomain(Order|\Model_ClientOrder $order): int
-    {
-        return (int) ($order instanceof Order ? $order->getClientId() : $order->client_id);
-    }
-
-    private function orderProductForDomain(Order|\Model_ClientOrder $order): ?int
-    {
-        $productId = $order instanceof Order ? $order->getProductId() : $order->product_id;
-
-        return $productId !== null ? (int) $productId : null;
+        return [
+            'config' => $config,
+            'group' => $groupId !== null ? (string) $groupId : null,
+            'client' => $clientId,
+            'product' => $productId !== null ? (int) $productId : null,
+        ];
     }
 
     /**
