@@ -307,15 +307,19 @@ test('the authenticated HTTP API returns order counters, activity and the client
 
         $clientAuth = ['client', $clientToken];
         $dashboard = $request('/api/client/index/get_dashboard', $clientAuth);
-        expect($dashboard['orders'])->toBe(['total' => 1, 'active' => 1, 'expiring' => 1])
+        expect($dashboard['orders'])->toBe(['total' => 1, 'active' => 1, 'expiring' => 1, 'needs_review' => 1])
             ->and(array_map(intval(...), array_column($dashboard['recent_orders'], 'id')))->toBe([1]);
 
         $orders = $request('/api/client/order/get_list', $clientAuth);
         $expiring = $request('/api/client/order/get_list', $clientAuth, ['expiring' => 1]);
+        $review = $request('/api/client/order/get_list', $clientAuth, ['review' => 1, 'with_actions' => 1]);
         expect(array_map(intval(...), array_column($orders['list'], 'id')))->toBe([2, 1])
             ->and($orders['total'])->toBe(2)
             ->and(array_map(intval(...), array_column($expiring['list'], 'id')))->toBe([1])
-            ->and($expiring['total'])->toBe(1);
+            ->and($expiring['total'])->toBe(1)
+            ->and($review['total'])->toBe($dashboard['orders']['needs_review'])
+            ->and(array_map(intval(...), array_column($review['list'], 'id')))->toBe([1])
+            ->and($review['list'][0]['renewal_due'])->toBeTrue();
     } finally {
         $server?->stop(0);
         $filesystem->remove($root);
