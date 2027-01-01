@@ -36,9 +36,16 @@ function deferredPayPalApi(array $c): object
             $service = new Box\Mod\Invoice\ServiceTransaction();
             $service->setDi($this->c['di']);
 
-            // This adapter harness supplies the trusted API, without the outer processing
-            // claim. ServiceTransaction and PaymentFence tests cover that boundary.
-            return (new ReflectionMethod($service, 'applyUpdate'))->invoke($service, $this->c['em']->find(Box\Mod\Invoice\Entity\Transaction::class, $data['id']), $data);
+            $transaction = $this->c['em']->find(Box\Mod\Invoice\Entity\Transaction::class, $data['id']);
+            if (FOSSBilling\Core\Payment\ProcessingFence::claims() !== []) {
+                return $service->update($transaction, $data);
+            }
+
+            // Direct adapter tests omit the processing claim, but preserve
+            // the same financial history guard as the trusted API.
+            $receiptBacked = (new ReflectionMethod($service, 'hasGatewayReceipt'))->invoke($service, $transaction);
+
+            return (new ReflectionMethod($service, 'applyUpdate'))->invoke($service, $transaction, $data, $receiptBacked);
         }
 
         public function invoice_get(array $data): array

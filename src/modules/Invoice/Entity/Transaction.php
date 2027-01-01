@@ -31,9 +31,13 @@ class Transaction implements TimestampInterface
     final public const string STATUS_PROCESSED = 'processed';
     final public const string STATUS_ERROR = 'error';
 
+    final public const int WALLET_CREDIT_LINKED = 2;
+
     final public const int GATEWAY_COMPLETION_DONE = 0;
     final public const int GATEWAY_COMPLETION_PENDING = 1;
     final public const int GATEWAY_COMPLETION_RUNNING = 2;
+    final public const int GATEWAY_SETTLEMENT_PENDING = 3;
+    final public const int GATEWAY_SETTLEMENT_RUNNING = 4;
 
     #[ORM\Column(name: 'gateway_completion_state', type: Types::SMALLINT, options: ['default' => 0])]
     private int $gatewayCompletionState = self::GATEWAY_COMPLETION_DONE;
@@ -133,6 +137,11 @@ class Transaction implements TimestampInterface
     public function getId(): ?int
     {
         return $this->id;
+    }
+
+    public function isGatewaySettlementPending(): bool
+    {
+        return in_array($this->gatewayCompletionState, [self::GATEWAY_SETTLEMENT_PENDING, self::GATEWAY_SETTLEMENT_RUNNING], true);
     }
 
     public function getGatewayCompletionState(): int

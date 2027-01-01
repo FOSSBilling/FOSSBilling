@@ -382,7 +382,7 @@ class Service implements InjectionAwareInterface
     public function getForms()
     {
         return $this->getConnection()->executeQuery(
-            'SELECT f.id, f.name, COUNT(p.id) AS product_count, COUNT(co.id) AS order_count
+            'SELECT f.id, f.name, COUNT(DISTINCT p.id) AS product_count, COUNT(DISTINCT co.id) AS order_count
             FROM form f
             LEFT JOIN product p ON f.id = p.form_id
             LEFT JOIN client_order co ON f.id = co.form_id
@@ -392,12 +392,14 @@ class Service implements InjectionAwareInterface
 
     public function duplicateForm($data): int
     {
-        $fields = $this->getFormFields($data['form_id']);
+        $form = $this->getForm((int) $data['form_id']);
         $newFormId = $this->addNewForm([
             'name' => $data['name'],
+            'type' => $form['style']['type'] ?? null,
+            'show_title' => $form['style']['show_title'] ?? null,
         ]);
 
-        foreach ($fields as $fieldData) {
+        foreach ($form['fields'] as $fieldData) {
             $fieldData['form_id'] = $newFormId;
             $this->addNewField($fieldData);
         }

@@ -1917,9 +1917,14 @@ test('addItem rejects duplicate domain transfer', function (): void {
 
     $productModel = createProductEntity(type: 'domain');
 
-    // An existing cart item holds example.net via transfer keys.
+    // An existing cart item holds example.net via transfer keys while also
+    // carrying inactive register keys for an unrelated domain.
     $existingCartProduct = createEntity(CartProduct::class);
-    $existingCartProduct->config = ['transfer_sld' => 'example', 'transfer_tld' => '.net'];
+    $existingCartProduct->config = [
+        'action' => 'transfer',
+        'transfer_sld' => 'example', 'transfer_tld' => '.net',
+        'register_sld' => 'inactive', 'register_tld' => '.com',
+    ];
 
     $cartProductRepo = Mockery::mock(CartProductRepository::class);
     $cartProductRepo->shouldReceive('findByCartId')->atLeast()->once()->andReturn([$existingCartProduct]);
@@ -1948,8 +1953,11 @@ test('addItem rejects duplicate domain transfer', function (): void {
     $productService->setDi($di);
     $serviceMock->setDi($di);
 
-    expect(fn () => $serviceMock->addItem($cartModel, $productModel, ['transfer_sld' => 'example', 'transfer_tld' => '.net']))
-        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This domain is already in the cart.');
+    expect(fn () => $serviceMock->addItem($cartModel, $productModel, [
+        'action' => 'transfer',
+        'transfer_sld' => 'example', 'transfer_tld' => '.net',
+        'register_sld' => 'other', 'register_tld' => '.org',
+    ]))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This domain is already in the cart.');
 });
 
 test('addItem rejects duplicate domain nested', function (): void {
