@@ -71,9 +71,12 @@ test('onAfterClientSignUp with email confirmation required returns true', functi
         ->atLeast()->once()
         ->andReturn(true);
 
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1, 'email' => 'owner@example.com']);
     $clientServiceMock = Mockery::mock(Box\Mod\Client\Service::class)->makePartial();
+    $clientServiceMock->shouldReceive('get')->once()->with(['id' => 1])->andReturn($client);
     $clientServiceMock->shouldReceive('generateEmailConfirmationLink')
-        ->atLeast()->once()
+        ->once()
+        ->with(1, 'owner@example.com')
         ->andReturn('Link_string');
 
     $di = container();

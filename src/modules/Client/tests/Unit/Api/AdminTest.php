@@ -272,20 +272,23 @@ test('update returns true', function (): void {
 
     $serviceMock = Mockery::mock(Box\Mod\Client\Service::class);
     $serviceMock->shouldReceive('emailAlreadyRegistered')->atLeast()->once()->andReturn(false);
-    $serviceMock->shouldReceive('revokeEmailConfirmations')->once()->with(1);
+    $serviceMock->shouldReceive('applyEmailChange')
+        ->once()
+        ->with(Mockery::type(Box\Mod\Client\Entity\Client::class), 'test@example.com');
     $serviceMock->shouldReceive('canChangeCurrency')->atLeast()->once()->andReturn(true);
 
     $eventMock = Mockery::mock('\Box_EventManager');
     $eventMock->shouldReceive('fire')->atLeast()->once();
 
     $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail')->atLeast()->once();
+    $toolsMock->shouldReceive('validateAndSanitizeEmail')->atLeast()->once()->andReturnUsing(static fn (string $email): string => $email);
 
     $di = container();
     $di['mod_service'] = $di->protect(moduleService(['client' => $serviceMock]));
     $di['events_manager'] = $eventMock;
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['tools'] = $toolsMock;
+    $di['dbal']->shouldReceive('transactional')->once()->andReturnUsing(fn (callable $operation): mixed => $operation());
 
     $adminClient->setDi($di);
     $result = $adminClient->update($data);
@@ -419,6 +422,190 @@ test('update throws exception when email is already registered', function (): vo
 
     $adminClient->update($data);
 })->throws(FOSSBilling\Exception::class, 'This email address is already registered.');
+
+test('update rejects changing protected email fields without the change_email permission', function (string $field, mixed $value): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, [
+        'id' => 1,
+        'email' => 'owner@example.com',
+        'email_approved' => false,
+    ]);
+
+    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldNotReceive('emailAlreadyRegistered');
+    $clientService->shouldNotReceive('applyEmailChange');
+
+    $staffService = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')
+        ->once()->with('client', 'edit_profile', null, Mockery::any())->andReturn(true);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')
+        ->once()->with('client', 'change_email', null, Mockery::any())
+        ->andThrow(new FOSSBilling\InformationException('You need the "client.change_email" permission to perform this action', [], 403));
+
+    $di = container();
+    $em = $di['em'];
+    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $em->shouldNotReceive('persist');
+    $em->shouldNotReceive('flush');
+    $di['mod_service'] = $di->protect(moduleService(['staff' => $staffService, 'client' => $clientService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $adminClient->setDi($di);
+    $adminClient->setService($clientService);
+
+    expect(fn (): bool => $adminClient->update(['id' => 1, $field => $value]))
+        ->toThrow(FOSSBilling\InformationException::class, 'client.change_email');
+    expect($client->getEmail())->toBe('owner@example.com')
+        ->and($client->getEmailApproved())->toBeFalse();
+})->with([
+    'email' => ['email', 'attacker@example.com'],
+    'email approval' => ['email_approved', 1],
+]);
+
+test('update allows unchanged email and approval values without the change_email permission', function (): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, [
+        'id' => 1,
+        'email' => 'owner@example.com',
+        'email_approved' => false,
+    ]);
+
+    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('emailAlreadyRegistered')->once()->with('owner@example.com', $client)->andReturn(false);
+    $clientService->shouldNotReceive('applyEmailChange');
+
+    $staffService = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')
+        ->once()->with('client', 'edit_profile', null, Mockery::any())->andReturn(true);
+
+    $di = container();
+    $em = $di['em'];
+    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $em->shouldReceive('persist')->once()->with($client);
+    $em->shouldReceive('flush')->once();
+    $di['mod_service'] = $di->protect(moduleService(['staff' => $staffService, 'client' => $clientService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $adminClient->setDi($di);
+    $adminClient->setService($clientService);
+
+    expect($adminClient->update([
+        'id' => 1,
+        'email' => 'owner@example.com',
+        'email_approved' => 0,
+    ]))->toBeTrue()
+        ->and($client->getEmailApproved())->toBeFalse();
+});
+
+test('update applies an authorized email change and ignores the submitted approval value', function (): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, [
+        'id' => 1,
+        'email' => 'owner@example.com',
+        'email_approved' => true,
+    ]);
+
+    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $inTransaction = false;
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('emailAlreadyRegistered')->once()->with('new@example.com', $client)->andReturn(false);
+    $clientService->shouldReceive('applyEmailChange')
+        ->once()
+        ->with($client, 'new@example.com')
+        ->andReturnUsing(static function (Box\Mod\Client\Entity\Client $changedClient, string $email) use (&$inTransaction): bool {
+            expect($inTransaction)->toBeTrue();
+            $changedClient->setEmail($email);
+            $changedClient->setEmailApproved(false);
+
+            return true;
+        });
+    $clientService->shouldReceive('sendEmailConfirmationForClient')
+        ->once()
+        ->with($client)
+        ->andReturnUsing(static function () use (&$inTransaction): void {
+            expect($inTransaction)->toBeFalse();
+        });
+
+    $staffService = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')
+        ->once()->with('client', 'edit_profile', null, Mockery::any())->andReturn(true);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')
+        ->once()->with('client', 'change_email', null, Mockery::any())->andReturn(true);
+
+    $di = container();
+    $em = $di['em'];
+    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $di['dbal']->shouldReceive('transactional')->once()->andReturnUsing(static function (callable $callback) use (&$inTransaction): mixed {
+        $inTransaction = true;
+
+        try {
+            return $callback();
+        } finally {
+            $inTransaction = false;
+        }
+    });
+    $em->shouldReceive('persist')->once()->with($client);
+    $em->shouldReceive('flush')->once()->andReturnUsing(static function () use (&$inTransaction): void {
+        expect($inTransaction)->toBeTrue();
+    });
+    $di['mod_service'] = $di->protect(moduleService(['staff' => $staffService, 'client' => $clientService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $adminClient->setDi($di);
+    $adminClient->setService($clientService);
+
+    expect($adminClient->update([
+        'id' => 1,
+        'email' => 'new@example.com',
+        'email_approved' => 1,
+    ]))->toBeTrue()
+        ->and($client->getEmail())->toBe('new@example.com')
+        ->and($client->getEmailApproved())->toBeFalse();
+});
+
+test('update applies an authorized email_approved change when the email is unchanged', function (): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, [
+        'id' => 1,
+        'email' => 'owner@example.com',
+        'email_approved' => false,
+    ]);
+
+    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldNotReceive('applyEmailChange');
+
+    $staffService = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')
+        ->once()->with('client', 'edit_profile', null, Mockery::any())->andReturn(true);
+    $staffService->shouldReceive('checkPermissionsAndThrowException')
+        ->once()->with('client', 'change_email', null, Mockery::any())->andReturn(true);
+
+    $di = container();
+    $em = $di['em'];
+    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $em->shouldReceive('persist')->once()->with($client);
+    $em->shouldReceive('flush')->once();
+    $di['mod_service'] = $di->protect(moduleService(['staff' => $staffService, 'client' => $clientService]));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+
+    $adminClient->setDi($di);
+    $adminClient->setService($clientService);
+
+    expect($adminClient->update(['id' => 1, 'email_approved' => 1]))->toBeTrue()
+        ->and($client->getEmailApproved())->toBeTrue();
+});
 
 test('update throws exception when id is not passed', function (): void {
     $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
