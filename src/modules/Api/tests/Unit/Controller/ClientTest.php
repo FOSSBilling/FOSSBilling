@@ -445,11 +445,57 @@ test('guest application errors keep their user-facing message', function (): voi
     expect($logger->errors)->toBeEmpty();
 });
 
-test('authenticated internal errors keep their details for debugging', function (): void {
+test('production client internal errors return a generic message and retain diagnostics', function (): void {
+    $internal = new RuntimeException('Database connection failed');
+    [$controller, $logger] = createFailingController($internal, 'client');
+
+    $scope = Sentry\SentrySdk::getGlobalScope();
+    $previousClient = $scope->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
+    $client->shouldReceive('captureException')->once()
+        ->with($internal, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
+    $scope->setClient($client);
+
+    try {
+        withAppEnv('prod', fn () => invokeTryCall($controller, 'client', 'invoice', 'invoice_get', []));
+    } finally {
+        $scope->setClient($previousClient);
+    }
+
+    $rendered = $controller->renderedException;
+    expect($rendered)->toBeInstanceOf(InformationException::class)
+        ->and($rendered->getMessage())->toBe('An unexpected error occurred. Please try again later.');
+    expect($logger->errors)->toHaveCount(1)
+        ->and($logger->errors[0]['context']['call'])->toBe('invoice_get')
+        ->and($logger->errors[0]['context']['exception_class'])->toBe(RuntimeException::class)
+        ->and($logger->errors[0]['context']['message'])->toBe($internal->getMessage());
+});
+
+test('production client application errors keep their message and code', function (): void {
+    $applicationError = new InformationException('Invoice not found', null, 740);
+    [$controller, $logger] = createFailingController($applicationError, 'client');
+
+    withAppEnv('prod', fn () => invokeTryCall($controller, 'client', 'invoice', 'invoice_get', []));
+
+    expect($controller->renderedException)->toBe($applicationError);
+    expect($logger->errors)->toBeEmpty();
+});
+
+test('development client internal errors keep their details for debugging', function (): void {
+    $internal = new RuntimeException('Database connection failed');
+    [$controller, $logger] = createFailingController($internal, 'client');
+
+    withAppEnv('dev', fn () => invokeTryCall($controller, 'client', 'invoice', 'invoice_get', []));
+
+    expect($controller->renderedException)->toBe($internal);
+    expect($logger->errors)->toBeEmpty();
+});
+
+test('production admin internal errors keep their details for debugging', function (): void {
     $internal = new RuntimeException("An exception occurred while executing a query: SQLSTATE[42S22]: Column not found: 1054 Unknown column 't0.locked' in 'SELECT'");
     [$controller, $logger] = createFailingController($internal, 'admin');
 
-    invokeTryCall($controller, 'admin', 'servicedomain', 'servicedomain_get', []);
+    withAppEnv('prod', fn () => invokeTryCall($controller, 'admin', 'servicedomain', 'servicedomain_get', []));
 
     expect($controller->renderedException)->toBe($internal);
     expect($logger->errors)->toBeEmpty();

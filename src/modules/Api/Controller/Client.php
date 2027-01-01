@@ -107,21 +107,23 @@ class Client implements InjectionAwareInterface
                 \Sentry\captureException($exc);
             }
 
-            return $this->renderJson(null, $this->sanitizeGuestError($role, $class, $call, $exc));
+            return $this->renderJson(null, $this->sanitizePublicApiError($role, $class, $call, $exc));
         }
     }
 
     /**
-     * Guest callers get a generic message for unexpected internal failures so
-     * implementation details never leak; the original is logged for operators.
+     * Hide unexpected errors from guests and from clients in production.
+     * Keep the original details in the operator logs.
      */
-    private function sanitizeGuestError($role, $class, $call, \Exception $exc): \Exception
+    private function sanitizePublicApiError($role, $class, $call, \Exception $exc): \Exception
     {
-        if ($role !== 'guest' || $exc instanceof \FOSSBilling\Core\Exception\BaseException) {
+        $shouldSanitize = $role === 'guest' || ($role === 'client' && Environment::isProduction());
+        if (!$shouldSanitize || $exc instanceof \FOSSBilling\Core\Exception\BaseException) {
             return $exc;
         }
 
-        $this->di['logger']->error('Guest API internal error in {call}: {exception_class}: {message}', [
+        $this->di['logger']->error('{role} API internal error in {call}: {exception_class}: {message}', [
+            'role' => ucfirst($role),
             'call' => $call,
             'class' => $class,
             'exception_class' => $exc::class,
