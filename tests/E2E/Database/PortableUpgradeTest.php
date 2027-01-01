@@ -416,6 +416,9 @@ test('upgrades and drift repair preserve customized settings and priorities', fu
         $connection->insert('extension', ['type' => 'mod', 'name' => 'legacy-module', 'status' => 'deactivated']);
         $connection->insert('extension_meta', ['extension' => 'mod_theme', 'rel_type' => 'settings', 'rel_id' => 'huraga', 'meta_key' => 'legacy-theme-setting']);
         $schema->dropTable('invoice_event');
+        $connection->executeStatement('ALTER TABLE promo_redemption DROP COLUMN required_product_ids');
+        $connection->executeStatement('ALTER TABLE promo_redemption DROP COLUMN free_setup');
+        $connection->insert('promo_redemption', ['id' => 70, 'phase' => 'checkout', 'status' => 'reserved']);
         $connection->executeStatement('ALTER TABLE client ADD COLUMN client_group_id BIGINT DEFAULT NULL');
         $connection->insert('client_group', ['id' => 70, 'title' => 'Legacy group']);
         $connection->insert('client', ['id' => 80, 'client_group_id' => 70]);
@@ -434,6 +437,8 @@ test('upgrades and drift repair preserve customized settings and priorities', fu
         };
 
         $runUpgrade('upgrade');
+        expect($connection->fetchAssociative('SELECT required_product_ids, free_setup FROM promo_redemption WHERE id = 70'))
+            ->toBe(['required_product_ids' => null, 'free_setup' => null]);
         $invoice = $schema->introspectTableByUnquotedName('invoice');
         expect($invoice->hasColumn('approved'))->toBeFalse()
             ->and($invoice->hasColumn('buyer_phone_cc'))->toBeFalse()

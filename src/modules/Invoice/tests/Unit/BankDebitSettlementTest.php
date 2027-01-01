@@ -73,11 +73,8 @@ test('cleared bank payments atomically record their receipt and pending marker',
         } elseif ($failure === 'journal') {
             $connection->executeStatement("CREATE TRIGGER fail_resolution BEFORE UPDATE OF state ON invoice_gateway_charge_attempt BEGIN SELECT RAISE(ABORT, 'Journal interrupted'); END");
         } else {
-            $balanceCalls = 0;
-            $service->shouldReceive('getBalanceDue')->andReturnUsing(function () use ($connection, $attempt, $gatewayCode, &$balanceCalls): float {
-                if (++$balanceCalls > ($gatewayCode === 'PayPalAutoPay' ? 1 : 0)) {
-                    $connection->update('invoice_gateway_charge_attempt', ['owner_token' => str_repeat('c', 32)], ['id' => $attempt]);
-                }
+            $service->shouldReceive('getBalanceDue')->andReturnUsing(function () use ($connection, $attempt): float {
+                $connection->update('invoice_gateway_charge_attempt', ['owner_token' => str_repeat('c', 32)], ['id' => $attempt]);
 
                 return 15.0;
             });
@@ -102,6 +99,42 @@ test('cleared bank payments atomically record their receipt and pending marker',
             ->and($notified)->toBe(1);
     }
 })->with(['Stripe', 'PayPalEmail', 'PayPalAutoPay'])->with([['none', false], ['settlement', false], ['journal', false], ['owner', false], ['none', true]]);
+
+test('PayPal Auto-Pay retains cleared funds when a concurrent deletion raises the invoice total', function (): void {
+    [, $em, $client, $gateway, $payment] = receiptTestContext();
+    $gateway->setGateway('PayPalAutoPay');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setIssued(true)->setStatus(Invoice::STATUS_UNPAID);
+    $discount = (new InvoiceItem())->setInvoice($invoice)->setType('custom')->setUnit('discount')->setTask('void')->setPrice(-70)->setQuantity(1);
+    $em->persist($invoice);
+    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType('custom')->setTask('void')->setPrice(100)->setQuantity(1));
+    $em->persist($discount);
+    $payment->setInvoice($invoice)->setTxnId('PAYPAL-CLEARED')->setAmount('30');
+    $em->flush();
+
+    $service = gatewayDepositTestService($em);
+    expect($service->getBalanceDue($invoice))->toBe(30.0);
+    $deletion = new Doctrine\ORM\EntityManager($em->getConnection(), $em->getConfiguration());
+    $deletion->wrapInTransaction(function () use ($deletion, $discount): void {
+        $deletion->find(InvoiceItem::class, $discount->getId())->setPrice(-30);
+    });
+
+    $adapter = new Payment_Adapter_PayPalAutoPay(['api_username' => 'test', 'api_password' => 'test', 'api_signature' => 'test', 'gateway_id' => $gateway->getId()]);
+    $adapter->setDi($service->getDi());
+    $api = Mockery::mock();
+    $api->shouldReceive('invoice_transaction_update')->once()->andReturnUsing(function (array $row) use ($payment, $em): void {
+        $payment->setTxnStatus($row['txn_status']);
+        $em->flush();
+    });
+    (new ReflectionMethod($adapter, 'applyPayment'))->invoke($adapter, $api, $payment->getId(), $payment->getTxnId(), $invoice, 30.0, 'USD', [], '');
+
+    expect($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID)
+        ->and($payment->getTxnStatus())->toBe('Completed')
+        ->and($payment->getStatus())->toBe(Transaction::STATUS_PROCESSED)
+        ->and($service->getTotalWithTax($invoice))->toBe(70.0)
+        ->and($service->getBalanceDue($invoice))->toBe(40.0)
+        ->and($service->getReservedCredit($client->getId()))->toBe(30.0)
+        ->and($service->getFreeCredit($client->getId()))->toBe(0.0);
+});
 
 test('canonical settlement retains the legacy wallet reconciliation gate', function (): void {
     [, $em, $client, , $payment] = receiptTestContext();

@@ -8,6 +8,7 @@ use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Service;
+use Box\Mod\Order\Entity\Order;
 use Doctrine\ORM\EntityManager;
 
 use function Tests\Helpers\container;
@@ -25,6 +26,111 @@ test('gateway receipts are durable and duplicate provider payments do not credit
         ->and($em->getConnection()->fetchOne('SELECT SUM(amount) FROM client_balance'))->toEqual(15)
         ->and($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED);
 });
+
+test('gateway receipts are recorded without settling while an order deletion is held on the invoice', function (bool $issued, float $price, string $expectedStatus, bool $retryReceipt = false): void {
+    [$service, $em, $client, $gateway, $transaction] = receiptTestContext();
+    $order = (new Order())->setClientId($client->getId())->setCurrency('USD')->setStatus(Order::STATUS_PENDING_SETUP)->setPrice(15)->setQuantity(1)->setTitle('Order');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued($issued)->setNr(1);
+    $em->persist($order);
+    $em->persist($invoice);
+    $em->flush();
+    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_ORDER)->setRelId((string) $order->getId())->setOrderId($order->getId())->setPrice($price)->setQuantity(1)->setTaxed(false)->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT));
+    $transaction->setInvoice($invoice);
+    $em->flush();
+    Box\Mod\Order\DeletionRecovery::setState($em->getConnection(), (int) $order->getId(), Box\Mod\Order\DeletionRecovery::STARTED);
+    $service = gatewayDepositTestService($em);
+    $gatewayDi = $service->getDi();
+    $baseModService = $gatewayDi['mod_service'];
+    unset($gatewayDi['mod_service']);
+    $orderStub = Mockery::mock(Box\Mod\Order\Service::class)->shouldIgnoreMissing();
+    $system = Mockery::mock(Box\Mod\System\Service::class);
+    $system->shouldReceive('getCompany')->andReturn([]);
+    $system->shouldReceive('getParamValue')->andReturnNull();
+    $gatewayDi['mod_service'] = $gatewayDi->protect(fn ($module, $service = '') => match ([$module, $service]) {
+        ['Order', ''], ['order', ''] => $orderStub,
+        ['system', ''] => $system,
+        ['Client', ''] => $baseModService('client'),
+        default => $baseModService($module, $service),
+    });
+
+    $connection = $em->getConnection();
+    expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction'))->toBeTrue()
+        ->and($transaction->getStatus())->toBe(Transaction::STATUS_PROCESSED)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_SETTLEMENT_PENDING)
+        ->and($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID)
+        ->and($em->getRepository(ClientBalance::class)->getGatewayReceiptReservationForInvoice((int) $invoice->getId()))->toBe(15.0)
+        ->and($service->getAmountPaid($invoice))->toBe(15.0)
+        ->and($service->getBalanceDue($invoice))->toBe($price - 15.0);
+
+    $service->completeGatewayPayment($transaction);
+    expect($invoice->isIssued())->toBe($issued)
+        ->and($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_SETTLEMENT_PENDING);
+
+    Box\Mod\Order\DeletionRecovery::release($connection, (int) $order->getId());
+    if ($retryReceipt) {
+        expect($service->recordGatewayPayment($transaction, $client, 'pi_held', 'Stripe transaction pi_held', 'transaction'))->toBeTrue();
+    } else {
+        $service->completeGatewayPayment($transaction);
+    }
+    expect($invoice->isIssued())->toBeTrue()
+        ->and($invoice->getStatus())->toBe($expectedStatus)
+        ->and($transaction->getGatewayCompletionState())->toBe(Transaction::GATEWAY_COMPLETION_DONE)
+        ->and((int) $connection->fetchOne('SELECT COALESCE(SUM(amount), 0) FROM client_balance'))->toBe($expectedStatus === Invoice::STATUS_PAID ? 0 : 15);
+})->with([
+    'issued invoice' => [true, 15.0, Invoice::STATUS_PAID],
+    'draft paid in full by a receipt retry' => [false, 15.0, Invoice::STATUS_PAID, true],
+    'partially paid draft' => [false, 20.0, Invoice::STATUS_UNPAID],
+]);
+
+test('staff can process a reconciled PayPal Auto-Pay credit without contacting PayPal', function (bool $olderReconciliation): void {
+    [, $em, $client, $gateway, $payment] = receiptTestContext();
+    $gateway->setGateway('PayPalAutoPay');
+    $invoice = (new Invoice())->setClientId($client->getId())->setCurrency('USD')->setStatus(Invoice::STATUS_UNPAID)->setIssued(true);
+    $receipt = (new ClientBalance())->setClient($client)->setAmount('15')->setType('PayPal')->setDescription('PayPal transaction PAYPAL-PAID');
+    $payment->setInvoice($invoice)->setTxnId('PAYPAL-PAID')->setTxnStatus('Completed')->setStatus(Transaction::STATUS_ERROR);
+    $em->persist($invoice);
+    $em->persist($receipt);
+    $em->persist((new InvoiceItem())->setInvoice($invoice)->setType(InvoiceItem::TYPE_CUSTOM)->setTask(InvoiceItem::TASK_VOID)
+        ->setStatus(InvoiceItem::STATUS_PENDING_PAYMENT)->setPrice(15)->setQuantity(1));
+    $em->flush();
+
+    $billing = gatewayDepositTestService($em);
+    $di = $billing->getDi();
+    $worker = new Box\Mod\Invoice\ServiceTransaction();
+    $worker->setDi($di);
+    $staff = Mockery::mock(Box\Mod\Staff\Service::class);
+    $staff->shouldReceive('checkPermissionsAndThrowException')->with('invoice', 'manage_transactions', null, Mockery::any());
+    $gateways = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
+    $gateways->shouldReceive('getPaymentAdapter')->never();
+    $services = $di['mod_service'];
+    unset($di['mod_service']);
+    $di['mod_service'] = $di->protect(fn (string $module, string $sub = ''): object => match ([$module, $sub]) {
+        ['Invoice', 'Transaction'] => $worker,
+        ['Invoice', 'PayGateway'] => $gateways,
+        ['Staff', ''] => $staff,
+        default => $services($module, $sub),
+    });
+    $api = new Box\Mod\Invoice\Api\Admin();
+    $api->setDi($di);
+    $api->setIdentity(Tests\Helpers\admin());
+
+    expect($api->transaction_reconcile_wallet(['id' => $payment->getId(), 'credit_id' => $receipt->getId(), 'confirmed' => '1', 'claim_token' => '', 'note' => 'Verified provider payment and wallet credit.']))->toBeTrue()
+        ->and($billing->getReservedCredit($client->getId()))->toBe(15.0);
+
+    if ($olderReconciliation) {
+        $payment->setStatus(Transaction::STATUS_ERROR)->setGatewayCompletionState(Transaction::GATEWAY_COMPLETION_DONE);
+        $em->flush();
+    }
+
+    expect($api->transaction_process(['id' => $payment->getId()]))->toBeTrue()
+        ->and($api->transaction_process(['id' => $payment->getId()]))->toBeTrue()
+        ->and($invoice->getStatus())->toBe(Invoice::STATUS_PAID)
+        ->and($payment->getTxnStatus())->toBe('Completed')
+        ->and($payment->getGatewayCompletionState())->toBe(Transaction::GATEWAY_COMPLETION_DONE)
+        ->and($em->getConnection()->fetchOne('SELECT COUNT(*) FROM client_balance WHERE gateway_transaction_id = ?', [$payment->getId()]))->toBe(1)
+        ->and($billing->getFreeCredit($client->getId()))->toBe(0.0);
+})->with(['new reconciliation' => [false], 'previously linked credit' => [true]]);
 
 test('an interrupted receipt transaction rolls back its wallet entry and can be retried', function (string $providerId, string $type): void {
     [$service, $em, $client, $gateway, $transaction] = receiptTestContext();

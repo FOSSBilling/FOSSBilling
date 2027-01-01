@@ -10,6 +10,8 @@ declare(strict_types=1);
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
 
+use Box\Mod\Client\Entity\Client;
+use Box\Mod\Client\Entity\ClientBalance;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Repository\TransactionRepository;
@@ -271,8 +273,6 @@ describe('payment notices', function (): void {
         $invoice = createEntity(Invoice::class, ['id' => 60, 'client_id' => 9, 'currency' => 'USD', 'issued' => true, 'status' => Invoice::STATUS_UNPAID]);
 
         $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
-        $invoiceService->shouldReceive('getBalanceDue')->once()->with($invoice)->andReturn(25.00);
-        $invoiceService->shouldReceive('validatePaymentAmount')->once()->with(25.00, 25.00);
         $payment = createEntity(Transaction::class, ['id' => 70]);
         $invoiceService->shouldReceive('settleClearingPayment')->once()->with($invoice, $payment, $payment, 'PayPal');
         $invoiceService->shouldReceive('issueInvoice')->never();
@@ -283,6 +283,8 @@ describe('payment notices', function (): void {
 
         $txRepo = Mockery::mock(TransactionRepository::class);
         $txRepo->shouldReceive('find')->once()->with(70)->andReturn($payment);
+        $receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class);
+        $receiptRepo->shouldReceive('findOneBy')->andReturn(null);
 
         $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
         $connection->shouldReceive('getDatabasePlatform')->andReturn(new Doctrine\DBAL\Platforms\MySQLPlatform());
@@ -292,6 +294,7 @@ describe('payment notices', function (): void {
 
         $em = Mockery::mock(EntityManagerInterface::class);
         $em->shouldReceive('getConnection')->andReturn($connection);
+        $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo);
         $em->shouldReceive('getRepository')->with(Transaction::class)->andReturn($txRepo);
         $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class));
         $invoiceRepo->shouldReceive('find')->once()->with(60)->andReturn($invoice);
@@ -305,6 +308,67 @@ describe('payment notices', function (): void {
         $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5);
 
         expect(true)->toBeTrue();
+    });
+
+    test('a duplicate PayPal row for a held receipt removes only the duplicate', function (): void {
+        $client = createEntity(Client::class, ['id' => 9, 'currency' => 'USD']);
+        $receipt = createEntity(ClientBalance::class, ['id' => 71, 'client' => $client, 'gateway_transaction_id' => 69, 'gateway_receipt_key' => hash('sha256', '5:P-9')]);
+        $duplicate = createEntity(Transaction::class, ['id' => 70, 'txn_id' => 'P-9', 'amount' => '10.00', 'currency' => 'USD']);
+
+        $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
+        $invoiceService->shouldNotReceive('recordGatewayPayment', 'getBalanceDue', 'validatePaymentAmount', 'settleClearingPayment');
+
+        $api = Mockery::mock();
+        $api->shouldNotReceive('invoice_transaction_update');
+
+        $receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class);
+        $receiptRepo->shouldReceive('findOneBy')->once()->with(Mockery::on(fn (array $criteria): bool => isset($criteria['gatewayReceiptKey'])))->andReturn($receipt);
+
+        $em = Mockery::mock(EntityManagerInterface::class);
+        $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo);
+        $receiptRepo->shouldReceive('findOneBy')->once()->with(['gatewayTransactionId' => 70])->andReturn(null);
+        $em->shouldReceive('find')->once()->with(Transaction::class, 70)->andReturn($duplicate);
+        $em->shouldReceive('remove')->once()->with($duplicate);
+        $em->shouldReceive('flush')->once();
+        $em->shouldNotReceive('getConnection');
+
+        $adapter = autopayAdapter();
+        $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
+        $adapter->getDi()['http_client'] = autopayNvpResponder([new RuntimeException('PayPal unavailable')]);
+
+        $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5);
+
+        expect(true)->toBeTrue();
+    });
+
+    test('a pending payment during an order deletion stays retryable', function (): void {
+        $invoice = createEntity(Invoice::class, ['id' => 60, 'client_id' => 9, 'currency' => 'USD', 'issued' => true, 'status' => Invoice::STATUS_UNPAID]);
+
+        $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
+        $invoiceService->shouldReceive('invoiceHasDeletionHold')->once()->with($invoice)->andReturnTrue();
+        $invoiceService->shouldNotReceive('getBalanceDue', 'validatePaymentAmount', 'settleClearingPayment', 'recordGatewayPayment');
+
+        $api = Mockery::mock();
+        $api->shouldNotReceive('invoice_transaction_update');
+
+        $invoiceRepo = Mockery::mock(Box\Mod\Invoice\Repository\InvoiceRepository::class);
+        $invoiceRepo->shouldReceive('find')->once()->with(60)->andReturn($invoice);
+        $invoiceRepo->shouldReceive('lockAndGetStatus')->once()->with(60)->andReturn(Invoice::STATUS_UNPAID);
+
+        $em = Mockery::mock(EntityManagerInterface::class);
+        $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(static fn (callable $callback) => $callback());
+        $em->shouldReceive('getRepository')->with(ClientBalance::class)->andReturn($receiptRepo = Mockery::mock(Doctrine\ORM\EntityRepository::class));
+        $receiptRepo->shouldReceive('findOneBy')->andReturn(null);
+        $em->shouldReceive('getRepository')->with(Invoice::class)->andReturn($invoiceRepo);
+
+        $adapter = autopayAdapter();
+        $adapter->setDi(autopayDi(['invoice' => $invoiceService], $em));
+        $adapter->getDi()['http_client'] = autopayNvpResponder([
+            'ACK=Success&AMT=10.00&CURRENCYCODE=USD&PAYMENTSTATUS=Pending&CUSTOM=fb-invoice-60&REASON=other',
+        ]);
+
+        expect(fn () => $adapter->processTransaction($api, 70, ['source' => 'saved_card', 'get' => ['paypal_txn' => 'P-9']], 5))
+            ->toThrow(Box\Mod\Invoice\Exception\RetryableCallbackException::class, 'order deletion is in progress');
     });
 
     test('a cancelled agreement is removed without touching invoices', function (): void {
