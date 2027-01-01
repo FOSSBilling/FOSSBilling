@@ -14,13 +14,36 @@ namespace Box\Mod\Invoice\Repository;
 use Box\Mod\Client\Entity\Client;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\InvoiceItem;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\Doctrine\RowLock;
-use FOSSBilling\Tools;
+use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\SortOptions;
 
 class InvoiceRepository extends EntityRepository
 {
+    /**
+     * Lightweight id selection for notification batches that reload each row.
+     *
+     * @param list<int> $states
+     *
+     * @return list<int>
+     */
+    public function findIdsByIssueNotificationState(array $states): array
+    {
+        if ($states === []) {
+            return [];
+        }
+
+        return array_map(intval(...), $this->createQueryBuilder('i')
+            ->select('i.id')
+            ->where('i.issueNotificationState IN (:states)')
+            ->setParameter('states', $states)
+            ->getQuery()
+            ->getSingleColumnResult());
+    }
+
     public function findByHash(?string $hash): ?Invoice
     {
         if ($hash === null || $hash === '') {
@@ -52,8 +75,8 @@ class InvoiceRepository extends EntityRepository
      * raw-SQL path required.
      *
      * @param array $data optional filters: search, id, nr, client_id, client,
-     *                    status, approved, currency, created_at, date_from,
-     *                    date_to, paid_at, order_id
+     *                    status, issued, currency, created_at, date_from,
+     *                    date_to, paid_at, order_id, sort, direction
      */
     public function getSearchQueryBuilder(array $data = []): QueryBuilder
     {
@@ -73,12 +96,12 @@ class InvoiceRepository extends EntityRepository
 
         $idNr = $data['nr'] ?? null;
         if ($idNr) {
-            $qb->andWhere('i.id = :id_nr OR i.nr = :id_nr')->setParameter('id_nr', $idNr);
+            $qb->andWhere('(i.id = :id_nr OR i.nr = :id_nr)')->setParameter('id_nr', $idNr);
         }
 
-        $approved = $data['approved'] ?? null;
-        if ($approved !== null && $approved !== '') {
-            $qb->andWhere('i.approved = :approved')->setParameter('approved', Tools::normalizeBoolean($approved));
+        $issued = $data['issued'] ?? null;
+        if ($issued !== null && $issued !== '') {
+            $qb->andWhere('i.issued = :issued')->setParameter('issued', \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($issued));
         }
 
         $status = $data['status'] ?? null;
@@ -96,55 +119,111 @@ class InvoiceRepository extends EntityRepository
             $qb->andWhere('i.clientId = :client_id')->setParameter('client_id', (int) $clientId);
         }
 
-        $client = $data['client'] ?? null;
-        if ($client) {
-            $qb->andWhere('i.clientId IN (SELECT c.id FROM ' . Client::class . ' c WHERE c.firstName LIKE :client_search OR c.lastName LIKE :client_search OR c.id = :client OR c.email = :client)')
-                ->setParameter('client_search', $client . '%')
+        $client = is_string($data['client'] ?? null) ? trim($data['client']) : '';
+        if ($client !== '') {
+            $qb->andWhere('i.clientId IN (SELECT c.id FROM ' . Client::class . ' c WHERE c.firstName LIKE :client_search ESCAPE \'!\' OR c.lastName LIKE :client_search ESCAPE \'!\' OR c.id = :client OR c.email = :client)')
+                ->setParameter('client_search', SearchQueryHelper::escapeLike($client) . '%')
                 ->setParameter('client', $client);
         }
 
-        $createdAt = $data['created_at'] ?? null;
-        if ($createdAt) {
-            $day = date('Y-m-d', (int) strtotime((string) $createdAt));
-            $nextDay = date('Y-m-d', (int) strtotime($createdAt . ' +1 day'));
+        $createdAt = SearchQueryHelper::parseDate($data['created_at'] ?? null, '00:00:00');
+        if ($createdAt !== null) {
             $qb->andWhere('i.createdAt >= :created_at_start AND i.createdAt < :created_at_end')
-                ->setParameter('created_at_start', $day . ' 00:00:00')
-                ->setParameter('created_at_end', $nextDay . ' 00:00:00');
+                ->setParameter('created_at_start', $createdAt->format('Y-m-d H:i:s'))
+                ->setParameter('created_at_end', $createdAt->modify('+1 day')->format('Y-m-d H:i:s'));
         }
 
-        $dateFrom = $data['date_from'] ?? null;
-        if ($dateFrom) {
+        $dateFrom = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('i.createdAt >= :date_from')
-                ->setParameter('date_from', date('Y-m-d H:i:s', (int) strtotime((string) $dateFrom)));
+                ->setParameter('date_from', $dateFrom->format('Y-m-d H:i:s'));
         }
 
-        $dateTo = $data['date_to'] ?? null;
-        if ($dateTo) {
+        $dateTo = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('i.createdAt <= :date_to')
-                ->setParameter('date_to', date('Y-m-d H:i:s', (int) strtotime($dateTo . ' 23:59:59')));
+                ->setParameter('date_to', $dateTo->format('Y-m-d H:i:s'));
         }
 
-        $paidAt = $data['paid_at'] ?? null;
-        if ($paidAt) {
-            $day = date('Y-m-d', (int) strtotime((string) $paidAt));
-            $nextDay = date('Y-m-d', (int) strtotime($paidAt . ' +1 day'));
+        $paidAt = SearchQueryHelper::parseDate($data['paid_at'] ?? null, '00:00:00');
+        if ($paidAt !== null) {
             $qb->andWhere('i.paidAt >= :paid_at_start AND i.paidAt < :paid_at_end')
-                ->setParameter('paid_at_start', $day . ' 00:00:00')
-                ->setParameter('paid_at_end', $nextDay . ' 00:00:00');
+                ->setParameter('paid_at_start', $paidAt->format('Y-m-d H:i:s'))
+                ->setParameter('paid_at_end', $paidAt->modify('+1 day')->format('Y-m-d H:i:s'));
         }
 
-        $search = $data['search'] ?? null;
-        if ($search) {
-            $searchNumeric = (int) preg_replace('/[^0-9]/', '', (string) $search);
-            $qb->andWhere('i.id = :search_numeric_id OR i.nr LIKE :search_like OR i.id LIKE :search OR i.id IN (SELECT IDENTITY(ii.invoice) FROM ' . InvoiceItem::class . ' ii WHERE ii.title LIKE :search_like)')
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $searchNumeric = (int) preg_replace('/[^0-9]/', '', $search);
+            $qb->andWhere('(i.id = :search_numeric_id OR i.nr LIKE :search_like ESCAPE \'!\' OR i.id LIKE :search ESCAPE \'!\' OR i.id IN (SELECT IDENTITY(ii.invoice) FROM ' . InvoiceItem::class . ' ii WHERE ii.title LIKE :search_like ESCAPE \'!\'))')
                 ->setParameter('search_numeric_id', $searchNumeric)
-                ->setParameter('search_like', '%' . $search . '%')
-                ->setParameter('search', $search);
+                ->setParameter('search_like', SearchQueryHelper::likeContains($search))
+                ->setParameter('search', SearchQueryHelper::escapeLike($search));
         }
 
-        $qb->orderBy('i.id', 'DESC');
+        $sort = SortOptions::fromArray($data, [
+            'id' => 'i.id',
+            'nr' => 'i.nr',
+            'status' => 'i.status',
+            'currency' => 'i.currency',
+            'created_at' => 'i.createdAt',
+            'updated_at' => 'i.updatedAt',
+            'paid_at' => 'i.paidAt',
+            'due_at' => 'i.dueAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 'i.id') {
+                $qb->addOrderBy('i.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('i.id', \SortDirection::Descending);
+        }
 
         return $qb;
+    }
+
+    /**
+     * Unpaid, non-deposit invoices of the given clients, oldest first.
+     *
+     * Deposit (Add funds) invoices are excluded: their payments top up the
+     * balance itself rather than wait on the invoice.
+     *
+     * @param list<int> $clientIds
+     *
+     * @return list<array{id: int, client_id: int, taxrate: float}>
+     */
+    public function findUnpaidNonDepositRowsByClientIds(array $clientIds, int $exceptInvoiceId = 0): array
+    {
+        if ($clientIds === []) {
+            return [];
+        }
+
+        $qb = $this->createQueryBuilder('i')
+            ->select('i.id AS id, i.clientId AS client_id, i.taxrate AS taxrate')
+            ->where('i.clientId IN (:client_ids)')
+            ->andWhere('i.status = :unpaid')
+            ->andWhere('NOT EXISTS (SELECT 1 FROM ' . InvoiceItem::class . ' ii WHERE ii.invoice = i AND ii.type = :deposit)')
+            ->setParameter('client_ids', $clientIds)
+            ->setParameter('unpaid', Invoice::STATUS_UNPAID)
+            ->setParameter('deposit', InvoiceItem::TYPE_DEPOSIT)
+            ->orderBy('i.id', \SortDirection::Ascending);
+
+        if ($exceptInvoiceId > 0) {
+            $qb->andWhere('i.id != :except_id')
+                ->setParameter('except_id', $exceptInvoiceId);
+        }
+
+        $rows = [];
+        foreach ($qb->getQuery()->getScalarResult() as $row) {
+            $rows[] = [
+                'id' => (int) $row['id'],
+                'client_id' => (int) $row['client_id'],
+                'taxrate' => (float) ($row['taxrate'] ?? 0),
+            ];
+        }
+
+        return $rows;
     }
 
     /**
@@ -188,18 +267,41 @@ class InvoiceRepository extends EntityRepository
      */
     public function lockAndGetStatus(int $invoiceId): ?string
     {
+        if (!$this->getEntityManager()->getConnection()->isTransactionActive()) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Invoice status cannot be locked outside of a transaction.');
+        }
+
+        $state = $this->lockAndGetState($invoiceId);
+
+        return $state['status'] ?? null;
+    }
+
+    /**
+     * Must be called within a transaction, held for as long as the state is acted on.
+     *
+     * @return array{status: string, issued: bool}|null
+     */
+    public function lockAndGetState(int $invoiceId): ?array
+    {
         $connection = $this->getEntityManager()->getConnection();
 
         if (!$connection->isTransactionActive()) {
-            throw new \FOSSBilling\Exception('Invoice status cannot be locked outside of a transaction.');
+            throw new \FOSSBilling\Core\Exception\BaseException('Invoice state cannot be locked outside of a transaction.');
         }
 
-        $status = $connection->fetchOne(
-            'SELECT status FROM invoice WHERE id = :id' . RowLock::suffix($connection),
+        $row = $connection->fetchAssociative(
+            'SELECT status, issued FROM invoice WHERE id = :id' . RowLock::suffix($connection),
             ['id' => $invoiceId],
         );
 
-        return $status === false ? null : (string) $status;
+        if ($row === false) {
+            return null;
+        }
+
+        return [
+            'status' => (string) $row['status'],
+            'issued' => $connection->convertToPHPValue($row['issued'], Types::BOOLEAN) ?? false,
+        ];
     }
 
     /**
@@ -219,19 +321,18 @@ class InvoiceRepository extends EntityRepository
     }
 
     /**
-     * Approved, unpaid invoices that have not been reminded and were
+     * Issued, unpaid invoices that have not been reminded and were
      * created before the given cutoff timestamp.
      *
      * @return Invoice[]
      */
-    public function findUnpaidApprovedNotRemindedBefore(int $cutoffTimestamp): array
+    public function findUnpaidIssuedNotRemindedBefore(int $cutoffTimestamp): array
     {
-        $cutoff = new \DateTime();
-        $cutoff->setTimestamp($cutoffTimestamp);
+        $cutoff = (new \DateTimeImmutable())->setTimestamp($cutoffTimestamp);
 
         return $this->createQueryBuilder('i')
             ->andWhere('i.status = :status')
-            ->andWhere('i.approved = true')
+            ->andWhere('i.issued = true')
             ->andWhere('i.remindedAt IS NULL')
             ->andWhere('i.createdAt < :cutoff')
             ->setParameter('status', Invoice::STATUS_UNPAID)
@@ -271,8 +372,28 @@ class InvoiceRepository extends EntityRepository
             ->andWhere('i.status = :status')
             ->andWhere('i.dueAt IS NOT NULL')
             ->andWhere('DATE_DIFF(CURRENT_TIMESTAMP(), i.dueAt) > :days')
+            // Nor an invoice whose bank debit is clearing: its orders are kept with it.
+            ->andWhere('NOT EXISTS (SELECT 1 FROM ' . \Box\Mod\Invoice\Entity\Transaction::class . ' pp WHERE pp.invoice = i AND pp.status = \'received\' AND pp.txnStatus = \'processing\' AND pp.createdAt > :pending_since)')
             ->setParameter('status', Invoice::STATUS_UNPAID)
             ->setParameter('days', $days)
+            ->setParameter('pending_since', new \DateTimeImmutable('-21 days'))
+            ->getQuery()
+            ->getResult();
+    }
+
+    /**
+     * Unpaid invoices currently set to the given payment gateway. Used when
+     * a gateway is turned off to move them to a replacement.
+     *
+     * @return Invoice[]
+     */
+    public function findUnpaidByGatewayId(int $gatewayId): array
+    {
+        return $this->createQueryBuilder('i')
+            ->andWhere('i.status = :status')
+            ->andWhere('IDENTITY(i.gateway) = :gateway_id')
+            ->setParameter('status', Invoice::STATUS_UNPAID)
+            ->setParameter('gateway_id', $gatewayId)
             ->getQuery()
             ->getResult();
     }
@@ -285,7 +406,7 @@ class InvoiceRepository extends EntityRepository
     {
         $result = $this->createQueryBuilder('i')
             ->andWhere('i.nr IS NOT NULL')
-            ->orderBy('i.id', 'DESC')
+            ->orderBy('i.id', \SortDirection::Descending)
             ->setMaxResults(1)
             ->getQuery()
             ->getResult();

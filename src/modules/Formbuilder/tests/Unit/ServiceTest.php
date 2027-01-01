@@ -63,15 +63,15 @@ test('adds a new form', function (): void {
     $newFormId = 1;
     $data = [
         'name' => 'testName',
-        'style' => [],
+        'style' => null,
     ];
 
     $dbal = Mockery::mock(Connection::class);
-    $dbal->shouldReceive('insert')->once()->with('form', Mockery::on(fn (array $row): bool => $row['name'] === 'testName'));
+    $dbal->shouldReceive('insert')->once()->with('form', Mockery::on(fn (array $row): bool => $row['name'] === 'testName' && is_array($row['style'])), ['style' => Doctrine\DBAL\Types\Types::JSON]);
     $dbal->shouldReceive('lastInsertId')->once()->andReturn($newFormId);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $service->setDi($di);
@@ -93,17 +93,76 @@ test('adds a new field', function (): void {
 
     $dbal = Mockery::mock(Connection::class);
     $dbal->shouldReceive('executeQuery')->once()->andReturn($countResult);
-    $dbal->shouldReceive('insert')->once()->with('form_field', Mockery::on(fn (array $row): bool => $row['form_id'] === 1 && $row['type'] === 'select'));
+    $dbal->shouldReceive('insert')->once()->with('form_field', Mockery::on(fn (array $row): bool => $row['form_id'] === 1 && $row['type'] === 'select'), ['options' => Doctrine\DBAL\Types\Types::JSON, 'default_value' => Doctrine\DBAL\Types\Types::JSON]);
     $dbal->shouldReceive('lastInsertId')->once()->andReturn($newFieldId);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $service->setDi($di);
 
     $result = $service->addNewField($data);
     expect($result)->toBeInt()->toBe($newFieldId);
+});
+
+test('addNewField rejects a field name conflicting with an attached product config', function (): void {
+    $service = new Service();
+
+    $countResult = Mockery::mock(Result::class);
+    $countResult->shouldReceive('fetchOne')->once()->andReturn(0);
+
+    $dbal = Mockery::mock(Connection::class);
+    $dbal->shouldReceive('executeQuery')->once()->andReturn($countResult);
+    $dbal->shouldNotReceive('insert');
+
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('assertFormFieldNameCompatible')
+        ->once()
+        ->with(1, 'validate_ip')
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Field name "validate_ip" conflicts with a configuration key of product "License".'));
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
+    $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'product' ? $productService : throw new RuntimeException('Unexpected service request ' . $name));
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    expect(fn () => $service->addNewField(['form_id' => 1, 'type' => 'text', 'name' => 'validate_ip']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "validate_ip" conflicts with a configuration key of product "License".');
+});
+
+test('updateField rejects a field name conflicting with an attached product config', function (): void {
+    $service = new Service();
+
+    $fieldResult = Mockery::mock(Result::class);
+    $fieldResult->shouldReceive('fetchAssociative')->once()->andReturn([
+        'id' => 2,
+        'form_id' => 1,
+        'options' => '[]',
+    ]);
+    $existsResult = Mockery::mock(Result::class);
+    $existsResult->shouldReceive('fetchOne')->once()->andReturn(0);
+
+    $dbal = Mockery::mock(Connection::class);
+    $dbal->shouldReceive('executeQuery')->twice()->andReturn($fieldResult, $existsResult);
+    $dbal->shouldNotReceive('update');
+
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('assertFormFieldNameCompatible')
+        ->once()
+        ->with(1, 'plugin')
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('Field name "plugin" conflicts with a configuration key of product "License".'));
+
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
+    $di['mod_service'] = $di->protect(fn (string $name): object => $name === 'product' ? $productService : throw new RuntimeException('Unexpected service request ' . $name));
+    $di['validator'] = Mockery::mock(FOSSBilling\Core\Validation\Validator::class)->shouldIgnoreMissing();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    expect(fn () => $service->updateField(['id' => 2, 'form_id' => 1, 'name' => 'plugin', 'type' => 'text']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field name "plugin" conflicts with a configuration key of product "License".');
 });
 
 test('updates a field', function (string $fieldType, int|string $fieldId): void {
@@ -134,13 +193,13 @@ test('updates a field', function (string $fieldType, int|string $fieldId): void 
 
     $dbal = Mockery::mock(Connection::class);
     $dbal->shouldReceive('executeQuery')->twice()->andReturn($fieldResult, $existsResult);
-    $dbal->shouldReceive('update')->once()->with('form_field', Mockery::type('array'), ['id' => $updateFieldId]);
+    $dbal->shouldReceive('update')->once()->with('form_field', Mockery::type('array'), ['id' => $updateFieldId], ['options' => Doctrine\DBAL\Types\Types::JSON, 'default_value' => Doctrine\DBAL\Types\Types::JSON]);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $di['logger'] = new Tests\Helpers\TestLogger();
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('checkRequiredParamsForArray');
     $di['validator'] = $validatorMock;
 
@@ -170,7 +229,7 @@ test('throws exception when updating field with existing name', function (): voi
     $serviceMock->shouldReceive('getField');
 
     expect(fn () => $serviceMock->updateField($data))
-        ->toThrow(FOSSBilling\Exception::class, 'Unfortunately field with this name exists in this form already. Form must have different field names.');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Unfortunately field with this name exists in this form already. Form must have different field names.');
 });
 
 test('throws exception when field values are not unique', function (): void {
@@ -192,7 +251,7 @@ test('throws exception when field values are not unique', function (): void {
     $serviceMock->shouldReceive('getField');
 
     expect(fn () => $serviceMock->updateField($data))
-        ->toThrow(FOSSBilling\Exception::class, ucfirst($data['type']) . ' values must be unique');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, ucfirst($data['type']) . ' values must be unique');
 });
 
 test('throws exception when field labels are not unique', function (): void {
@@ -214,7 +273,7 @@ test('throws exception when field labels are not unique', function (): void {
     $serviceMock->shouldReceive('getField');
 
     expect(fn () => $serviceMock->updateField($data))
-        ->toThrow(FOSSBilling\Exception::class, ucfirst($data['type']) . ' labels must be unique');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, ucfirst($data['type']) . ' labels must be unique');
 });
 
 test('throws exception when textarea size is invalid', function (): void {
@@ -238,19 +297,19 @@ test('throws exception when textarea size is invalid', function (): void {
     $serviceMock->shouldReceive('getField');
 
     expect(fn () => $serviceMock->updateField($data))
-        ->toThrow(FOSSBilling\Exception::class, 'Textarea size options must be integer values');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Textarea size options must be integer values');
 });
 
 test('gets a form', function (): void {
     $service = new Service();
     $modelArray = [
-        'style' => '',
+        'style' => null,
         'id' => 1,
     ];
     $getAllResult = [
         [
             'options' => '{"options":["hidden"]}',
-            'default_value' => 'TestingValue',
+            'default_value' => '"TestingValue"',
         ],
     ];
 
@@ -263,7 +322,7 @@ test('gets a form', function (): void {
     $dbal->shouldReceive('executeQuery')->twice()->andReturn($formResult, $fieldsResult);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
 
     $formId = 1;
 
@@ -282,7 +341,7 @@ test('gets form fields', function (): void {
     $dbal->shouldReceive('executeQuery')->once()->andReturn($result);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
 
     $service->setDi($di);
     $result = $service->getFormFields($formId);
@@ -299,7 +358,7 @@ test('gets form fields count', function (): void {
     $dbal->shouldReceive('executeQuery')->once()->andReturn($dbalResult);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
 
     $service->setDi($di);
     $result = $service->getFormFieldsCount($formId);
@@ -317,7 +376,7 @@ test('gets form pairs', function (): void {
     $dbal->shouldReceive('executeQuery')->once()->andReturn($dbalResult);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
 
     $service->setDi($di);
     $result = $service->getFormPairs();
@@ -342,10 +401,10 @@ test('gets a field', function (): void {
     $dbal->shouldReceive('executeQuery')->once()->andReturn($dbalResult);
 
     $di = container();
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('checkRequiredParamsForArray');
     $di['validator'] = $validatorMock;
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
 
     $service->setDi($di);
     $result = $service->getField($fieldId);
@@ -359,7 +418,7 @@ test('removes a form', function (): void {
     $dbal->shouldReceive('executeStatement')->times(4)->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $service->setDi($di);
@@ -376,7 +435,7 @@ test('removes a field', function (): void {
     $dbal->shouldReceive('executeStatement')->once()->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $service->setDi($di);
@@ -399,7 +458,7 @@ test('checks if form field name exists', function (): void {
     $dbal->shouldReceive('executeQuery')->once()->andReturn($dbalResult);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
 
     $service->setDi($di);
     $result = $service->formFieldNameExists($data);
@@ -415,7 +474,7 @@ test('gets all forms', function (): void {
     $dbal->shouldReceive('executeQuery')->once()->andReturn($dbalResult);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
 
     $service->setDi($di);
     $result = $service->getForms();
@@ -430,15 +489,16 @@ test('duplicates a form', function (): void {
 
     $newFormId = 3;
     $newFieldId = 4;
-    $fields = [
-        'options' => [],
+    $form = [
+        'style' => ['type' => 'default', 'show_title' => '1'],
+        'fields' => [['options' => []]],
     ];
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     /** @var Mockery\Expectation $expectation1 */
-    $expectation1 = $serviceMock->shouldReceive('getFormFields');
-    $expectation1->atLeast()->once();
-    $expectation1->andReturn($fields);
+    $expectation1 = $serviceMock->shouldReceive('getForm');
+    $expectation1->once()->with(1);
+    $expectation1->andReturn($form);
     /** @var Mockery\Expectation $expectation2 */
     $expectation2 = $serviceMock->shouldReceive('addNewForm');
     $expectation2->atLeast()->once();
@@ -468,10 +528,77 @@ test('updates form settings', function (): void {
     $dbal->shouldReceive('update')->once()->andReturn(1);
 
     $di = container();
-    $di['dbal'] = $dbal;
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $service->setDi($di);
     $result = $service->updateFormSettings($data);
     expect($result)->toBeTrue();
+});
+
+test('copying forms keeps structured options and false-like scalar defaults without double encoding', function (): void {
+    [$service] = sqliteFormbuilder();
+    $form = $service->addNewForm(['name' => 'Original']);
+    $service->addNewField(['form_id' => $form, 'type' => 'select', 'name' => 'selection', 'options' => ['Custom label' => '0'], 'default_value' => '0']);
+    $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
+    $field = $service->getForm($copy)['fields'][0];
+    expect($field['options'])->toBe(['Custom label' => '0'])->and($field['default_value'])->toBe('0');
+});
+
+test('field writes reject non-array options before saving', function (mixed $options, string $method): void {
+    $dbal = Mockery::mock(Connection::class);
+    $dbal->shouldNotReceive('insert', 'update');
+    $service = new Service();
+    $di = container();
+    $di['em']->shouldReceive('getConnection')->andReturn($dbal);
+    $service->setDi($di);
+    expect(fn () => $service->{$method}(['id' => 1, 'form_id' => 1, 'type' => 'select', 'options' => $options]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Field options must be an array.');
+})->with(['{"Choice":"1"}', 'text', 1, false, null])->with(['addNewField', 'updateField']);
+
+function sqliteFormbuilder(): array
+{
+    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+    (new Doctrine\ORM\Tools\SchemaTool($em))->createSchema([
+        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\Form::class),
+        $em->getClassMetadata(Box\Mod\Formbuilder\Entity\FormField::class),
+    ]);
+    $service = new Service();
+    $service->setDi(new Pimple\Container(['em' => $em, 'logger' => new Tests\Helpers\TestLogger()]));
+
+    return [$service, $connection];
+}
+
+test('form list counts each linked product and order once', function (): void {
+    [$service, $connection] = sqliteFormbuilder();
+    $form = $service->addNewForm(['name' => 'Linked']);
+    foreach (['product' => 2, 'client_order' => 3] as $table => $rows) {
+        $connection->executeStatement("CREATE TABLE {$table} (id INTEGER PRIMARY KEY, form_id INTEGER)");
+        for ($i = 0; $i < $rows; ++$i) {
+            $connection->insert($table, ['form_id' => $form]);
+        }
+    }
+
+    $row = $service->getForms()[0];
+
+    expect((int) $row['product_count'])->toBe(2)->and((int) $row['order_count'])->toBe(3);
+});
+
+test('copying a form keeps its layout settings', function (): void {
+    [$service] = sqliteFormbuilder();
+    $form = $service->addNewForm(['name' => 'Original', 'type' => 'default', 'show_title' => '1']);
+
+    $copy = $service->duplicateForm(['form_id' => $form, 'name' => 'Copy']);
+
+    expect($service->getForm($copy)['style'])->toBe(['type' => 'default', 'show_title' => '1']);
+});
+
+test('copying a form with an unknown id fails without creating a form', function (): void {
+    [$service, $connection] = sqliteFormbuilder();
+
+    expect(fn () => $service->duplicateForm(['form_id' => 999, 'name' => 'Copy']))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Form was not found');
+
+    expect((int) $connection->fetchOne('SELECT COUNT(*) FROM form'))->toBe(0);
 });

@@ -11,10 +11,15 @@ declare(strict_types=1);
 
 namespace Box\Mod\Support\Repository;
 
+use Box\Mod\Staff\Entity\Admin;
 use Box\Mod\Support\Entity\SupportTicket;
+use Box\Mod\Support\Entity\SupportTicketAssignment;
+use Box\Mod\Support\TicketPriority;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\Doctrine\SqlExpr;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\Doctrine\SqlExpr;
+use FOSSBilling\Core\SortOptions;
 
 class SupportTicketRepository extends EntityRepository
 {
@@ -37,11 +42,12 @@ class SupportTicketRepository extends EntityRepository
      *  - `search`            (string)  LIKE on subject / author_email / author_name
      *  - `date_from`         (string)  created_at lower bound (Y-m-d)
      *  - `date_to`           (string)  created_at upper bound (Y-m-d)
+     *  - `sort`              (string)  sort column: 'id', 'status', 'priority', 'subject', 'created_at' or 'updated_at'
+     *  - `direction`         (string)  sort direction: 'ASC' or 'DESC'
      */
     public function getSearchQueryBuilder(array $data = []): QueryBuilder
     {
-        $qb = $this->createQueryBuilder('t')
-            ->orderBy('t.id', 'DESC');
+        $qb = $this->createQueryBuilder('t');
 
         if (!empty($data['id'])) {
             $qb->andWhere('t.id = :id')
@@ -54,8 +60,14 @@ class SupportTicketRepository extends EntityRepository
         }
 
         if (isset($data['priority']) && $data['priority'] !== '') {
-            $qb->andWhere('t.priority = :priority')
-                ->setParameter('priority', (int) $data['priority']);
+            if (is_numeric($data['priority'])) {
+                $qb->andWhere('t.priority = :priority')
+                    ->setParameter('priority', (int) $data['priority']);
+            } else {
+                [$operator, $number] = TicketPriority::filter((string) $data['priority']);
+                $qb->andWhere('t.priority ' . $operator . ' :priority')
+                    ->setParameter('priority', $number);
+            }
         }
 
         if (!empty($data['client_id'])) {
@@ -70,19 +82,22 @@ class SupportTicketRepository extends EntityRepository
             $qb->andWhere('t.clientId IS NOT NULL');
         }
 
-        if (!empty($data['name'])) {
-            $qb->andWhere('t.authorName LIKE :author_name')
-                ->setParameter('author_name', '%' . $data['name'] . '%');
+        $name = is_string($data['name'] ?? null) ? trim($data['name']) : '';
+        if ($name !== '') {
+            $qb->andWhere('t.authorName LIKE :author_name ESCAPE \'!\'')
+                ->setParameter('author_name', SearchQueryHelper::likeContains($name));
         }
 
-        if (!empty($data['email'])) {
-            $qb->andWhere('t.authorEmail LIKE :author_email')
-                ->setParameter('author_email', '%' . $data['email'] . '%');
+        $email = is_string($data['email'] ?? null) ? trim($data['email']) : '';
+        if ($email !== '') {
+            $qb->andWhere('t.authorEmail LIKE :author_email ESCAPE \'!\'')
+                ->setParameter('author_email', SearchQueryHelper::likeContains($email));
         }
 
-        if (!empty($data['subject'])) {
-            $qb->andWhere('t.subject LIKE :filter_subject')
-                ->setParameter('filter_subject', '%' . $data['subject'] . '%');
+        $subject = is_string($data['subject'] ?? null) ? trim($data['subject']) : '';
+        if ($subject !== '') {
+            $qb->andWhere('t.subject LIKE :filter_subject ESCAPE \'!\'')
+                ->setParameter('filter_subject', SearchQueryHelper::likeContains($subject));
         }
 
         if (!empty($data['order_id'])) {
@@ -92,10 +107,11 @@ class SupportTicketRepository extends EntityRepository
                 ->setParameter('rel_id', (int) $data['order_id']);
         }
 
-        if (!empty($data['content'])) {
+        $content = is_string($data['content'] ?? null) ? trim($data['content']) : '';
+        if ($content !== '') {
             $qb->leftJoin('t.messages', 'filter_m')
-                ->andWhere('filter_m.content LIKE :filter_content')
-                ->setParameter('filter_content', '%' . $data['content'] . '%')
+                ->andWhere('filter_m.content LIKE :filter_content ESCAPE \'!\'')
+                ->setParameter('filter_content', SearchQueryHelper::likeContains($content))
                 ->distinct();
         }
 
@@ -105,27 +121,77 @@ class SupportTicketRepository extends EntityRepository
                 ->setParameter('helpdesk_id', (int) $helpdeskId);
         }
 
-        if (!empty($data['search'])) {
-            if (is_numeric($data['search'])) {
+        $search = is_string($data['search'] ?? null) || is_int($data['search'] ?? null) ? trim((string) $data['search']) : '';
+        if ($search !== '') {
+            if (is_numeric($search)) {
                 $qb->andWhere('t.id = :ticket_id')
-                    ->setParameter('ticket_id', (int) $data['search']);
+                    ->setParameter('ticket_id', (int) $search);
             } else {
-                $search = '%' . $data['search'] . '%';
                 $qb->leftJoin('t.messages', 'search_m')
-                    ->andWhere('(search_m.content LIKE :search OR t.subject LIKE :search OR t.authorEmail LIKE :search OR t.authorName LIKE :search)')
-                    ->setParameter('search', $search)
+                    ->andWhere('(search_m.content LIKE :search ESCAPE \'!\' OR t.subject LIKE :search ESCAPE \'!\' OR t.authorEmail LIKE :search ESCAPE \'!\' OR t.authorName LIKE :search ESCAPE \'!\')')
+                    ->setParameter('search', SearchQueryHelper::likeContains($search))
                     ->distinct();
             }
         }
 
-        if (!empty($data['date_from'])) {
+        // The ticket API documents these filters as accepting any string parsable
+        // by strtotime(), so relative dates keep working; anything unparsable
+        // is ignored instead of throwing.
+        $dateFrom = SearchQueryHelper::parseFlexibleDateTime($data['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('t.createdAt >= :date_from')
-                ->setParameter('date_from', new \DateTime($data['date_from'] . ' 00:00:00'));
+                ->setParameter('date_from', $dateFrom);
         }
 
-        if (!empty($data['date_to'])) {
+        $dateTo = SearchQueryHelper::parseFlexibleDateTime($data['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('t.createdAt <= :date_to')
-                ->setParameter('date_to', new \DateTime($data['date_to'] . ' 23:59:59'));
+                ->setParameter('date_to', $dateTo);
+        }
+
+        $sort = SortOptions::fromArray($data, [
+            'id' => 't.id',
+            'status' => 't.status',
+            'priority' => 't.priority',
+            'subject' => 't.subject',
+            'created_at' => 't.createdAt',
+            'updated_at' => 't.updatedAt',
+        ]);
+
+        // Apply assignment membership in SQL, before ticket filters and pagination.
+        $assigned = $data['assigned_filter'] ?? null;
+        if (is_int($assigned) || $assigned === 'any' || $assigned === 'none') {
+            $assignments = $this->getEntityManager()->createQueryBuilder()
+                ->select('a.ticketId')
+                ->from(SupportTicketAssignment::class, 'a')
+                ->innerJoin(Admin::class, 'ad', 'ON', 'ad.id = a.adminId')
+                ->where("ad.status = 'active'")
+                ->andWhere('ad.systemName IS NULL');
+            if (is_int($assigned)) {
+                $assignments->andWhere('a.adminId = :assigned_admin');
+                $qb->setParameter('assigned_admin', $assigned);
+            }
+            $qb->andWhere('t.id ' . ($assigned === 'none' ? 'NOT IN' : 'IN') . ' (' . $assignments->getDQL() . ')');
+        }
+
+        // Pinned tickets first (staff list): the "With Selected" pin action.
+        // Applies to the default newest-first order; an explicit column sort
+        // wins so the sort headers keep working.
+        $pinned = !empty($data['pinned_first'])
+            ? array_slice(array_values(array_filter(array_map(intval(...), (array) $data['pinned_first']))), 0, 500)
+            : [];
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 't.id') {
+                $qb->addOrderBy('t.id', $sort->direction);
+            }
+        } elseif ($pinned !== []) {
+            $qb->addSelect('(CASE WHEN t.id IN (:pinned_ids) THEN 0 ELSE 1 END) AS HIDDEN pin_first')
+                ->setParameter('pinned_ids', $pinned)
+                ->orderBy('pin_first', \SortDirection::Ascending)
+                ->addOrderBy('t.id', \SortDirection::Descending);
+        } else {
+            $qb->orderBy('t.id', \SortDirection::Descending);
         }
 
         return $qb;
@@ -138,7 +204,7 @@ class SupportTicketRepository extends EntityRepository
     {
         $ticket = $this->find($id);
         if (!$ticket instanceof SupportTicket) {
-            throw new \FOSSBilling\InformationException('Ticket not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Ticket not found');
         }
 
         return $ticket;
@@ -177,7 +243,9 @@ class SupportTicketRepository extends EntityRepository
     {
         $ticket = $this->findOneByClient($clientId, $id);
         if (!$ticket instanceof SupportTicket) {
-            throw new \FOSSBilling\InformationException('Ticket not found');
+            // Coded so a client probing another client's ticket id gets a
+            // 404 rather than a generic error.
+            throw new \FOSSBilling\Core\Exception\InformationException('Ticket not found', [], 404);
         }
 
         return $ticket;
@@ -211,7 +279,7 @@ class SupportTicketRepository extends EntityRepository
     public function findLatest(int $limit = 10): array
     {
         return $this->createQueryBuilder('t')
-            ->orderBy('t.id', 'DESC')
+            ->orderBy('t.id', \SortDirection::Descending)
             ->setMaxResults($limit)
             ->getQuery()
             ->getResult();

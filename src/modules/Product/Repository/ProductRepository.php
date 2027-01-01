@@ -15,6 +15,8 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\ProductCategory;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\SortOptions;
 
 class ProductRepository extends EntityRepository
 {
@@ -35,7 +37,7 @@ class ProductRepository extends EntityRepository
             ->select('p.id, p.title')
             ->where('p.isAddon = :isAddon')
             ->setParameter('isAddon', true)
-            ->orderBy('p.id', 'ASC')
+            ->orderBy('p.id', \SortDirection::Ascending)
             ->getQuery()
             ->getArrayResult();
 
@@ -70,7 +72,17 @@ class ProductRepository extends EntityRepository
                 ->setParameter('type', $data['type']);
         }
 
-        $rows = $qb->orderBy('p.id', 'ASC')
+        if (!empty($data['status'])) {
+            $qb->andWhere('p.status = :status')
+                ->setParameter('status', $data['status']);
+        }
+
+        if (!($data['show_hidden'] ?? true)) {
+            $qb->andWhere('p.hidden = :hidden')
+                ->setParameter('hidden', false);
+        }
+
+        $rows = $qb->orderBy('p.id', \SortDirection::Ascending)
             ->getQuery()
             ->getArrayResult();
 
@@ -88,6 +100,8 @@ class ProductRepository extends EntityRepository
             ->where('p.isAddon = :isAddon')
             ->setParameter('isAddon', false);
 
+        $this->addPricingJoins($qb);
+
         if (!empty($data['type'])) {
             $qb->andWhere('p.type = :type')
                 ->setParameter('type', $data['type']);
@@ -103,12 +117,32 @@ class ProductRepository extends EntityRepository
                 ->setParameter('hidden', false);
         }
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('p.title LIKE :search')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('p.title LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
         }
 
-        return $qb->orderBy('p.priority', 'ASC');
+        $sort = SortOptions::fromArray($data, [
+            'id' => 'p.id',
+            'title' => 'p.title',
+            'slug' => 'p.slug',
+            'status' => 'p.status',
+            'type' => 'p.type',
+            'priority' => 'p.priority',
+            'created_at' => 'p.createdAt',
+            'updated_at' => 'p.updatedAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 'p.id') {
+                $qb->addOrderBy('p.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('p.priority', \SortDirection::Ascending);
+        }
+
+        return $qb;
     }
 
     public function findActiveById(int $id): ?Product
@@ -156,14 +190,20 @@ class ProductRepository extends EntityRepository
      */
     public function findEnabledVisibleByCategoryId(int $categoryId): array
     {
-        return $this->findBy([
-            'isAddon' => false,
-            'status' => 'enabled',
-            'hidden' => false,
-            'productCategory' => $this->getEntityManager()->getReference(ProductCategory::class, $categoryId),
-        ], [
-            'priority' => 'ASC',
-        ]);
+        $qb = $this->createQueryBuilder('p')
+            ->where('p.isAddon = :isAddon')
+            ->andWhere('p.status = :status')
+            ->andWhere('p.hidden = :hidden')
+            ->andWhere('p.productCategory = :category')
+            ->setParameter('isAddon', false)
+            ->setParameter('status', 'enabled')
+            ->setParameter('hidden', false)
+            ->setParameter('category', $this->getEntityManager()->getReference(ProductCategory::class, $categoryId))
+            ->orderBy('p.priority', \SortDirection::Ascending);
+
+        $this->addPricingJoins($qb);
+
+        return $qb->getQuery()->getResult();
     }
 
     /**
@@ -200,7 +240,9 @@ class ProductRepository extends EntityRepository
             ->setParameter('type', 'custom')
             ->setParameter('isAddon', true)
             ->setParameter('ids', $ids)
-            ->orderBy('p.id', 'ASC');
+            ->orderBy('p.id', \SortDirection::Ascending);
+
+        $this->addPricingJoins($qb);
 
         if (!$includeUnavailable) {
             $qb->andWhere('p.active = :active')
@@ -215,6 +257,15 @@ class ProductRepository extends EntityRepository
         }
 
         return $qb->getQuery()->getResult();
+    }
+
+    private function addPricingJoins(QueryBuilder $queryBuilder): void
+    {
+        $queryBuilder
+            ->leftJoin('p.productPayment', 'payment')
+            ->addSelect('payment')
+            ->leftJoin('payment.periods', 'paymentPeriod')
+            ->addSelect('paymentPeriod');
     }
 
     public function decrementStockIfAvailable(int $productId, int $quantity, \DateTimeInterface $updatedAt): int

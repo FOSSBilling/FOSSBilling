@@ -1,7 +1,7 @@
 <?php
 
 declare(strict_types=1);
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
 {
@@ -100,11 +100,8 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
             throw new Registrar_Exception('Premium domains cannot be registered.');
         }
 
-        if (isset($result->CommandResponse->DomainCheckResult['Available']) && $result->CommandResponse->DomainCheckResult['Available'] == 'true') {
-            return true;
-        }
-
-        return false;
+        return isset($result->CommandResponse->DomainCheckResult['Available'])
+            && $result->CommandResponse->DomainCheckResult['Available'] == 'true';
     }
 
     /**
@@ -132,19 +129,19 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
                 $response = $client->request('POST', $callUrl, [
                     'body' => $this->_formatParams($params),
                 ]);
-                $this->getLog()->debug('API REQUEST: ' . $callUrl . '?' . $this->_formatParams($params));
+                $this->getLog()->debug('API REQUEST: ' . $this->redactSecrets($callUrl . '?' . $this->_formatParams($params)));
             } else {
                 $response = $client->request('GET', $callUrl . '?' . $this->_formatParams($params));
-                $this->getLog()->debug('API REQUEST: ' . $callUrl . '?' . $this->_formatParams($params));
+                $this->getLog()->debug('API REQUEST: ' . $this->redactSecrets($callUrl . '?' . $this->_formatParams($params)));
             }
-        } catch (HttpExceptionInterface $error) {
-            $e = new Registrar_Exception("HttpClientException: {$error->getMessage()}.");
-            $this->getLog()->error($e->getMessage());
+            // Responses are lazy: read inside the try so transport and status errors are caught here.
+            $data = $response->getContent();
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $this->redactSecrets($error->getMessage()));
+            $placeholders = [':action:' => $params['Command'], ':type:' => 'Namecheap'];
 
-            throw $e;
+            throw new Registrar_Exception('Failed to :action: with the :type: registrar, check the error logs for further details', $placeholders);
         }
-
-        $data = $response->getContent();
 
         $this->getLog()->info('API RESULT: ' . $data);
 
@@ -245,15 +242,15 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
         foreach (['Registrant', 'Admin', 'Tech', 'AuxBilling'] as $contactType) {
             $c = $domain->getContactRegistrar();
 
-            if ($contactType == 'Admin' && $domain->getContactAdmin()) {
+            if ($contactType == 'Admin' && $domain->getContactAdmin() instanceof Registrar_Domain_Contact) {
                 $c = $domain->getContactAdmin();
             }
 
-            if ($contactType == 'Tech' && $domain->getContactTech()) {
+            if ($contactType == 'Tech' && $domain->getContactTech() instanceof Registrar_Domain_Contact) {
                 $c = $domain->getContactTech();
             }
 
-            if ($contactType == 'AuxBilling' && $domain->getContactBilling()) {
+            if ($contactType == 'AuxBilling' && $domain->getContactBilling() instanceof Registrar_Domain_Contact) {
                 $c = $domain->getContactBilling();
             }
 
@@ -288,11 +285,9 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
         ];
 
         $result = $this->_makeRequest($params);
-        if (isset($result->CommandResponse->DomainTransferCreateResult['Transfer']) && $result->CommandResponse->DomainTransferCreateResult['Transfer'] == 'true') {
-            return true;
-        }
 
-        return false;
+        return isset($result->CommandResponse->DomainTransferCreateResult['Transfer'])
+            && $result->CommandResponse->DomainTransferCreateResult['Transfer'] == 'true';
     }
 
     /**
@@ -391,8 +386,7 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
         $result = $this->_makeRequest($params);
 
         $NsArr = [];
-        $xmlNsList = $result->CommandResponse->DomainDNSGetListResult;
-        foreach ($xmlNsList->Nameserver as $Nameserver) {
+        foreach ($result->CommandResponse->DomainDNSGetListResult->Nameserver ?? [] as $Nameserver) {
             $NsArr[] = $Nameserver;
         }
 
@@ -444,15 +438,15 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
         foreach (['Registrant', 'Admin', 'Tech', 'AuxBilling'] as $contactType) {
             $c = $domain->getContactRegistrar();
 
-            if ($contactType == 'Admin' && $domain->getContactAdmin()) {
+            if ($contactType == 'Admin' && $domain->getContactAdmin() instanceof Registrar_Domain_Contact) {
                 $c = $domain->getContactAdmin();
             }
 
-            if ($contactType == 'Tech' && $domain->getContactTech()) {
+            if ($contactType == 'Tech' && $domain->getContactTech() instanceof Registrar_Domain_Contact) {
                 $c = $domain->getContactTech();
             }
 
-            if ($contactType == 'AuxBilling' && $domain->getContactBilling()) {
+            if ($contactType == 'AuxBilling' && $domain->getContactBilling() instanceof Registrar_Domain_Contact) {
                 $c = $domain->getContactBilling();
             }
 
@@ -558,11 +552,9 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
     }
 
     /**
-     * @return bool
-     *
      * @throws Registrar_Exception
      */
-    public function enablePrivacyProtection(Registrar_Domain $domain)
+    public function enablePrivacyProtection(Registrar_Domain $domain): bool
     {
         $privacyInfo = $this->getPrivacyInfo($domain);
 
@@ -583,11 +575,9 @@ class Registrar_Adapter_Namecheap extends Registrar_AdapterAbstract
     }
 
     /**
-     * @return bool
-     *
      * @throws Registrar_Exception
      */
-    public function disablePrivacyProtection(Registrar_Domain $domain)
+    public function disablePrivacyProtection(Registrar_Domain $domain): bool
     {
         $privacyInfo = $this->getPrivacyInfo($domain);
 

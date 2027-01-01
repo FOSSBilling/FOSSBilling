@@ -12,8 +12,11 @@ declare(strict_types=1);
 namespace Box\Mod\Product\Repository;
 
 use Box\Mod\Product\Entity\PromoRedemption;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\SortOptions;
 
 class PromoRedemptionRepository extends EntityRepository
 {
@@ -49,7 +52,7 @@ class PromoRedemptionRepository extends EntityRepository
     public function findInvoiceSummary(int $invoiceId): ?array
     {
         $row = $this->getEntityManager()->getConnection()->fetchAssociative(
-            'SELECT id, serie_nr, status, created_at FROM invoice WHERE id = :id',
+            'SELECT id, serie, nr, status, created_at FROM invoice WHERE id = :id',
             ['id' => $invoiceId],
         );
 
@@ -60,7 +63,7 @@ class PromoRedemptionRepository extends EntityRepository
     {
         $qb = $this->createQueryBuilder('pr');
 
-        if (!empty($data['promo_id'])) {
+        if (array_key_exists('promo_id', $data)) {
             $qb->andWhere('IDENTITY(pr.promo) = :promoId')
                 ->setParameter('promoId', $data['promo_id']);
         }
@@ -75,6 +78,11 @@ class PromoRedemptionRepository extends EntityRepository
                 ->setParameter('clientOrderId', $data['client_order_id']);
         }
 
+        if (!empty($data['invoice_id'])) {
+            $qb->andWhere('pr.invoiceId = :invoiceId')
+                ->setParameter('invoiceId', $data['invoice_id']);
+        }
+
         if (!empty($data['phase'])) {
             $qb->andWhere('pr.phase = :phase')
                 ->setParameter('phase', $data['phase']);
@@ -85,7 +93,24 @@ class PromoRedemptionRepository extends EntityRepository
                 ->setParameter('status', $data['status']);
         }
 
-        $qb->orderBy('pr.id', 'DESC');
+        $sort = SortOptions::fromArray($data, [
+            'id' => 'pr.id',
+            'phase' => 'pr.phase',
+            'status' => 'pr.status',
+            'discount_amount' => 'pr.discountAmount',
+            'committed_at' => 'pr.committedAt',
+            'released_at' => 'pr.releasedAt',
+            'created_at' => 'pr.createdAt',
+            'updated_at' => 'pr.updatedAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 'pr.id') {
+                $qb->addOrderBy('pr.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('pr.id', \SortDirection::Descending);
+        }
 
         return $qb;
     }
@@ -108,12 +133,83 @@ class PromoRedemptionRepository extends EntityRepository
         return $count > 0;
     }
 
+    /**
+     * Locking variant of clientHasActiveCheckoutApplication(), for use inside the checkout
+     * transaction. Redemption rows are insert-only, so a plain COUNT cannot serialize concurrent
+     * checkouts against each other: lock the client row as the mutex instead, then re-read.
+     *
+     * Must be called within a transaction, held until the checkout's redemption rows are written.
+     */
+    public function clientHasActiveCheckoutApplicationForUpdate(int $promoId, int $clientId): bool
+    {
+        $connection = $this->getEntityManager()->getConnection();
+
+        if (!$connection->isTransactionActive()) {
+            throw new \FOSSBilling\Core\Exception\BaseException('Promo redemption cannot be locked outside of a transaction.');
+        }
+
+        $platform = $connection->getDatabasePlatform();
+
+        if ($platform instanceof SQLitePlatform) {
+            // SQLite has no SELECT ... FOR UPDATE, and a deferred transaction takes no lock at
+            // all until the first write. Two concurrent checkouts could otherwise both pass the
+            // read below under a shared lock before either takes a write lock. This no-op UPDATE
+            // changes no values but forces lock escalation immediately, so only one checkout can
+            // be mid-check at a time; the loser fails outright on the busy connection and rolls
+            // back instead of double-redeeming.
+            $connection->executeStatement(
+                'UPDATE client SET updated_at = updated_at WHERE id = :client_id',
+                ['client_id' => $clientId]
+            );
+        }
+
+        // The mutex: every checkout for this client collides here, checkouts for other clients
+        // do not.
+        $connection->fetchOne(
+            'SELECT id FROM client WHERE id = :client_id' . RowLock::suffix($connection),
+            ['client_id' => $clientId]
+        );
+
+        $count = (int) $connection->fetchOne(
+            'SELECT COUNT(pr.id) FROM promo_redemption pr'
+            . ' WHERE pr.promo_id = :promo_id AND pr.client_id = :client_id'
+            . ' AND pr.phase = :phase AND pr.status IN (:statuses)' . RowLock::aggregateSuffix($connection),
+            [
+                'promo_id' => $promoId,
+                'client_id' => $clientId,
+                'phase' => PromoRedemption::PHASE_CHECKOUT,
+                'statuses' => [PromoRedemption::STATUS_RESERVED, PromoRedemption::STATUS_COMMITTED],
+            ],
+            ['statuses' => \Doctrine\DBAL\ArrayParameterType::STRING]
+        );
+
+        return $count > 0;
+    }
+
     public function countByPromoId(int $promoId): int
     {
         return (int) $this->createQueryBuilder('pr')
             ->select('COUNT(pr.id)')
             ->where('IDENTITY(pr.promo) = :promoId')
             ->setParameter('promoId', $promoId)
+            ->getQuery()
+            ->getSingleScalarResult();
+    }
+
+    /**
+     * Sum of non-released recurring-promo discounts recorded against one invoice.
+     */
+    public function sumRecurringDiscountForInvoice(int $invoiceId): float
+    {
+        return (float) $this->createQueryBuilder('pr')
+            ->select('COALESCE(SUM(pr.discountAmount), 0)')
+            ->join('pr.promo', 'p')
+            ->where('pr.invoiceId = :id')
+            ->andWhere('pr.status <> :released')
+            ->andWhere('p.recurring = :recurring')
+            ->setParameter('id', $invoiceId)
+            ->setParameter('released', PromoRedemption::STATUS_RELEASED)
+            ->setParameter('recurring', true)
             ->getQuery()
             ->getSingleScalarResult();
     }

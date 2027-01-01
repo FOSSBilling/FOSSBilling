@@ -14,6 +14,8 @@ namespace Box\Mod\Invoice\Repository;
 use Box\Mod\Invoice\Entity\Subscription;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\SortOptions;
 
 class SubscriptionRepository extends EntityRepository
 {
@@ -43,7 +45,8 @@ class SubscriptionRepository extends EntityRepository
      * Build a QueryBuilder for subscription searches/listings.
      *
      * @param array $data optional filters: search, id, sid, status, gateway_id,
-     *                    client_id, currency, invoice_id, date_from, date_to
+     *                    client_id, currency, invoice_id, date_from, date_to,
+     *                    sort, direction
      */
     public function getSearchQueryBuilder(array $data = []): QueryBuilder
     {
@@ -77,20 +80,30 @@ class SubscriptionRepository extends EntityRepository
         }
 
         $dateFrom = $data['date_from'] ?? null;
-        if ($dateFrom) {
-            $timestamp = ctype_digit((string) $dateFrom) ? (int) $dateFrom : strtotime($dateFrom . ' 00:00:00');
-            $qb->andWhere('s.createdAt >= :date_from')->setParameter('date_from', date('Y-m-d H:i:s', $timestamp));
+        $from = null;
+        if (is_int($dateFrom) || (is_string($dateFrom) && ctype_digit(trim($dateFrom)))) {
+            $from = (new \DateTimeImmutable())->setTimestamp((int) $dateFrom);
+        } elseif (is_string($dateFrom)) {
+            $from = SearchQueryHelper::parseDate(trim($dateFrom), '00:00:00');
+        }
+        if ($from !== null) {
+            $qb->andWhere('s.createdAt >= :date_from')->setParameter('date_from', $from->format('Y-m-d H:i:s'));
         }
 
         $dateTo = $data['date_to'] ?? null;
-        if ($dateTo) {
-            $timestamp = ctype_digit((string) $dateTo) ? (int) $dateTo : strtotime($dateTo . ' 23:59:59');
-            $qb->andWhere('s.createdAt <= :date_to')->setParameter('date_to', date('Y-m-d H:i:s', $timestamp));
+        $to = null;
+        if (is_int($dateTo) || (is_string($dateTo) && ctype_digit(trim($dateTo)))) {
+            $to = (new \DateTimeImmutable())->setTimestamp((int) $dateTo);
+        } elseif (is_string($dateTo)) {
+            $to = SearchQueryHelper::parseDate(trim($dateTo), '23:59:59');
+        }
+        if ($to !== null) {
+            $qb->andWhere('s.createdAt <= :date_to')->setParameter('date_to', $to->format('Y-m-d H:i:s'));
         }
 
         $search = $data['search'] ?? null;
         if ($search) {
-            $qb->andWhere('s.sid = :search OR s.id = :search_id')
+            $qb->andWhere('(s.sid = :search OR s.id = :search_id)')
                 ->setParameter('search', $search)
                 ->setParameter('search_id', (int) $search);
         }
@@ -105,7 +118,24 @@ class SubscriptionRepository extends EntityRepository
             $qb->andWhere('s.sid = :sid')->setParameter('sid', $sid);
         }
 
-        $qb->orderBy('s.id', 'DESC');
+        $sort = SortOptions::fromArray($data, [
+            'id' => 's.id',
+            'sid' => 's.sid',
+            'status' => 's.status',
+            'currency' => 's.currency',
+            'period' => 's.period',
+            'amount' => 's.amount',
+            'created_at' => 's.createdAt',
+            'updated_at' => 's.updatedAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 's.id') {
+                $qb->addOrderBy('s.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('s.id', \SortDirection::Descending);
+        }
 
         return $qb;
     }

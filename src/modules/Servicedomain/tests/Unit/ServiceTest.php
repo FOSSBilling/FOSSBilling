@@ -25,6 +25,7 @@ use Doctrine\ORM\QueryBuilder;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
+use function Tests\Helpers\cryptMock;
 use function Tests\Helpers\setEntityId;
 
 class ServicedomainServiceSyncProbe extends Service
@@ -61,7 +62,7 @@ test('gets cart product title', function (array $data, string $expected): void {
             'register_tld' => '.com',
             'register_sld' => 'example',
         ],
-        'Domain example.com registration',
+        'Domain registration (example.com)',
     ],
     [
         [
@@ -69,7 +70,23 @@ test('gets cart product title', function (array $data, string $expected): void {
             'transfer_tld' => '.com',
             'transfer_sld' => 'example',
         ],
-        'Domain example.com transfer',
+        'Domain transfer (example.com)',
+    ],
+    [
+        [
+            'action' => 'owndomain',
+            'owndomain_tld' => '.com',
+            'owndomain_sld' => 'example',
+        ],
+        'Domain (example.com)',
+    ],
+    [
+        [
+            'action' => 'owndomain',
+            'owndomain_tld' => '.' . str_repeat('a', 230),
+            'owndomain_sld' => 'example',
+        ],
+        'Example.com Registration',
     ],
     [
         [],
@@ -77,9 +94,53 @@ test('gets cart product title', function (array $data, string $expected): void {
     ],
 ]);
 
+test('generates order title with domain name', function (array $config, ?string $expected): void {
+    $service = new Service();
+
+    expect($service->generateOrderTitle($config))->toBe($expected);
+})->with([
+    [
+        ['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com'],
+        'Domain registration (example.com)',
+    ],
+    [
+        ['action' => 'transfer', 'transfer_sld' => 'example', 'transfer_tld' => '.com'],
+        'Domain transfer (example.com)',
+    ],
+    [
+        ['action' => 'owndomain', 'owndomain_sld' => 'example', 'owndomain_tld' => '.com'],
+        'Domain (example.com)',
+    ],
+    [
+        ['action' => 'owndomain', 'domain' => ['owndomain_sld' => 'example', 'owndomain_tld' => '.com']],
+        'Domain (example.com)',
+    ],
+    [
+        ['action' => 'owndomain', 'owndomain_sld' => 'example', 'owndomain_tld' => '.' . str_repeat('a', 230)],
+        null,
+    ],
+    [
+        ['action' => 'register'],
+        null,
+    ],
+]);
+
+test('gets renewal title with domain name', function (): void {
+    $service = new Service();
+
+    expect($service->getRenewalTitle(['action' => 'register', 'register_sld' => 'example', 'register_tld' => '.com']))
+        ->toBe('Domain renewal (example.com)');
+    expect($service->getRenewalTitle(['action' => 'transfer', 'transfer_sld' => 'example', 'transfer_tld' => '.com']))
+        ->toBe('Domain renewal (example.com)');
+    expect($service->getRenewalTitle(['action' => 'register']))
+        ->toBeNull();
+    expect($service->getRenewalTitle(['action' => 'owndomain', 'owndomain_sld' => 'example', 'owndomain_tld' => '.' . str_repeat('a', 230)]))
+        ->toBeNull();
+});
+
 test('throws exception for invalid order data action', function (): void {
     $service = new Service();
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')
         ->atLeast()->once();
 
@@ -92,12 +153,30 @@ test('throws exception for invalid order data action', function (): void {
     ];
 
     expect(fn () => $service->validateOrderData($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+});
+
+test('validateOrderData accepts an optional product argument', function (): void {
+    $service = new Service();
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
+    $validatorMock->shouldReceive('checkRequiredParamsForArray')
+        ->atLeast()->once();
+
+    $di = container();
+    $di['validator'] = $validatorMock;
+    $service->setDi($di);
+
+    $data = [
+        'action' => 'NonExistingAction',
+    ];
+
+    expect(fn () => $service->validateOrderData($data, new Box\Mod\Product\Entity\Product()))
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('throws exception for transfer order data with invalid tld', function (array $data, array $isSldValidArr, array $tldFindOneByTldArr, array $canBeTransferred): void {
     $service = new Service();
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->{$isSldValidArr['called']}()
         ->andReturn($isSldValidArr['returns']);
@@ -117,7 +196,7 @@ test('throws exception for transfer order data with invalid tld', function (arra
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->validateOrderData($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 })->with(function () {
     $tldModel = new Tld();
     $tldModel->setTld('.com');
@@ -162,7 +241,7 @@ test('throws exception when a tld requires a transfer code and none is provided'
         $data['transfer_code'] = $transferCode;
     }
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')->atLeast()->once()->andReturn(true);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')->zeroOrMoreTimes();
 
@@ -175,7 +254,7 @@ test('throws exception when a tld requires a transfer code and none is provided'
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->validateOrderData($data))
-        ->toThrow(FOSSBilling\InformationException::class, 'A transfer code (EPP/auth code) is required to transfer example.com');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'A transfer code (EPP/auth code) is required to transfer example.com');
 })->with([
     'missing entirely' => [null],
     'blank string' => [''],
@@ -197,7 +276,7 @@ test('accepts a transfer order data when the transfer code requirement is satisf
         $data['transfer_code'] = $transferCode;
     }
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')->atLeast()->once()->andReturn(true);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')->zeroOrMoreTimes();
 
@@ -219,7 +298,7 @@ test('accepts a transfer order data when the transfer code requirement is satisf
 
 test('throws exception for register order data with invalid tld', function (array $data, array $isSldValidArr, array $tldFindOneByTldArr, array $isDomainAvailable): void {
     $service = new Service();
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->{$isSldValidArr['called']}()
         ->andReturn($isSldValidArr['returns']);
@@ -239,7 +318,7 @@ test('throws exception for register order data with invalid tld', function (arra
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->validateOrderData($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 })->with(function () {
     $tldModel = new Tld();
     $tldModel->setTld('.com');
@@ -297,7 +376,7 @@ test('rejects a registration period outside the tld allowed periods list', funct
         'register_tld' => '.com',
     ];
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')->atLeast()->once()->andReturn(true);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')->zeroOrMoreTimes();
 
@@ -309,7 +388,7 @@ test('rejects a registration period outside the tld allowed periods list', funct
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->validateOrderData($data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('accepts a registration period within the tld allowed periods list', function (): void {
@@ -326,7 +405,7 @@ test('accepts a registration period within the tld allowed periods list', functi
         'register_tld' => '.com',
     ];
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')->atLeast()->once()->andReturn(true);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')->zeroOrMoreTimes();
 
@@ -344,7 +423,7 @@ test('accepts a registration period within the tld allowed periods list', functi
 });
 
 test('rejects a crafted order for an inactive tld before contacting the registrar', function (string $action): void {
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')->atLeast()->once();
     $validatorMock->shouldReceive('isSldValid')->once()->andReturnTrue();
 
@@ -367,7 +446,7 @@ test('rejects a crafted order for an inactive tld before contacting the registra
         : ['action' => 'transfer', 'transfer_sld' => 'example', 'transfer_tld' => '.com'];
 
     expect(fn () => $service->validateOrderData($data))
-        ->toThrow(FOSSBilling\InformationException::class, 'TLD is not active');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'TLD is not active');
 })->with(['register', 'transfer']);
 
 test('creates action', function (int|string $registerYears): void {
@@ -487,15 +566,28 @@ test('throws exception when creating action with missing nameservers', function 
     $order = createEntity(Order::class, ['client_id' => 1]);
 
     expect(fn () => $serviceMock->action_create($order))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('activates action', function (string $action, string $registerDomainCalled, string $transferDomainCalled): void {
+test('activates action', function (string $action, string $registerDomainCalled, string $transferDomainCalled, bool $retry): void {
     $service = new Service();
 
     $domainModel = new ServiceDomain();
     $domainModel->setRegistrar(new TldRegistrar());
     $domainModel->setAction($action);
+    $domainModel->setClientId(1);
+    $domainModel->setContactFirstName('Old');
+    $domainModel->setContactLastName('Contact');
+    $domainModel->setContactEmail('old@example.test');
+    $domainModel->setContactCompany('Old Co');
+    $domainModel->setContactAddress1('Old street');
+    $domainModel->setContactAddress2('Suite 1');
+    $domainModel->setContactCountry('US');
+    $domainModel->setContactCity('Old city');
+    $domainModel->setContactState('Old state');
+    $domainModel->setContactPostcode('10001');
+    $domainModel->setContactPhoneCc('44');
+    $domainModel->setContactPhone('02079460000');
 
     $orderServiceMock = Mockery::mock(OrderService::class);
     $orderServiceMock->shouldReceive('getOrderService')
@@ -511,21 +603,58 @@ test('activates action', function (string $action, string $registerDomainCalled,
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('_getD')
         ->atLeast()->once()
-        ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
+        ->andReturnUsing(function (ServiceDomain $domain) use ($registrarAdapterMock, $retry): array {
+            expect($domain->getContactFirstName())->toBe($retry ? 'Corrected' : 'Old')
+                ->and($domain->getContactLastName())->toBe($retry ? 'Person' : 'Contact')
+                ->and($domain->getContactEmail())->toBe($retry ? 'corrected@example.test' : 'old@example.test')
+                ->and($domain->getContactCompany())->toBe($retry ? 'Corrected Co' : 'Old Co')
+                ->and($domain->getContactAddress1())->toBe($retry ? 'Corrected street' : 'Old street')
+                ->and($domain->getContactAddress2())->toBe($retry ? 'Suite 2' : 'Suite 1')
+                ->and($domain->getContactCountry())->toBe($retry ? 'IE' : 'US')
+                ->and($domain->getContactCity())->toBe($retry ? 'Corrected city' : 'Old city')
+                ->and($domain->getContactState())->toBe($retry ? 'Corrected state' : 'Old state')
+                ->and($domain->getContactPostcode())->toBe($retry ? 'D02 X123' : '10001')
+                ->and($domain->getContactPhoneCc())->toBe($retry ? '353' : '44')
+                ->and($domain->getContactPhone())->toBe($retry ? '15550100' : '02079460000');
+
+            return [new Registrar_Domain(), $registrarAdapterMock];
+        });
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once()
         ->andReturn(null);
 
     $di = container();
+    if ($retry) {
+        $client = (new Box\Mod\Client\Entity\Client())
+            ->setFirstName('Corrected')
+            ->setLastName('Person')
+            ->setEmail('corrected@example.test')
+            ->setCompany('Corrected Co')
+            ->setAddress1('Corrected street')
+            ->setAddress2('Suite 2')
+            ->setCountry('IE')
+            ->setCity('Corrected city')
+            ->setState('Corrected state')
+            ->setPostcode('D02 X123')
+            ->setPhoneCc('353')
+            ->setPhone('15550100');
+        $clientRepository = Mockery::mock(Doctrine\ORM\EntityRepository::class);
+        $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+        $di['em']->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    } else {
+        $di['em']->shouldNotReceive('getRepository');
+    }
     $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
     $serviceMock->setDi($di);
 
-    $order = createEntity(Order::class, ['client_id' => 1]);
+    $order = createEntity(Order::class, ['client_id' => 1, 'status' => $retry ? Order::STATUS_FAILED_SETUP : Order::STATUS_PENDING_SETUP]);
     $result = $serviceMock->action_activate($order);
     expect($result)->toBeInstanceOf(ServiceDomain::class);
 })->with([
-    ['register', 'atLeast', 'never'],
-    ['transfer', 'never', 'atLeast'],
+    ['register', 'atLeast', 'never', false],
+    ['register', 'atLeast', 'never', true],
+    ['transfer', 'never', 'atLeast', false],
+    ['transfer', 'never', 'atLeast', true],
 ]);
 
 test('throws exception when activating without order service', function (): void {
@@ -542,7 +671,7 @@ test('throws exception when activating without order service', function (): void
     $order = createEntity(Order::class, ['client_id' => 1]);
 
     expect(fn (): ServiceDomain => $service->action_activate($order))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('renews action', function (): void {
@@ -567,14 +696,51 @@ test('renews action', function (): void {
     $serviceMock->shouldReceive('syncWhois')
         ->atLeast()->once();
 
+    $productServiceMock = Mockery::mock(Box\Mod\Product\Service::class);
+    $productServiceMock->shouldReceive('getDomainRenewalYears')->once()->andReturnNull();
+
     $di = container();
-    $di['mod_service'] = $di->protect(fn ($name) => $orderServiceMock);
+    $di['mod_service'] = $di->protect(fn ($name) => $name === 'Product' ? $productServiceMock : $orderServiceMock);
     $serviceMock->setDi($di);
 
     $order = createEntity(Order::class, ['client_id' => 1]);
     $result = $serviceMock->action_renew($order);
 
     expect($result)->toBeTrue();
+});
+
+test('renews a domain for the years of its order', function (): void {
+    $domainModel = new ServiceDomain();
+    $domainModel->setRegistrar(new TldRegistrar());
+    $domainModel->setAction('register');
+    $domainModel->setPeriod(1);
+
+    $orderServiceMock = Mockery::mock(OrderService::class);
+    $orderServiceMock->shouldReceive('getOrderService')->andReturn($domainModel);
+
+    $productServiceMock = Mockery::mock(Box\Mod\Product\Service::class);
+    $productServiceMock->shouldReceive('getDomainRenewalYears')->once()->andReturn(2);
+
+    $registrarAdapterMock = Mockery::mock('Registrar_Adapter_Custom');
+    $registrarAdapterMock->shouldReceive('renewDomain')->once();
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('_getD')->once()->andReturnUsing(function (ServiceDomain $model) use ($registrarAdapterMock): array {
+        expect($model->getPeriod())->toBe(2);
+
+        return [(new Registrar_Domain())->setRegistrationPeriod($model->getPeriod()), $registrarAdapterMock];
+    });
+    $serviceMock->shouldReceive('syncWhois')->once();
+
+    $di = container();
+    $di['em']->shouldReceive('flush')->once();
+    $di['mod_service'] = $di->protect(fn ($name) => $name === 'Product' ? $productServiceMock : $orderServiceMock);
+    $serviceMock->setDi($di);
+
+    $order = createEntity(Order::class, ['client_id' => 1, 'period' => '2Y']);
+
+    expect($serviceMock->action_renew($order))->toBeTrue()
+        ->and($domainModel->getPeriod())->toBe(2);
 });
 
 test('throws exception when renewing without order service', function (): void {
@@ -591,7 +757,7 @@ test('throws exception when renewing without order service', function (): void {
     $order = createEntity(Order::class, ['id' => 1, 'client_id' => 1]);
 
     expect(fn (): bool => $service->action_renew($order))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('suspends action', function (): void {
@@ -653,7 +819,7 @@ test('throws exception when canceling without order service', function (): void 
     $order = createEntity(Order::class, ['id' => 1, 'client_id' => 1]);
 
     expect(fn (): bool => $service->action_cancel($order))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('uncancels action', function (): void {
@@ -733,7 +899,7 @@ test('throws exception when updating nameservers with missing ns1 or ns2', funct
     $serviceDomainModel = new ServiceDomain();
 
     expect(fn (): bool => $service->updateNameservers($serviceDomainModel, $data))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 })->with([
     [['ns2' => 'ns2.example.com']],
     [['ns1' => 'ns1.example.com']],
@@ -750,7 +916,7 @@ test('updates contacts', function (): void {
         ->atLeast()->once()
         ->andReturn([new Registrar_Domain(), $registrarAdapterMock]);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('checkRequiredParamsForArray')
         ->zeroOrMoreTimes();
 
@@ -918,7 +1084,7 @@ test('checks if domain can be transferred', function (): void {
 test('throws exception when checking transfer with empty sld', function (): void {
     $service = new Service();
     expect(fn () => $service->canBeTransferred(new Tld(), ''))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('throws exception when checking transfer not allowed', function (): void {
@@ -927,7 +1093,9 @@ test('throws exception when checking transfer not allowed', function (): void {
     $tldModel->setAllowTransfer(false);
 
     expect(fn () => $service->canBeTransferred($tldModel, 'example'))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(function (FOSSBilling\Core\Exception\InformationException $e): void {
+            expect($e->getCode())->toBe(403);
+        });
 });
 
 test('throws registrar not found when checking transfer without registrar', function (): void {
@@ -937,7 +1105,7 @@ test('throws registrar not found when checking transfer without registrar', func
     $tldModel->setTld('.com');
 
     expect(fn () => $service->canBeTransferred($tldModel, 'example'))
-        ->toThrow(FOSSBilling\Exception::class, 'Registrar not found');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Registrar not found');
 });
 
 test('checks if domain is available', function (): void {
@@ -956,7 +1124,7 @@ test('checks if domain is available', function (): void {
     $tldRegistrar = new TldRegistrar();
     setEntityId($tldRegistrar, 1);
 
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(true);
@@ -980,12 +1148,12 @@ test('throws exception when checking availability with empty sld', function (): 
     $tldModel = new Tld();
 
     expect(fn () => $service->isDomainAvailable($tldModel, ''))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('throws exception when checking availability with invalid sld', function (): void {
     $service = new Service();
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(false);
@@ -997,12 +1165,12 @@ test('throws exception when checking availability with invalid sld', function ()
     $tldModel = new Tld();
 
     expect(fn () => $service->isDomainAvailable($tldModel, 'example'))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('throws exception when checking availability not allowed to register', function (): void {
     $service = new Service();
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class);
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class);
     $validatorMock->shouldReceive('isSldValid')
         ->atLeast()->once()
         ->andReturn(true);
@@ -1015,12 +1183,14 @@ test('throws exception when checking availability not allowed to register', func
     $model->setAllowRegister(false);
 
     expect(fn () => $service->isDomainAvailable($model, 'example'))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(function (FOSSBilling\Core\Exception\InformationException $e): void {
+            expect($e->getCode())->toBe(403);
+        });
 });
 
-test('syncs expiration date from the registrar', function (): void {
+test('serializes the registrar expiration in the legacy format', function (int|string $timestamp): void {
     $whois = new Registrar_Domain();
-    $whois->setExpirationTime((new DateTime('2030-06-15 00:00:00', new DateTimeZone('UTC')))->getTimestamp());
+    $whois->setExpirationTime($timestamp);
 
     $adapter = Mockery::mock(Registrar_Adapter_Custom::class);
     $adapter->shouldReceive('getDomainDetails')
@@ -1039,8 +1209,16 @@ test('syncs expiration date from the registrar', function (): void {
 
     $service->syncExpirationDate($model);
 
-    expect($model->getExpiresAt()?->format('Y-m-d H:i:s'))->toBe('2030-06-15 00:00:00');
-});
+    expect($model->getExpiresAt()?->getTimestamp())->toBe((int) $timestamp)
+        ->and($service->toApiArray($model))->toMatchArray([
+            'registered_at' => null,
+            'expires_at' => '2030-06-15 00:00:00',
+            'synced_at' => null,
+        ]);
+})->with([
+    'Unix seconds' => [(new DateTimeImmutable('2030-06-15T00:00:00Z'))->getTimestamp()],
+    'numeric string from registrar' => [(string) (new DateTimeImmutable('2030-06-15T00:00:00Z'))->getTimestamp()],
+]);
 
 test('preserves the existing expiration date when the registrar has none', function (): void {
     $whois = new Registrar_Domain();
@@ -1056,7 +1234,7 @@ test('preserves the existing expiration date when the registrar has none', funct
         ->andReturn([new Registrar_Domain(), $adapter]);
 
     $model = new ServiceDomain();
-    $model->setExpiresAt(new DateTime('2030-06-15 00:00:00', new DateTimeZone('UTC')));
+    $model->setExpiresAt(new DateTimeImmutable('2030-06-15 00:00:00', new DateTimeZone('UTC')));
 
     $di = container();
     $service->setDi($di);
@@ -1143,7 +1321,7 @@ test('throws when synchronizing a domain without an order', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->synchronizeDomain($model))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('converts to api array', function (?Box\Mod\Staff\Entity\Admin $identity, string $dbLoadCalled): void {
@@ -1159,9 +1337,9 @@ test('converts to api array', function (?Box\Mod\Staff\Entity\Admin $identity, s
     $model->setPeriod(1);
     $model->setPrivacy(true);
     $model->setLocked(true);
-    $model->setRegisteredAt(new DateTime(date('Y-m-d H:i:s')));
-    $model->setExpiresAt(new DateTime(date('Y-m-d H:i:s')));
-    $model->setSyncedAt(new DateTime(date('Y-m-d H:i:s')));
+    $model->setRegisteredAt(new DateTimeImmutable(date('Y-m-d H:i:s')));
+    $model->setExpiresAt(new DateTimeImmutable(date('Y-m-d H:i:s')));
+    $model->setSyncedAt(new DateTimeImmutable(date('Y-m-d H:i:s')));
 
     $model->setContactFirstName('first_name');
     $model->setContactLastName('last_name');
@@ -1267,23 +1445,18 @@ test('converts admin domain to api array without a registrar', function (): void
     expect($result['registrar'])->toBeNull();
 });
 
-test('handles on before admin cron run event', function (): void {
-    $service = new Service();
-    $di = container();
-    $serviceMock = Mockery::mock(Service::class);
+test('syncs domain expiration dates before admin cron through a typed event listener', function (): void {
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('batchSyncExpirationDates')
-        ->atLeast()->once()
+        ->once()
         ->andReturn(true);
-    $di['mod_service'] = $di->protect(fn ($serviceName): Mockery\MockInterface => $serviceMock);
+    $serviceMock->shouldReceive('migrateConfigSecrets')->with(true)->once();
+    $dispatcher = new FOSSBilling\Core\Events\EventDispatcher(
+        static fn (): array => ['servicedomain'],
+        static fn (string $module): object => $serviceMock,
+    );
 
-    $boxEventMock = Mockery::mock('\Box_Event');
-    $boxEventMock->shouldReceive('getDi')
-        ->atLeast()->once()
-        ->andReturn($di);
-
-    $result = $service->onBeforeAdminCronRun($boxEventMock);
-
-    expect($result)->toBeTrue();
+    $dispatcher->dispatch(new Box\Mod\Cron\Event\BeforeAdminCronRunEvent());
 });
 
 test('batch syncs expiration dates', function (): void {
@@ -1318,22 +1491,50 @@ test('batch syncs expiration dates', function (): void {
     expect($result)->toBeTrue();
 });
 
-test('does not advance the last sync marker when a domain sync fails', function (): void {
+test('handles domain sync failures without blocking other domains', function (Throwable $failure): void {
+    $retryAfterFailure = $failure instanceof Error;
+    $failedDomain = new ServiceDomain();
+    $healthyDomain = new ServiceDomain();
+    $attempts = 0;
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
     $serviceMock->shouldReceive('syncExpirationDate')
-        ->atLeast()->once()
-        ->andThrow(new Exception('registrar unavailable'));
+        ->times($retryAfterFailure ? 2 : 1)
+        ->with($failedDomain)
+        ->andReturnUsing(static function () use (&$attempts, $failure): void {
+            if (++$attempts === 1) {
+                throw $failure;
+            }
+        });
+    $serviceMock->shouldReceive('syncExpirationDate')
+        ->times($retryAfterFailure ? 2 : 1)
+        ->with($healthyDomain);
 
+    $previousClient = Sentry\SentrySdk::getGlobalScope()->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
+    if ($failure instanceof Error) {
+        $client->shouldReceive('captureException')->once()->with($failure, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
+    } else {
+        $client->shouldNotReceive('captureException');
+    }
+
+    $lastSync = null;
     $systemServiceMock = Mockery::mock(SystemService::class);
     $systemServiceMock->shouldReceive('getParamValue')
-        ->atLeast()->once()
-        ->andReturn(null);
+        ->times(3)
+        ->andReturnUsing(static function () use (&$lastSync): ?string {
+            return $lastSync;
+        });
     $systemServiceMock->shouldReceive('setParamValue')
-        ->never();
+        ->once()
+        ->with('servicedomain_last_sync', Mockery::type('string'))
+        ->andReturnUsing(static function (string $key, string $value) use (&$lastSync): bool {
+            $lastSync = $value;
 
-    $domainModel = new ServiceDomain();
+            return true;
+        });
+
     $domainRepo = Mockery::mock(DomainRepository::class);
-    $domainRepo->shouldReceive('findAll')->andReturn([$domainModel]);
+    $domainRepo->shouldReceive('findAll')->times($retryAfterFailure ? 2 : 1)->andReturn([$failedDomain, $healthyDomain]);
     $domainRepo->shouldIgnoreMissing();
 
     $emMock = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
@@ -1345,9 +1546,50 @@ test('does not advance the last sync marker when a domain sync fails', function 
     $di['logger'] = new Tests\Helpers\TestLogger();
     $serviceMock->setDi($di);
 
-    $result = $serviceMock->batchSyncExpirationDates();
+    Sentry\SentrySdk::getGlobalScope()->setClient($client);
 
-    expect($result)->toBeTrue();
+    try {
+        $firstResult = $serviceMock->batchSyncExpirationDates();
+        expect($lastSync === null)->toBe($retryAfterFailure);
+
+        $secondResult = $serviceMock->batchSyncExpirationDates();
+        expect($lastSync)->not->toBeNull();
+
+        $thirdResult = $serviceMock->batchSyncExpirationDates();
+    } finally {
+        Sentry\SentrySdk::getGlobalScope()->setClient($previousClient);
+    }
+
+    expect($firstResult)->toBeTrue()
+        ->and($secondResult)->toBe($retryAfterFailure)
+        ->and($thirdResult)->toBeFalse();
+})->with([
+    'registrar exception' => [new Exception('registrar unavailable')],
+    'adapter type error' => [new TypeError('broken registrar adapter')],
+]);
+
+test('a domain sync programming error does not interrupt the before cron event', function (): void {
+    $failure = new TypeError('domain sync setup failed');
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('batchSyncExpirationDates')->once()->andThrow($failure);
+    $logger = new Tests\Helpers\TestLogger();
+    $di = container();
+    $di['logger'] = $logger;
+    $service->setDi($di);
+
+    $previousClient = Sentry\SentrySdk::getGlobalScope()->getClient();
+    $client = Mockery::mock(Sentry\ClientInterface::class);
+    $client->shouldReceive('captureException')->once()->with($failure, Mockery::type(Sentry\State\IsolationScope::class), null)->andReturn(null);
+    Sentry\SentrySdk::getGlobalScope()->setClient($client);
+
+    try {
+        $service->syncExpirationDatesBeforeAdminCronRun(new Box\Mod\Cron\Event\BeforeAdminCronRunEvent());
+    } finally {
+        Sentry\SentrySdk::getGlobalScope()->setClient($previousClient);
+    }
+
+    expect($logger->calls)->toHaveCount(1)
+        ->and($logger->calls[0]['params'][0])->toBe('domain sync setup failed');
 });
 
 test('returns false when batch sync already run today', function (): void {
@@ -1375,7 +1617,8 @@ test('gets tld search query', function (array $data, array $expectedConditions):
         $query->shouldReceive('andWhere')->once()->with($condition)->andReturnSelf();
         $query->shouldReceive('setParameter')->once()->with($parameter, $value)->andReturnSelf();
     }
-    $query->shouldReceive('orderBy')->once()->with('t.id', 'ASC')->andReturnSelf();
+    $query->shouldReceive('orderBy')->once()->with('t.tld', SortDirection::Ascending)->andReturnSelf();
+    $query->shouldReceive('addOrderBy')->once()->with('t.id', SortDirection::Ascending)->andReturnSelf();
 
     $tldRepo = Mockery::mock(TldRepository::class);
     $tldRepo->shouldReceive('createQueryBuilder')->once()->with('t')->andReturn($query);
@@ -1422,6 +1665,61 @@ test('gets tld search query', function (array $data, array $expectedConditions):
             ['t.allowTransfer = :allowTransfer', 'allowTransfer', true],
         ],
     ],
+]);
+
+function tldServiceWithMockedQuery(Mockery\MockInterface $query): Service
+{
+    $tldRepo = Mockery::mock(TldRepository::class);
+    $tldRepo->shouldReceive('createQueryBuilder')->once()->with('t')->andReturn($query);
+
+    $emMock = Mockery::mock(EntityManagerInterface::class);
+    $emMock->shouldReceive('getRepository')->once()->with(Tld::class)->andReturn($tldRepo);
+
+    $di = container();
+    $di['em'] = $emMock;
+
+    $service = new Service();
+    $service->setDi($di);
+
+    return $service;
+}
+
+test('sorts tld search query', function (array $data, string $expectedOrder, SortDirection $expectedDirection, ?SortDirection $expectedTieBreakerDirection): void {
+    $query = Mockery::mock(QueryBuilder::class);
+    $query->shouldReceive('leftJoin')->never();
+    $query->shouldReceive('orderBy')->once()->with($expectedOrder, $expectedDirection)->andReturnSelf();
+    if ($expectedTieBreakerDirection !== null) {
+        $query->shouldReceive('addOrderBy')->once()->with('t.id', $expectedTieBreakerDirection)->andReturnSelf();
+    } else {
+        $query->shouldReceive('addOrderBy')->never();
+    }
+
+    $service = tldServiceWithMockedQuery($query);
+
+    expect($service->tldGetSearchQuery($data))->toBe($query);
+})->with([
+    'tld ascending' => [['sort' => 'tld'], 't.tld', SortDirection::Ascending, SortDirection::Ascending],
+    'tld descending' => [['sort' => 'tld', 'direction' => 'DESC'], 't.tld', SortDirection::Descending, SortDirection::Descending],
+    'registration price' => [['sort' => 'price_registration', 'direction' => 'desc'], 't.priceRegistration', SortDirection::Descending, SortDirection::Descending],
+    'renewal price' => [['sort' => 'price_renew'], 't.priceRenew', SortDirection::Ascending, SortDirection::Ascending],
+    'transfer price' => [['sort' => 'price_transfer', 'direction' => 'DESC'], 't.priceTransfer', SortDirection::Descending, SortDirection::Descending],
+    'id' => [['sort' => 'id'], 't.id', SortDirection::Ascending, null],
+    'invalid sort falls back to default' => [['sort' => 't.tld; DROP TABLE tld'], 't.tld', SortDirection::Ascending, SortDirection::Ascending],
+    'invalid direction falls back to ascending' => [['sort' => 'tld', 'direction' => 'sideways'], 't.tld', SortDirection::Ascending, SortDirection::Ascending],
+]);
+
+test('sorts tld search query by registrar name with a join', function (array $data, SortDirection $expectedDirection, SortDirection $expectedTieBreakerDirection): void {
+    $query = Mockery::mock(QueryBuilder::class);
+    $query->shouldReceive('leftJoin')->once()->with('t.registrar', 'r')->andReturnSelf();
+    $query->shouldReceive('orderBy')->once()->with('r.name', $expectedDirection)->andReturnSelf();
+    $query->shouldReceive('addOrderBy')->once()->with('t.id', $expectedTieBreakerDirection)->andReturnSelf();
+
+    $service = tldServiceWithMockedQuery($query);
+
+    expect($service->tldGetSearchQuery($data))->toBe($query);
+})->with([
+    'registrar ascending' => [['sort' => 'registrar'], SortDirection::Ascending, SortDirection::Ascending],
+    'registrar descending' => [['sort' => 'registrar', 'direction' => 'DESC'], SortDirection::Descending, SortDirection::Descending],
 ]);
 
 test('finds all active tlds', function (): void {
@@ -1673,7 +1971,7 @@ test('rejects invalid tlds', function (string $input): void {
     $service = new Service();
 
     expect(fn (): string => $service->normalizeTld($input))
-        ->toThrow(FOSSBilling\InformationException::class, 'TLD is invalid');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'TLD is invalid');
 })->with([
     'empty' => '',
     'only dots' => '..',
@@ -1686,7 +1984,8 @@ test('rejects invalid tlds', function (string $input): void {
 test('gets registrar search query', function (): void {
     $service = new Service();
     $query = Mockery::mock(QueryBuilder::class);
-    $query->shouldReceive('orderBy')->once()->with('tr.name', 'ASC')->andReturnSelf();
+    $query->shouldReceive('orderBy')->once()->with('tr.name', SortDirection::Ascending)->andReturnSelf();
+    $query->shouldReceive('addOrderBy')->once()->with('tr.id', SortDirection::Ascending)->andReturnSelf();
 
     $registrarRepo = Mockery::mock(TldRegistrarRepository::class);
     $registrarRepo->shouldReceive('createQueryBuilder')->once()->with('tr')->andReturn($query);
@@ -1700,6 +1999,35 @@ test('gets registrar search query', function (): void {
 
     expect($service->registrarGetSearchQuery([]))->toBe($query);
 });
+
+test('sorts registrar search query', function (array $data, string $expectedOrder, SortDirection $expectedDirection, ?SortDirection $expectedTieBreakerDirection): void {
+    $service = new Service();
+    $query = Mockery::mock(QueryBuilder::class);
+    $query->shouldReceive('orderBy')->once()->with($expectedOrder, $expectedDirection)->andReturnSelf();
+    if ($expectedTieBreakerDirection !== null) {
+        $query->shouldReceive('addOrderBy')->once()->with('tr.id', $expectedTieBreakerDirection)->andReturnSelf();
+    } else {
+        $query->shouldReceive('addOrderBy')->never();
+    }
+
+    $registrarRepo = Mockery::mock(TldRegistrarRepository::class);
+    $registrarRepo->shouldReceive('createQueryBuilder')->once()->with('tr')->andReturn($query);
+
+    $emMock = Mockery::mock(EntityManagerInterface::class);
+    $emMock->shouldReceive('getRepository')->once()->with(TldRegistrar::class)->andReturn($registrarRepo);
+
+    $di = container();
+    $di['em'] = $emMock;
+    $service->setDi($di);
+
+    expect($service->registrarGetSearchQuery($data))->toBe($query);
+})->with([
+    'title ascending' => [['sort' => 'title'], 'tr.name', SortDirection::Ascending, SortDirection::Ascending],
+    'title descending' => [['sort' => 'title', 'direction' => 'DESC'], 'tr.name', SortDirection::Descending, SortDirection::Descending],
+    'id' => [['sort' => 'id'], 'tr.id', SortDirection::Ascending, null],
+    'id descending' => [['sort' => 'id', 'direction' => 'DESC'], 'tr.id', SortDirection::Descending, null],
+    'invalid sort falls back to default' => [['sort' => 'name'], 'tr.name', SortDirection::Ascending, SortDirection::Ascending],
+]);
 
 test('gets available registrars', function (): void {
     $service = new Service();
@@ -1752,7 +2080,7 @@ test('gets registrar pairs', function (): void {
 test('gets active registrar', function (): void {
     $service = new Service();
     $tldRegistrarModel = new TldRegistrar();
-    $tldRegistrarModel->setConfig(json_encode(['key' => 'val']));
+    $tldRegistrarModel->setConfig(['key' => 'val']);
 
     $trRepo = Mockery::mock(TldRegistrarRepository::class);
     $trRepo->shouldReceive('findActiveRegistrar')->andReturn($tldRegistrarModel);
@@ -1777,10 +2105,11 @@ test('gets registrar configuration', function (): void {
     ];
 
     $di = container();
+    $di['crypt'] = cryptMock();
     $service->setDi($di);
 
     $model = new TldRegistrar();
-    $model->setConfig(json_encode($config));
+    $model->setConfig($config);
 
     $result = $service->registrarGetConfiguration($model);
 
@@ -1803,12 +2132,13 @@ test('throws exception when getting registrar adapter config for non-existing re
     $model->setRegistrar('NonExisting');
 
     expect(fn () => $service->registrarGetRegistrarAdapterConfig($model))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('gets registrar adapter', function (): void {
     $service = new Service();
     $di = container();
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
     $model = new TldRegistrar();
@@ -1833,7 +2163,7 @@ test('validates required registrar fields even when the adapter constructor does
     $model->setTestMode(false);
 
     expect(fn () => $service->registrarValidateConfiguration($model))
-        ->toThrow(FOSSBilling\InformationException::class, 'missing required configuration');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'missing required configuration');
 });
 
 test('validates conditional registrar fields using boolean snake case accessors', function (): void {
@@ -1852,7 +2182,7 @@ test('validates conditional registrar fields using boolean snake case accessors'
     $model->setTestMode(true);
 
     expect(fn () => $service->registrarValidateConfiguration($model))
-        ->toThrow(FOSSBilling\InformationException::class, 'missing required configuration');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'missing required configuration');
 });
 
 test('throws exception when getting registrar adapter for non-existing registrar', function (): void {
@@ -1917,7 +2247,7 @@ test('throws exception when removing registrar with domains', function (): void 
     $service->setDi($di);
 
     expect(fn (): bool => $service->registrarRm($model))
-        ->toThrow(FOSSBilling\InformationException::class, 'Registrar is used by 1 domains');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Registrar is used by 1 domains');
 });
 
 test('converts registrar to api array', function (): void {
@@ -1931,21 +2261,22 @@ test('converts registrar to api array', function (): void {
     $serviceMock->shouldReceive('registrarGetRegistrarAdapterConfig')
         ->atLeast()->once()
         ->andReturn($config);
-    $serviceMock->shouldReceive('registrarGetConfiguration')
-        ->atLeast()->once()
-        ->andReturn(['param1' => 'value1']);
+    $serviceMock->shouldNotReceive('registrarGetConfiguration');
 
     $model = new TldRegistrar();
     setEntityId($model, 1);
     $model->setName('ResellerClub');
     $model->setTestMode(true);
+    $model->setConfig(['param1' => 'value1']);
 
+    $serviceMock->setDi(container());
     $serviceMock->registrarToApiArray($model);
 });
 
 test('converts registrar to api array masks secrets for an admin', function (): void {
     $service = new Service();
     $di = container();
+    $di['crypt'] = cryptMock();
     $service->setDi($di);
 
     $model = new TldRegistrar();
@@ -1953,11 +2284,11 @@ test('converts registrar to api array masks secrets for an admin', function (): 
     $model->setName('Namecheap');
     $model->setRegistrar('Namecheap');
     $model->setTestMode(false);
-    $model->setConfig(json_encode([
+    $model->setConfig([
         'api-user-id' => 'reseller-id',
         'api-key' => 'super-secret-key',
         'username' => 'my-username',
-    ]));
+    ]);
 
     $result = $service->registrarToApiArray($model);
 
@@ -1975,6 +2306,7 @@ test('registrarUpdate keeps the existing secret when the incoming value is blank
     $emMock = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
     $di = container();
     $di['em'] = $emMock;
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
     $service->setDi($di);
@@ -1982,12 +2314,12 @@ test('registrarUpdate keeps the existing secret when the incoming value is blank
     $model = new TldRegistrar();
     setEntityId($model, 1);
     $model->setRegistrar('Namecheap');
-    $model->setConfig(json_encode([
+    $model->setConfig([
         'api-user-id' => 'reseller-id',
         'api-key' => 'existing-secret',
         'username' => 'existing-username',
         'ip' => '127.0.0.1',
-    ]));
+    ]);
 
     $result = $service->registrarUpdate($model, [
         'config' => [
@@ -1997,9 +2329,11 @@ test('registrarUpdate keeps the existing secret when the incoming value is blank
     ]);
 
     expect($result)->toBeTrue();
-    $config = json_decode((string) $model->getConfig(), true);
+    $stored = $model->getConfig();
+    $config = (new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($stored);
     expect($config['api-key'])->toBe('existing-secret');
     expect($config['api-user-id'])->toBe('new-reseller-id');
+    expect($stored['api-user-id'])->toBe('new-reseller-id');
 });
 
 test('registrarUpdate rotates a secret when a new value is submitted', function (): void {
@@ -2008,6 +2342,7 @@ test('registrarUpdate rotates a secret when a new value is submitted', function 
     $emMock = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
     $di = container();
     $di['em'] = $emMock;
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
     $service->setDi($di);
@@ -2015,18 +2350,103 @@ test('registrarUpdate rotates a secret when a new value is submitted', function 
     $model = new TldRegistrar();
     setEntityId($model, 1);
     $model->setRegistrar('Namecheap');
-    $model->setConfig(json_encode([
+    $model->setConfig([
         'api-user-id' => 'reseller-id',
         'api-key' => 'old-secret',
         'username' => 'existing-username',
         'ip' => '127.0.0.1',
-    ]));
+    ]);
 
     $result = $service->registrarUpdate($model, ['config' => ['api-key' => 'new-secret']]);
 
     expect($result)->toBeTrue();
-    $config = json_decode((string) $model->getConfig(), true);
+    $stored = $model->getConfig();
+    $config = (new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($stored);
     expect($config['api-key'])->toBe('new-secret');
+});
+
+test('registrarUpdate stores registrar secrets encrypted at rest', function (): void {
+    $service = new Service();
+
+    $emMock = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $di = container();
+    $di['em'] = $emMock;
+    $di['crypt'] = cryptMock();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
+    $service->setDi($di);
+
+    $model = new TldRegistrar();
+    setEntityId($model, 1);
+    $model->setRegistrar('Namecheap');
+    $model->setConfig([
+        'api-user-id' => 'reseller-id',
+        'api-key' => 'old-secret',
+        'username' => 'existing-username',
+        'ip' => '127.0.0.1',
+    ]);
+
+    $result = $service->registrarUpdate($model, ['config' => ['api-key' => 'new-secret']]);
+
+    expect($result)->toBeTrue();
+
+    $raw = json_encode($model->getConfig(), JSON_THROW_ON_ERROR);
+    expect($raw)->not->toContain('new-secret')
+        ->and($raw)->toContain('reseller-id');
+
+    $stored = $model->getConfig();
+    expect($stored['api-key']['_fossbilling_encrypted'])->toStartWith(FOSSBilling\Core\Security\Crypt::CURRENT_FORMAT_PREFIX);
+
+    $config = (new FOSSBilling\Core\Security\SecretFields($di['crypt']))->reveal($stored);
+    expect($config['api-key'])->toBe('new-secret');
+});
+
+test('reads a legacy plaintext registrar configuration', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['crypt'] = cryptMock();
+    $service->setDi($di);
+
+    $model = new TldRegistrar();
+    setEntityId($model, 1);
+    $model->setName('Namecheap');
+    $model->setRegistrar('Namecheap');
+    $model->setTestMode(false);
+    $model->setConfig([
+        'api-key' => 'legacy-secret-key',
+    ]);
+
+    $result = $service->registrarToApiArray($model);
+
+    expect($result['config']['api-key'])->toBeNull()
+        ->and($result['config']['api-key_set'])->toBeTrue();
+});
+
+test('registrar adapter receives decrypted secrets from encrypted storage', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['crypt'] = cryptMock();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $service->setDi($di);
+
+    $stored = FOSSBilling\Core\SecretConfig::encryptSecretFields(
+        ['api-key' => 'super-secret-key', 'username' => 'my-username', 'api-user-id' => 'reseller-id', 'ip' => '127.0.0.1'],
+        ['api-key'],
+        $di['crypt']
+    );
+
+    $model = new TldRegistrar();
+    setEntityId($model, 1);
+    $model->setName('Namecheap');
+    $model->setRegistrar('Namecheap');
+    $model->setTestMode(false);
+    $model->setConfig($stored);
+
+    $adapter = $service->registrarGetRegistrarAdapter($model);
+
+    expect($adapter)->toBeInstanceOf(Registrar_Adapter_Namecheap::class)
+        ->and($adapter->config['api-key'])->toBe('super-secret-key')
+        ->and($adapter->config['api-user-id'])->toBe('reseller-id');
 });
 
 test('creates tld', function (): void {
@@ -2211,7 +2631,7 @@ test('rejects invalid tld pricing and minimum periods', function (array $data): 
         'price_renew' => 1,
         'price_transfer' => 1,
         'min_years' => 1,
-    ], $data)))->toThrow(FOSSBilling\InformationException::class);
+    ], $data)))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 })->with([
     'negative registration price' => [['price_registration' => -1]],
     'non-numeric renewal price' => [['price_renew' => 'free']],
@@ -2266,6 +2686,7 @@ test('updates registrar', function (): void {
     $service = new Service();
 
     $di = container();
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
 
     $service->setDi($di);
@@ -2294,16 +2715,17 @@ test('preserves registrar configuration fields omitted from an update', function
     $service->shouldReceive('registrarValidateConfiguration')->once();
 
     $di = container();
+    $di['crypt'] = cryptMock();
     $di['logger'] = new Tests\Helpers\TestLogger();
     $service->setDi($di);
 
     $model = new TldRegistrar();
     $model->setRegistrar('Custom');
-    $model->setConfig(json_encode(['existing' => 'value']));
+    $model->setConfig(['existing' => 'value']);
 
     $service->registrarUpdate($model, ['config' => ['new' => 'value']]);
 
-    expect(json_decode((string) $model->getConfig(), true))->toBe([
+    expect($model->getConfig())->toBe([
         'existing' => 'value',
         'new' => 'value',
     ]);
@@ -2351,4 +2773,99 @@ test('updates domain', function (): void {
     $result = $service->updateDomain($model, $data);
 
     expect($result)->toBeTrue();
+});
+
+test('an unreadable registrar credential can be edited without revealing the old value', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['crypt'] = cryptMock();
+    $di['em']->shouldReceive('flush')->once();
+    $di['loggedin_admin'] = Tests\Helpers\admin(['id' => 7]);
+    $service->setDi($di);
+    $model = (new TldRegistrar())->setRegistrar('Namecheap')->setConfig([
+        'api-key' => ['_fossbilling_encrypted' => 'v3:broken'],
+        'api-user-id' => 'reseller', 'username' => 'example', 'ip' => '127.0.0.1',
+    ]);
+    setEntityId($model, 1);
+    $masked = $service->registrarToApiArray($model);
+    expect($masked['config']['api-key'])->toBeNull()->and($masked['config']['api-key_set'])->toBeTrue();
+    $service->registrarUpdate($model, ['config' => ['api-key' => 'replacement-secret']]);
+    expect($service->registrarGetConfiguration($model)['api-key'])->toBe('replacement-secret');
+});
+
+test('cron retries deferred registrar encryption without changing another registrar', function (): void {
+    $first = (new TldRegistrar())->setRegistrar('Namecheap')->setConfig(['api-key' => 'first-secret']);
+    $second = (new TldRegistrar())->setRegistrar('Namecheap')->setConfig(['api-key' => 'second-secret']);
+    setEntityId($first, 1);
+    setEntityId($second, 2);
+    $available = false;
+    $repo = Mockery::mock(TldRegistrarRepository::class);
+    $repo->shouldReceive('findAll')->times(3)->andReturn([$first, $second]);
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('registrarGetRegistrarAdapterConfig')->andReturnUsing(function (TldRegistrar $model) use (&$available): array {
+        if (!$available && $model->getId() === 1) {
+            throw new FOSSBilling\Core\Exception\InformationException('Missing adapter');
+        }
+
+        return ['form' => ['api-key' => ['password', ['secret' => true]]]];
+    });
+    $di = container();
+    $di['em']->shouldReceive('getRepository')->with(TldRegistrar::class)->andReturn($repo);
+    $di['em']->shouldReceive('flush')->times(3);
+    $service->setDi($di);
+    $service->migrateConfigSecrets();
+    $preserved = $second->getConfig();
+    expect($first->getConfig()['api-key'])->toBe('first-secret')->and($preserved['api-key'])->toBeArray();
+    $available = true;
+    $event = new Box\Mod\Cron\Event\BeforeAdminCronRunEvent();
+    $service->retryDeferredConfigSecrets($event);
+    $upgraded = $first->getConfig();
+    $service->retryDeferredConfigSecrets($event);
+    expect($first->getConfig())->toBe($upgraded)->and($second->getConfig())->toBe($preserved)
+        ->and($service->registrarGetConfiguration($first)['api-key'])->toBe('first-secret');
+});
+
+test('deferred registrar retry stops cron after unexpected persistence or adapter errors', function (Throwable $failure): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('migrateConfigSecrets')->with(true)->once()->andThrow($failure);
+
+    expect(fn () => $service->retryDeferredConfigSecrets(new Box\Mod\Cron\Event\BeforeAdminCronRunEvent()))
+        ->toThrow($failure::class, $failure->getMessage());
+})->with([
+    'adapter contract' => [new TypeError('Broken adapter contract')],
+    'closed entity manager' => [Doctrine\ORM\Exception\EntityManagerClosed::create()],
+]);
+
+test('clientSettableConfigKeys allows domain fields but not free domain offer', function (): void {
+    $service = new Service();
+    $allowed = $service->clientSettableConfigKeys();
+
+    expect($allowed)->toContain('action');
+    expect($allowed)->toContain('register_sld');
+    expect($allowed)->toContain('register_tld');
+    expect($allowed)->toContain('register_years');
+    expect($allowed)->toContain('transfer_sld');
+    expect($allowed)->toContain('transfer_tld');
+    expect($allowed)->toContain('owndomain_sld');
+    expect($allowed)->toContain('owndomain_tld');
+    expect($allowed)->toContain('ns1');
+    expect($allowed)->toContain('ns2');
+    expect($allowed)->toContain('ns3');
+    expect($allowed)->toContain('ns4');
+    expect($allowed)->not->toContain('free_domain');
+    expect($allowed)->not->toContain('free_transfer');
+    expect($allowed)->not->toContain('free_tlds');
+    expect($allowed)->not->toContain('free_domain_periods');
+});
+
+test('adminControlledConfigKeys returns the domain admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain(
+        'free_domain',
+        'free_transfer',
+        'free_tlds',
+        'free_domain_periods',
+        'free_domain_renewals',
+    );
 });

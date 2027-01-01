@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 /**
- * Copyright 2022-2025 FOSSBilling
+ * Copyright 2022-2026 FOSSBilling
  * SPDX-License-Identifier: Apache-2.0.
  *
  * @copyright FOSSBilling (https://www.fossbilling.org)
@@ -12,8 +12,10 @@ declare(strict_types=1);
 namespace Box\Mod\Stats;
 
 use Box\Mod\Invoice\Entity\Invoice;
-use FOSSBilling\Doctrine\SqlExpr;
-use FOSSBilling\InjectionAwareInterface;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\Doctrine\SqlExpr;
+use Symfony\Component\Clock\Clock;
 
 class Service implements InjectionAwareInterface
 {
@@ -69,7 +71,7 @@ class Service implements InjectionAwareInterface
     {
         $stats = [];
 
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
         $boundaries = $this->getDayBoundaries();
 
         $total_query = 'SELECT COUNT(1) FROM :table';
@@ -149,14 +151,112 @@ class Service implements InjectionAwareInterface
         return $stats;
     }
 
+    /**
+     * Deposit (Add funds) top-ups are balance liability, not revenue: the
+     * same external cash must not count both when the deposit is paid and
+     * again when the balance it created pays a service invoice.
+     *
+     * Pure deposit invoices contribute nothing. Mixed invoices (a draft
+     * deposit proforma that gained service lines before issuance) contribute
+     * only their service portion. Deposit lines are never taxed and every
+     * conversion is a flat rate, so the service share is exactly the stored
+     * base amount times the service item share of the invoice subtotal.
+     * Deriving the share from the stored base itself (instead of re-applying
+     * a rate) keeps income and refunds on the same basis through every
+     * recalculation, even after the currency rate moves. Refunds split
+     * through the credit-note documents, whose mirrored lines keep the
+     * refunded lines' types (synthetic custom lines carry no attribution and
+     * are skipped): the linked ratio applies only when the linked notes cover
+     * the whole refund, pure deposits contribute nothing, a linked-less
+     * refund that covers the whole invoice is split by the original lines,
+     * and anything else stays explicitly unresolved (NULL) rather than
+     * guessing. Every allocation is rounded to cents, matching income.
+     */
+    private function hasDepositLinesClause(): string
+    {
+        return "EXISTS (SELECT 1 FROM invoice_item di WHERE di.invoice_id = invoice.id AND di.type = 'deposit')";
+    }
+
+    private function hasServiceLinesClause(): string
+    {
+        return "EXISTS (SELECT 1 FROM invoice_item si WHERE si.invoice_id = invoice.id AND (si.type <> 'deposit' OR si.type IS NULL))";
+    }
+
+    /**
+     * SUM(price × quantity) over an invoice's own lines, in invoice currency.
+     */
+    private function ownLinesTotalExpr(bool $serviceOnly): string
+    {
+        $filter = $serviceOnly ? "AND (ii.type <> 'deposit' OR ii.type IS NULL)" : '';
+
+        return "(SELECT SUM(ii.price * COALESCE(ii.quantity, 1)) FROM invoice_item ii WHERE ii.invoice_id = invoice.id {$filter})";
+    }
+
+    /**
+     * SUM(price × quantity) over an invoice's credit-note lines, in invoice
+     * currency. Credit lines mirror the refunded lines' types with negated
+     * prices, so deposit refunds are directly attributable. Synthetic custom
+     * lines carry no type attribution, so both totals skip them: a custom
+     * refund falls back to the fully-backed reconstruction, if any. NULL
+     * types count as service lines, mirroring the income side.
+     */
+    private function creditLinesTotalExpr(bool $serviceOnly): string
+    {
+        $filter = $serviceOnly
+            ? "AND (ci.type IS NULL OR (ci.type <> 'deposit' AND ci.type <> 'custom'))"
+            : "AND (ci.type IS NULL OR ci.type <> 'custom')";
+
+        return "(SELECT SUM(ci.price * COALESCE(ci.quantity, 1)) FROM invoice cn JOIN invoice_item ci ON ci.invoice_id = cn.id WHERE cn.credit_note_for_invoice_id = invoice.id {$filter})";
+    }
+
+    private function serviceIncomeExpr(): string
+    {
+        $dep = $this->hasDepositLinesClause();
+        $svc = $this->hasServiceLinesClause();
+        $svcSub = $this->ownLinesTotalExpr(true);
+        $totSub = $this->ownLinesTotalExpr(false);
+
+        return "(CASE WHEN NOT ({$dep}) THEN COALESCE(invoice.base_income, 0) WHEN ({$svc}) THEN ROUND(COALESCE(invoice.base_income, 0) * COALESCE(({$svcSub}), 0) / NULLIF(({$totSub}), 0), 2) ELSE 0 END)";
+    }
+
+    private function serviceRefundExpr(bool $taxAware): string
+    {
+        $dep = $this->hasDepositLinesClause();
+        $svc = $this->hasServiceLinesClause();
+        $svcSub = $this->ownLinesTotalExpr(true);
+        $totSub = $this->ownLinesTotalExpr(false);
+        $cnSvcSub = $this->creditLinesTotalExpr(true);
+        $cnTotSub = $this->creditLinesTotalExpr(false);
+        $base = $taxAware
+            ? 'CASE WHEN invoice.refund IS NOT NULL AND invoice.base_refund_tax IS NULL THEN NULL ELSE invoice.base_refund END'
+            : 'invoice.base_refund';
+        // Coverage gate: the linked ratio only applies when the linked notes
+        // account for the whole refund (compared in invoice currency via the
+        // income-implied rate, so no stored rate is needed). The tolerance
+        // scales with that rate, since base_refund is rounded to cents and
+        // the rounding error grows with the conversion factor. Anything less
+        // is an incomplete history: the remainder stays unresolved (NULL).
+        $impliedRefund = "({$base}) * ({$totSub}) / NULLIF(invoice.base_income, 0)";
+        $rateFactor = "ABS(({$totSub}) / NULLIF(invoice.base_income, 0))";
+        $coverage = "COALESCE(({$cnTotSub}), 0) <> 0 AND ABS(ABS(({$cnTotSub})) - ABS({$impliedRefund})) <= (0.02 + 0.01 * ({$rateFactor}))";
+
+        return "(CASE WHEN NOT ({$dep}) THEN ROUND(COALESCE({$base}, 0), 2)"
+            . " WHEN ({$dep}) AND NOT ({$svc}) THEN 0"
+            . " WHEN ({$coverage}) THEN ROUND(({$base}) * COALESCE(({$cnSvcSub}), 0) / NULLIF(({$cnTotSub}), 0), 2)"
+            . " WHEN ({$base}) IS NOT NULL AND ABS(COALESCE(({$base}), 0) - COALESCE(invoice.base_income, 0)) <= 0.02 THEN ROUND(({$base}) * COALESCE(({$svcSub}), 0) / NULLIF(({$totSub}), 0), 2)"
+            . ' ELSE NULL END)';
+    }
+
     public function getSummaryIncome(): array
     {
         $stats = [];
 
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
         $boundaries = $this->getDayBoundaries();
 
-        $base = "SELECT (COALESCE(SUM(base_income), 0) - COALESCE(SUM(base_refund), 0)) AS income FROM invoice WHERE approved = true AND (status = 'paid' OR status = 'refunded')";
+        $income = $this->serviceIncomeExpr();
+        $refund = $this->serviceRefundExpr(false);
+        $base = "SELECT (COALESCE(SUM({$income}), 0) - COALESCE(SUM({$refund}), 0)) AS income FROM invoice WHERE issued = true AND (status = 'paid' OR status = 'refunded')";
         $total_query = $base;
         $yeste_query = $base . ' AND paid_at >= :yesterday_start AND paid_at < :today_start';
         $today_query = $base . ' AND paid_at >= :today_start AND paid_at < :tomorrow_start';
@@ -192,13 +292,13 @@ class Service implements InjectionAwareInterface
 
     public function getProductSummary($data)
     {
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
 
         $query = "SELECT p.id, p.title, COUNT(o.id) as orders
                 FROM client_order o
                 RIGHT JOIN product p ON(p.id = o.product_id)
                 WHERE o.status = 'active'
-                GROUP BY o.product_id
+                GROUP BY p.id, p.title
                 ORDER BY orders DESC
                 ";
 
@@ -211,19 +311,19 @@ class Service implements InjectionAwareInterface
     {
         [$time_from, $time_to] = $this->_getDateInterval($data);
 
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
 
         $query = 'SELECT title, COUNT(product_id) as sales
                 FROM client_order
                 WHERE status = :status
-                AND created_at BETWEEN :date_from AND :date_to
-                GROUP BY product_id
+                AND created_at >= :date_from AND created_at < :date_to
+                GROUP BY product_id, title
                 ';
 
         $result = $dbal->executeQuery($query, [
             'status' => 'active',
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         return $result->fetchAllKeyValue();
@@ -231,13 +331,23 @@ class Service implements InjectionAwareInterface
 
     public function incomeAndRefundStats($data)
     {
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
 
-        $query = 'SELECT COALESCE(SUM(base_refund), 0) AS refund, COALESCE(SUM(base_income), 0) AS income
+        // `refund` stays net of tax and covers classified rows only: countIncome()
+        // always stores base_refund_tax alongside base_refund, so a refund with a
+        // NULL tax is a legacy row the backfill has not classified yet. Those are
+        // excluded here (their stored base still mixes the old gross basis in) and
+        // counted in refund_tax_unresolved instead. `income` is the raw
+        // SUM(base_income) over all rows - base_income never mixed bases, so it
+        // needs no such filter. Gross cash of classified refunds is
+        // refund + refund_tax.
+        $income = $this->serviceIncomeExpr();
+        $refund = $this->serviceRefundExpr(true);
+        $query = "SELECT COALESCE(SUM({$refund}), 0) AS refund, COALESCE(SUM({$income}), 0) AS income, COALESCE(SUM(base_refund_tax), 0) AS refund_tax, (COALESCE(SUM({$refund}), 0) + COALESCE(SUM(base_refund_tax), 0)) AS refund_gross, COALESCE(SUM(CASE WHEN refund IS NOT NULL AND base_refund_tax IS NULL THEN 1 ELSE 0 END), 0) AS refund_tax_unresolved
                 FROM invoice
-                WHERE approved = true
+                WHERE issued = true
                 AND (status = :status1 OR status = :status2)
-                ';
+                ";
 
         $result = $dbal->executeQuery($query, [
             'status1' => Invoice::STATUS_PAID,
@@ -251,33 +361,26 @@ class Service implements InjectionAwareInterface
 
     public function getRefunds($data)
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
-
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
 
         // Truncates the 'Y-m-d H:i:s' column down to its 'Y-m-d' prefix for grouping - a portable
         // stand-in for MySQL's DATE_FORMAT(), which PostgreSQL and SQLite don't have.
         $date = SqlExpr::dateOnly($dbal, 'created_at');
-        $query = "SELECT {$date} AS date, COALESCE(SUM(base_refund), 0) AS refund
+        $refund = $this->serviceRefundExpr(false);
+        $query = "SELECT {$date} AS date, COALESCE(SUM({$refund}), 0) AS refund
                 FROM invoice
-                WHERE created_at BETWEEN :date_from AND :date_to
-                AND approved = true
-                AND status = :status
+                WHERE created_at >= :date_from AND created_at < :date_to
+                AND issued = true
+                AND (status = :refunded OR (status = :paid AND base_refund > 0))
                 GROUP BY date";
 
         $result = $dbal->executeQuery($query, [
-            'status' => Invoice::STATUS_REFUNDED,
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'refunded' => Invoice::STATUS_REFUNDED,
+            'paid' => Invoice::STATUS_PAID,
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         $results = $result->fetchAllKeyValue();
@@ -287,33 +390,27 @@ class Service implements InjectionAwareInterface
 
     public function getIncome($data)
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
-
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
 
         // Truncates the 'Y-m-d H:i:s' column down to its 'Y-m-d' prefix for grouping - a portable
         // stand-in for MySQL's DATE_FORMAT(), which PostgreSQL and SQLite don't have.
         $date = SqlExpr::dateOnly($dbal, 'paid_at');
-        $query = "SELECT {$date} AS date, (COALESCE(SUM(base_income), 0) - COALESCE(SUM(base_refund), 0)) AS income
+        $income = $this->serviceIncomeExpr();
+        $refund = $this->serviceRefundExpr(false);
+        $query = "SELECT {$date} AS date, (COALESCE(SUM({$income}), 0) - COALESCE(SUM({$refund}), 0)) AS income
                 FROM invoice
-                WHERE paid_at BETWEEN :date_from AND :date_to
-                AND approved = true
-                AND status = :status
+                WHERE paid_at >= :date_from AND paid_at < :date_to
+                AND issued = true
+                AND (status = :paid OR status = :refunded)
                 GROUP BY date";
 
         $result = $dbal->executeQuery($query, [
-            'status' => Invoice::STATUS_PAID,
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'paid' => Invoice::STATUS_PAID,
+            'refunded' => Invoice::STATUS_REFUNDED,
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         $results = $result->fetchAllKeyValue();
@@ -331,7 +428,7 @@ class Service implements InjectionAwareInterface
             ORDER BY clients DESC
             LIMIT $limit
         ";
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
         $result = $dbal->executeQuery($q);
 
         return $result->fetchAllKeyValue();
@@ -340,31 +437,46 @@ class Service implements InjectionAwareInterface
     public function getSalesByCountry($data)
     {
         $limit = (int) ($data['limit'] ?? 10);
+        $dep = $this->hasDepositLinesClause();
+        $svc = $this->hasServiceLinesClause();
+        // Mixed invoices hold a real sale, so only pure deposit top-ups are
+        // excluded from the sales count.
         $q = "
             SELECT buyer_country, COUNT(id) as sales
             FROM invoice
             WHERE status = 'paid'
+            AND NOT (({$dep}) AND NOT ({$svc}))
             GROUP BY buyer_country
             ORDER BY sales DESC
             LIMIT $limit
         ";
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
         $result = $dbal->executeQuery($q);
 
         return $result->fetchAllKeyValue();
     }
 
+    /**
+     * Resolves the `date_from`/`date_to` filters, both counted in full, to [first day, day after the last day].
+     *
+     * @return array{0:int, 1:int}
+     */
     private function _getDateInterval($data): array
     {
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
+        $now = Clock::get()->now()->getTimestamp();
+        $time_from = strtotime('-1 month', $now);
+        $time_to = strtotime('+1 day', $now);
 
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
+        // Garbage input falls back to the defaults instead of collapsing to 1970.
+        // Impossible calendar dates are rejected by the parser; relative dates keep working.
+        $from = SearchQueryHelper::parseTimestamp($data['date_from'] ?? null);
+        if ($from !== null) {
+            $time_from = $from;
         }
 
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
+        $to = SearchQueryHelper::parseTimestamp($data['date_to'] ?? null);
+        if ($to !== null) {
+            $time_to = strtotime('+1 day', $to);
         }
 
         return [$time_from, $time_to];
@@ -374,20 +486,11 @@ class Service implements InjectionAwareInterface
     {
         $allowedTables = ['client_order', 'client', 'invoice', 'support_ticket'];
         if (!in_array($table, $allowedTables, true)) {
-            throw new \FOSSBilling\Exception('Invalid table name: :table', [':table' => $table]);
+            throw new \FOSSBilling\Core\Exception\BaseException('Invalid table name: :table', [':table' => $table]);
         }
-        $time_from = strtotime('-1 month');
-        $time_to = strtotime('+1 day');
+        [$time_from, $time_to] = $this->_getDateInterval($data);
 
-        if (isset($data['date_from']) && !empty($data['date_from'])) {
-            $time_from = strtotime((string) $data['date_from']);
-        }
-
-        if (isset($data['date_to']) && !empty($data['date_to'])) {
-            $time_to = strtotime((string) $data['date_to']);
-        }
-
-        $dbal = $this->di['dbal'];
+        $dbal = $this->di['em']->getConnection();
 
         // Truncates the 'Y-m-d H:i:s' column down to its 'Y-m-d' prefix for grouping - a portable
         // stand-in for MySQL's DATE_FORMAT(), which PostgreSQL and SQLite don't have. $table is
@@ -395,12 +498,12 @@ class Service implements InjectionAwareInterface
         $date = SqlExpr::dateOnly($dbal, 'created_at');
         $query = "SELECT {$date} AS date, COUNT(1) AS count
                 FROM $table
-                WHERE created_at BETWEEN :date_from AND :date_to
+                WHERE created_at >= :date_from AND created_at < :date_to
                 GROUP BY date";
 
         $result = $dbal->executeQuery($query, [
-            'date_from' => date('Y-m-d', $time_from),
-            'date_to' => date('Y-m-d', $time_to),
+            'date_from' => date('Y-m-d 00:00:00', $time_from),
+            'date_to' => date('Y-m-d 00:00:00', $time_to),
         ]);
 
         $results = $result->fetchAllKeyValue();
@@ -414,12 +517,11 @@ class Service implements InjectionAwareInterface
     private function _genFlotArrayInt(array $results, int $time_from, int $time_to): array
     {
         $data = [];
-        do {
-            $time_from = strtotime('+1 day', $time_from);
-            $dom = date('Y-m-d', $time_from);
+        $end = date('Y-m-d', $time_to);
+        while (($dom = date('Y-m-d', $time_from)) < $end) {
             $data[] = [$time_from * 1000, (int) ($results[$dom] ?? 0)];
-        } while ($time_to > $time_from);
-        array_pop($data);
+            $time_from = strtotime('+1 day', $time_from);
+        }
 
         return $data;
     }
@@ -430,12 +532,11 @@ class Service implements InjectionAwareInterface
     private function _genFlotArrayFloat(array $results, int $time_from, int $time_to): array
     {
         $data = [];
-        do {
-            $time_from = strtotime('+1 day', $time_from);
-            $dom = date('Y-m-d', $time_from);
+        $end = date('Y-m-d', $time_to);
+        while (($dom = date('Y-m-d', $time_from)) < $end) {
             $data[] = [$time_from * 1000, round((float) ($results[$dom] ?? 0), 2)];
-        } while ($time_to > $time_from);
-        array_pop($data);
+            $time_from = strtotime('+1 day', $time_from);
+        }
 
         return $data;
     }

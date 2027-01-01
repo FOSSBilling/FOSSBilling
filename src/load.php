@@ -2,19 +2,18 @@
 
 declare(strict_types=1);
 /**
- * Copyright 2022-2025 FOSSBilling
+ * Copyright 2022-2026 FOSSBilling
  * SPDX-License-Identifier: Apache-2.0.
  *
  * @copyright FOSSBilling (https://www.fossbilling.org)
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
 
-use FOSSBilling\Config;
-use FOSSBilling\Environment;
-use FOSSBilling\Http\ExceptionResponseFactory;
-use FOSSBilling\Http\RequestFactory;
-use FOSSBilling\SentryHelper;
-use FOSSBilling\Tools;
+use FOSSBilling\Core\Http\ExceptionResponseFactory;
+use FOSSBilling\Core\Http\RequestFactory;
+use FOSSBilling\Core\SentryHelper;
+use FOSSBilling\Core\System\Config;
+use FOSSBilling\Core\System\Environment;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -24,12 +23,17 @@ use Symfony\Component\HttpFoundation\Response;
 function emitResponse(Response $response): never
 {
     sendResponse($response);
-    exit;
+    exit(PHP_SAPI === 'cli' && !$response->isSuccessful() ? 1 : 0);
 }
 
 function sendResponse(Response $response): void
 {
-    global $request;
+    global $request, $di;
+
+    // Queued cookies (session rotation, locale detection) must ride every emission path, including error responses.
+    if (isset($di) && $di instanceof Pimple\Container) {
+        $di['cookie_queue']->applyToResponse($response);
+    }
 
     $currentRequest = $request instanceof Request ? $request : Request::createFromGlobals();
     $response->prepare($currentRequest)->send();
@@ -47,18 +51,8 @@ function checkInstaller(): void
         return;
     }
 
-    // Check if /install directory still exists after installation has been completed.
-    if ($filesystem->exists(PATH_CONFIG) && $filesystem->exists(Path::join('install', 'install.php'))) {
-        // Throw exception only if debug mode is NOT enabled.
-        if (!empty(Config::getProperty('debug_and_monitoring.debug'))) {
-            throw new Exception('For security reasons, you have to delete the install directory before you can use FOSSBilling.', 2);
-        }
-    }
-
-    // If the config file exists and not install.php, but the install folder does, perform some cleanup.
-    // The guard above already excludes dev/test, so this only skips DEBUG instances.
-    // @phpstan-ignore booleanNot.alwaysTrue (DEBUG is a runtime constant)
-    if ($filesystem->exists(PATH_CONFIG) && $filesystem->exists(Path::normalize('install')) && !DEBUG) {
+    // If the config file and install directory both exist, installation has completed.
+    if ($filesystem->exists(PATH_CONFIG) && $filesystem->exists(Path::normalize('install'))) {
         // Bootstrap runs before the DI logger and PHP error log are configured.
         error_log('Removing the install directory now that installation is complete.');
         $filesystem->remove('install');
@@ -116,12 +110,12 @@ function buildDatabaseProbeDsn(string $driver, array $dbConfig): ?array
 
     return match ($driver) {
         'pdo_mysql' => [
-            sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $host, Tools::normalizePort($dbConfig['port'] ?? null, 3306), $database),
+            sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $host, FOSSBilling\Core\Utils\Normalizer::normalizePort($dbConfig['port'] ?? null, 3306), $database),
             $dbConfig['user'] ?? '',
             $dbConfig['password'] ?? '',
         ],
         'pdo_pgsql' => [
-            sprintf('pgsql:host=%s;port=%s;dbname=%s', $host, Tools::normalizePort($dbConfig['port'] ?? null, 5432), $database),
+            sprintf('pgsql:host=%s;port=%s;dbname=%s', $host, FOSSBilling\Core\Utils\Normalizer::normalizePort($dbConfig['port'] ?? null, 5432), $database),
             $dbConfig['user'] ?? '',
             $dbConfig['password'] ?? '',
         ],
@@ -218,7 +212,7 @@ function exceptionHandler(Exception|Error $e): void
 }
 
 /*
- * Refuse to serve this request while FOSSBilling\Update::performUpdate() is
+ * Refuse to serve this request while FOSSBilling\Core\Update\Updater::performUpdate() is
  * actively writing files to PATH_ROOT.
  *
  * This intentionally runs before the Composer autoloader is loaded, and
@@ -231,31 +225,47 @@ function exceptionHandler(Exception|Error $e): void
  * The lock filename below is duplicated as a literal (see
  * Update::LOCK_FILENAME) because this check has to run before that class -
  * or anything else - can be autoloaded. Keep both copies in sync if it
- * changes. The 600-second staleness window only exists here; performUpdate()
- * always removes the lock itself via a `finally` block, so this is purely a
- * failsafe for the rare case that PHP is killed outright (host timeout, OOM)
- * before that block can run.
+ * changes. A live writer holds an advisory lock regardless of duration.
+ * Unlocked markers left by older updaters or killed processes expire after
+ * 600 seconds. performUpdate() removes its marker in a finally block.
  */
 function isCoreUpdateLockActive(?int $now = null): bool
 {
-    $mtime = @filemtime(PATH_ROOT . DIRECTORY_SEPARATOR . '.update-lock');
+    // Unlike the transient writer marker, this never expires: extracted files
+    // may be mixed until a complete verified release has been restored.
+    if (file_exists(PATH_ROOT . '/.update-extraction-pending')) {
+        return true;
+    }
+
+    $path = PATH_ROOT . DIRECTORY_SEPARATOR . '.update-lock';
+    $mtime = @filemtime($path);
+    $handle = @fopen($path, 'r');
+    if ($handle !== false) {
+        try {
+            if (!flock($handle, LOCK_SH | LOCK_NB)) {
+                return true;
+            }
+            flock($handle, LOCK_UN);
+        } finally {
+            fclose($handle);
+        }
+    }
     $now ??= time();
 
-    // No lock file, or it's old enough that the process which created it must
-    // have died without cleaning up (e.g. a host-side request timeout killed
-    // it before the update's `finally` block could run). Treat an old lock as
-    // abandoned rather than blocking the site forever.
+    // A marker with no live owner retains the legacy recovery window.
     return $mtime !== false && ($now - $mtime) <= 600;
 }
 
-function blockWhileCoreUpdateIsRunning(): void
+function blockWhileCoreUpdateIsRunning(bool $runtimeBusy = false): void
 {
-    if (!isCoreUpdateLockActive()) {
+    if (!$runtimeBusy && !isCoreUpdateLockActive()) {
         return;
     }
 
+    $recovery = file_exists(PATH_ROOT . '/.update-extraction-pending')
+        ? ' Update extraction has not completed. If the updater has stopped, restore a complete verified release before clearing .update-extraction-pending.' : '';
     if (PHP_SAPI === 'cli') {
-        fwrite(STDERR, "FOSSBilling is currently applying a core update. Please try again in a few moments.\n");
+        fwrite(STDERR, 'FOSSBilling is currently applying a core update. Please try again in a few moments.' . $recovery . "\n");
         exit(1);
     }
 
@@ -266,8 +276,44 @@ function blockWhileCoreUpdateIsRunning(): void
         . '<body style="font-family:sans-serif;text-align:center;padding:4rem 1rem;">'
         . '<h1>FOSSBilling is updating</h1>'
         . '<p>This installation is being updated and will be back in a moment. This page will retry automatically.</p>'
+        . ($recovery !== '' ? '<p>' . $recovery . '</p>' : '')
         . '<script>setTimeout(function () { location.reload(); }, 5000);</script>'
         . '</body></html>';
+    exit;
+}
+
+function reportCoreUpdateLockUnavailable(string $lockFilename, bool $rootLockSelected): never
+{
+    $selectorStep = $rootLockSelected
+        ? "\n   Once the legacy folder is writable, remove .update-lock-location to return to the legacy lock path."
+        : '';
+    $message = <<<TEXT
+        FOSSBilling could not open its update lock at $lockFilename.
+
+        Shared-hosting recovery
+
+        1. In your hosting control panel, pause website traffic and disable this site's scheduled cron jobs.
+           Confirm that all running web requests, cron jobs and updates have stopped. Ask your host if you cannot verify this.
+        2. In File Manager, open the FOSSBilling folder containing index.php and enable Show Hidden Files.
+           If $lockFilename exists, leave it in place and ask your host to restore PHP access to the regular lock file.
+           For read-only installations or shared lock storage across servers, ask your host to restore the lock storage.
+        3. If the lock is missing on a writable, single-server installation, restore the missing data/uploads folder
+           from the archive for your installed version and make it writable by PHP. If data/ itself is missing,
+           restore that folder from the archive so its access rules are included. Keep existing files in place.$selectorStep
+           Leave the update and extraction recovery markers in place.
+        4. Re-enable website traffic and confirm the site loads before resuming scheduled cron jobs.
+        TEXT;
+
+    if (PHP_SAPI === 'cli') {
+        fwrite(STDERR, $message . PHP_EOL);
+        exit(1);
+    }
+
+    error_log('Unable to open the application update lock at ' . PATH_ROOT . '/' . $lockFilename);
+    http_response_code(503);
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo $message . PHP_EOL;
     exit;
 }
 
@@ -280,6 +326,42 @@ function preInit(): void
     define('PATH_ROOT', __DIR__);
 
     blockWhileCoreUpdateIsRunning();
+    // Lock before loading even the helper: an update may replace its API too.
+    // Keep this bootstrap-safe path selection in sync with RuntimeLock::filename().
+    $bootstrapLock = null;
+    $rootLockSelected = false;
+    if (getenv('APP_ENV') !== 'test') {
+        $rootLockSelected = file_exists(PATH_ROOT . '/.update-lock-location');
+        $lockFilename = $rootLockSelected ? '.update-runtime.lock' : 'data/uploads/.update-runtime.lock';
+        $lockPath = PATH_ROOT . '/' . $lockFilename;
+        if ($rootLockSelected && (!is_file($lockPath) || is_link($lockPath))) {
+            reportCoreUpdateLockUnavailable($lockFilename, $rootLockSelected);
+        }
+        $bootstrapLock = @fopen($lockPath, $rootLockSelected ? 'r+' : 'c');
+        if ($bootstrapLock === false) {
+            $bootstrapLock = @fopen($lockPath, 'r');
+        }
+        if ($bootstrapLock === false) {
+            reportCoreUpdateLockUnavailable($lockFilename, $rootLockSelected);
+        }
+        if (!flock($bootstrapLock, LOCK_SH | LOCK_NB, $wouldBlock)) {
+            if ($wouldBlock) {
+                // Retry from a fresh bootstrap after extraction, rather than
+                // resuming functions compiled from the previous release.
+                blockWhileCoreUpdateIsRunning(true);
+            }
+
+            throw new RuntimeException('Unable to acquire the application update lock.');
+        }
+        blockWhileCoreUpdateIsRunning();
+    }
+    require_once PATH_ROOT . '/core/Update/RuntimeLock.php';
+    if (is_resource($bootstrapLock)) {
+        FOSSBilling\Core\Update\RuntimeLock::acquire(PATH_ROOT, $bootstrapLock);
+        if (!$rootLockSelected) {
+            FOSSBilling\Core\Update\RuntimeLock::promoteLegacyLock(PATH_ROOT, $bootstrapLock);
+        }
+    }
 
     // Check vendor folder exists and load Composer autoloader.
     define('PATH_VENDOR', PATH_ROOT . DIRECTORY_SEPARATOR . 'vendor');
@@ -291,30 +373,33 @@ function preInit(): void
     // Define global paths.
     define('PATH_LIBRARY', Path::join(PATH_ROOT, 'library'));
     require Path::join(PATH_LIBRARY, 'TranslationFunctions.php');
+    define('PATH_CORE', Path::join(PATH_ROOT, 'core'));
     define('PATH_THEMES', Path::join(PATH_ROOT, 'themes'));
     define('PATH_MODS', Path::join(PATH_ROOT, 'modules'));
     define('PATH_LANGS', Path::join(PATH_ROOT, 'locale'));
+    $testRuntime = PHP_SAPI === 'cli' && getenv('APP_ENV') === 'test' && defined('PATH_TEST_RUNTIME')
+        ? PATH_TEST_RUNTIME
+        : null;
     $pathUploads = Path::join(PATH_ROOT, 'data', 'uploads');
     if (getenv('APP_ENV') === 'test') {
-        $pathUploads = Path::join(sys_get_temp_dir(), 'fossbilling_test_data', 'uploads');
+        $pathUploads = Path::join($testRuntime ?? Path::join(sys_get_temp_dir(), 'fossbilling_test_data'), 'uploads');
         (new Filesystem())->mkdir($pathUploads, 0o755);
     }
     define('PATH_UPLOADS', $pathUploads);
-    define('PATH_CONFIG', Path::join(PATH_ROOT, 'config.php'));
+    define('PATH_CONFIG', Path::join($testRuntime ?? PATH_ROOT, 'config.php'));
 
     // Load required FOSSBilling libraries.
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'ErrorPage.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'SentryHelper.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Environment.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'ApiResponseFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'ExceptionResponseFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RequestFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'ResponseFactory.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RouteDefinition.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RouteMatch.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Http', 'RouteMatcher.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Config.php');
-    require Path::join(PATH_LIBRARY, 'FOSSBilling', 'Tools.php');
+    require Path::join(PATH_CORE, 'Http', 'ErrorPage.php');
+    require Path::join(PATH_CORE, 'SentryHelper.php');
+    require Path::join(PATH_CORE, 'System', 'Environment.php');
+    require Path::join(PATH_CORE, 'Http', 'ApiResponseFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'ExceptionResponseFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'RequestFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'ResponseFactory.php');
+    require Path::join(PATH_CORE, 'Http', 'RouteDefinition.php');
+    require Path::join(PATH_CORE, 'Http', 'RouteMatch.php');
+    require Path::join(PATH_CORE, 'Http', 'RouteMatcher.php');
+    require Path::join(PATH_CORE, 'System', 'Config.php');
 }
 
 /*
@@ -357,10 +442,8 @@ function init(): void
     }
     $pathData = Path::normalize(Config::getProperty('path_data'));
     if (Environment::isTesting()) {
-        $pathData = Path::join(sys_get_temp_dir(), 'fossbilling_test_data');
-        @mkdir(Path::join($pathData, 'cache'), 0o755, true);
-        @mkdir(Path::join($pathData, 'log'), 0o755, true);
-        @mkdir($pathData, 0o755, true);
+        $pathData = Path::getDirectory(PATH_UPLOADS);
+        $filesystem->mkdir([Path::join($pathData, 'cache'), Path::join($pathData, 'log')], 0o755);
     }
     define('PATH_DATA', $pathData);
     define('PATH_CACHE', Path::join(PATH_DATA, 'cache'));
@@ -375,7 +458,7 @@ function init(): void
     define('SYSTEM_URL', $scheme . $url);
 
     // Set the default interface.
-    define('BIND_TO', Tools::getDefaultInterface());
+    define('BIND_TO', FOSSBilling\Core\Utils\Network::getDefaultInterface());
 
     // Load the DI container.
     global $di;
@@ -383,6 +466,7 @@ function init(): void
 
     if (!Environment::isCLI() && !Environment::isTesting()) {
         $di['update_finalization']->finalizePendingUpdate();
+        $di['update_finalization']->acquireRuntimeLock();
     }
 
     // Now that the config file is loaded, we can enable Sentry.

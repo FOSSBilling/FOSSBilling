@@ -16,9 +16,45 @@ use Box\Mod\Invoice\Entity\PayGateway;
 use Box\Mod\Invoice\Entity\Transaction;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\SortOptions;
 
 class TransactionRepository extends EntityRepository
 {
+    /**
+     * @param list<int> $invoiceIds
+     *
+     * @return array<int, float> processed-transaction sums keyed by invoice id
+     */
+    public function getProcessedSumsByInvoiceIds(array $invoiceIds): array
+    {
+        if ($invoiceIds === []) {
+            return [];
+        }
+
+        $rows = $this->createQueryBuilder('t')
+            ->select('IDENTITY(t.invoice) AS invoice_id, SUM(t.amount) AS amount, t.currency, i.currency AS invoice_currency')
+            ->join('t.invoice', 'i')
+            ->where('IDENTITY(t.invoice) IN (:invoice_ids)')
+            ->andWhere('t.status = :status')
+            ->setParameter('invoice_ids', $invoiceIds)
+            ->setParameter('status', Transaction::STATUS_PROCESSED)
+            ->groupBy('t.invoice', 't.currency', 'i.currency')
+            ->getQuery()
+            ->getScalarResult();
+
+        $sums = [];
+        foreach ($rows as $row) {
+            if ((float) $row['amount'] != 0.0 && ($row['currency'] === null || $row['currency'] === '' || strcasecmp($row['currency'], (string) $row['invoice_currency']) !== 0)) {
+                throw new \FOSSBilling\Core\Exception\InformationException('A processed payment currency does not match its invoice and needs staff reconciliation.');
+            }
+            $id = (int) $row['invoice_id'];
+            $sums[$id] = round(($sums[$id] ?? 0.0) + (float) $row['amount'], 2);
+        }
+
+        return $sums;
+    }
+
     public function existsByGatewayId(int $gatewayId): bool
     {
         return (bool) $this->createQueryBuilder('t')
@@ -35,10 +71,24 @@ class TransactionRepository extends EntityRepository
      * transaction is a real record of a payment attempt/event and, like
      * client_order.unpaid_invoice_id, shouldn't be destroyed just because the invoice it
      * once pointed to was.
+     *
+     * With $anonymize (client-erasure path only), personal data is scrubbed from the
+     * surviving rows - client IP, raw gateway payloads, free-text notes and error output -
+     * while the financial record (amounts, gateway, txn id, status, dates) is kept for the
+     * books. Ordinary invoice deletion leaves the rows untouched: the client still exists
+     * and the admin still needs them intact.
      */
-    public function detachFromInvoice(int $invoiceId): int
+    public function detachFromInvoice(int $invoiceId, bool $anonymize = false): int
     {
-        return (int) $this->getEntityManager()->getConnection()->update('transaction', ['invoice_id' => null], ['invoice_id' => $invoiceId]);
+        $connection = $this->getEntityManager()->getConnection();
+        $data = ['invoice_id' => null];
+        if ($anonymize) {
+            $data += ['ip' => null, 'ipn' => null, 'note' => null, 'error' => null, 'output' => null];
+        }
+
+        // `transaction` is a reserved word: Connection::update() does not quote the table, so
+        // the bare name is a syntax error on SQLite. Quote it portably instead.
+        return (int) $connection->update($connection->quoteSingleIdentifier('transaction'), $data, ['invoice_id' => $invoiceId]);
     }
 
     /**
@@ -46,18 +96,19 @@ class TransactionRepository extends EntityRepository
      *
      * Mirrors the legacy `Box\Mod\Invoice\ServiceTransaction::getSearchQuery`
      * filters and returns the Transaction entity together with the gateway
-     * name, so the caller can use `paginateMappedQuery` and skip the per-row
+     * name and code, so the caller can use `paginateMappedQuery` and skip the per-row
      * gateway lookup that `ServiceTransaction::toApiArray` would perform.
-     * Each result row hydrates as `[0 => Transaction, 'gateway' => string|null]`.
+     * Each result row hydrates as `[0 => Transaction, 'gateway' => string|null, 'gateway_code' => string|null]`.
      *
      * @param array $data optional filters: id, search, invoice_hash, invoice_id,
      *                    gateway_id, client_id, status, currency, type, txn_id,
-     *                    date_from, date_to
+     *                    date_from, date_to, sort, direction
      */
     public function getSearchQueryBuilder(array $data = []): QueryBuilder
     {
         $qb = $this->createQueryBuilder('t')
             ->addSelect('pg.name AS gateway')
+            ->addSelect('pg.gateway AS gateway_code')
             ->leftJoin('t.gateway', 'pg');
 
         $id = $data['id'] ?? null;
@@ -107,28 +158,47 @@ class TransactionRepository extends EntityRepository
             $qb->andWhere('t.txnId = :txn_id')->setParameter('txn_id', $txnId);
         }
 
-        $dateFrom = $data['date_from'] ?? null;
-        if ($dateFrom) {
+        $dateFrom = SearchQueryHelper::parseDate($data['date_from'] ?? null, '00:00:00');
+        if ($dateFrom !== null) {
             $qb->andWhere('t.createdAt >= :date_from')
-                ->setParameter('date_from', date('Y-m-d H:i:s', (int) strtotime((string) $dateFrom)));
+                ->setParameter('date_from', $dateFrom->format('Y-m-d H:i:s'));
         }
 
-        $dateTo = $data['date_to'] ?? null;
-        if ($dateTo) {
+        $dateTo = SearchQueryHelper::parseDate($data['date_to'] ?? null, '23:59:59');
+        if ($dateTo !== null) {
             $qb->andWhere('t.createdAt <= :date_to')
-                ->setParameter('date_to', date('Y-m-d H:i:s', (int) strtotime($dateTo . ' 23:59:59')));
+                ->setParameter('date_to', $dateTo->format('Y-m-d H:i:s'));
         }
 
-        $search = $data['search'] ?? null;
-        if ($search) {
-            $qb->andWhere('t.note LIKE :note OR IDENTITY(t.invoice) LIKE :search_invoice_id OR t.txnId LIKE :search_txn_id OR t.ipn LIKE :ipn')
-                ->setParameter('note', "%$search%")
-                ->setParameter('search_invoice_id', "%$search%")
-                ->setParameter('search_txn_id', "%$search%")
-                ->setParameter('ipn', "%$search%");
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            // CONCAT coerces native JSON and numeric IDs to text for portable LIKE searches.
+            $qb->andWhere("(t.note LIKE :note ESCAPE '!' OR CONCAT(IDENTITY(t.invoice), '') LIKE :search_invoice_id ESCAPE '!' OR t.txnId LIKE :search_txn_id ESCAPE '!' OR LOWER(CONCAT(t.ipn, '')) LIKE :ipn ESCAPE '!')")
+                ->setParameter('note', SearchQueryHelper::likeContains($search))
+                ->setParameter('search_invoice_id', SearchQueryHelper::likeContains($search))
+                ->setParameter('search_txn_id', SearchQueryHelper::likeContains($search))
+                ->setParameter('ipn', SearchQueryHelper::likeContains(mb_strtolower($search)));
         }
 
-        $qb->orderBy('t.id', 'DESC');
+        $sort = SortOptions::fromArray($data, [
+            'id' => 't.id',
+            'status' => 't.status',
+            'currency' => 't.currency',
+            'type' => 't.type',
+            'txn_id' => 't.txnId',
+            'amount' => 't.amount',
+            'gateway' => 'pg.name',
+            'created_at' => 't.createdAt',
+            'updated_at' => 't.updatedAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 't.id') {
+                $qb->addOrderBy('t.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('t.id', \SortDirection::Descending);
+        }
 
         return $qb;
     }
@@ -156,14 +226,26 @@ class TransactionRepository extends EntityRepository
     }
 
     /**
-     * Find a processed transaction by gateway transaction id.
-     * Mirrors the legacy `findOne('Transaction', 'status = "processed" and txn_id = ?', ...)`.
+     * Find a bank debit still clearing: a received or locally failed transaction whose gateway
+     * status is still processing, excluding a given id. Used by the Stripe
+     * adapter to settle a clearing payment once the gateway answers it.
      */
-    public function findOneProcessedByTxnId(string $txnId): ?Transaction
+    public function findClearingByTxnId(string $txnId, int $gatewayId, int $excludeId): ?Transaction
     {
-        $transaction = $this->findOneBy(['status' => Transaction::STATUS_PROCESSED, 'txnId' => $txnId]);
-
-        return $transaction instanceof Transaction ? $transaction : null;
+        return $this->createQueryBuilder('t')
+            ->andWhere('t.txnId = :txn_id')
+            ->andWhere('IDENTITY(t.gateway) = :gateway_id')
+            ->andWhere('t.id != :exclude_id')
+            ->andWhere('t.status IN (:statuses)')
+            ->andWhere('t.txnStatus = :txn_status')
+            ->setParameter('txn_id', $txnId)
+            ->setParameter('gateway_id', $gatewayId)
+            ->setParameter('exclude_id', $excludeId)
+            ->setParameter('statuses', [Transaction::STATUS_RECEIVED, Transaction::STATUS_ERROR])
+            ->setParameter('txn_status', 'processing')
+            ->setMaxResults(1)
+            ->getQuery()
+            ->getOneOrNullResult();
     }
 
     /**
@@ -176,6 +258,10 @@ class TransactionRepository extends EntityRepository
      */
     public function findActiveByTxnIdAndGatewayId(string $txnId, int $gatewayId, int $excludeId): ?Transaction
     {
+        if ($this->ownsRecordedGatewayReceipt($excludeId, $txnId, $gatewayId)) {
+            return null;
+        }
+
         return $this->competingTransactionQuery($txnId, $gatewayId, $excludeId, [
             Transaction::STATUS_RECEIVED,
             Transaction::STATUS_PROCESSING,
@@ -190,10 +276,25 @@ class TransactionRepository extends EntityRepository
      */
     public function findProcessingOrProcessedByTxnId(string $txnId, ?int $gatewayId = null, ?int $excludeId = null): ?Transaction
     {
+        if ($excludeId !== null && $this->ownsRecordedGatewayReceipt($excludeId, $txnId, $gatewayId)) {
+            return null;
+        }
+
         return $this->competingTransactionQuery($txnId, $gatewayId, $excludeId, [
             Transaction::STATUS_PROCESSING,
             Transaction::STATUS_PROCESSED,
         ])->getQuery()->getOneOrNullResult();
+    }
+
+    private function ownsRecordedGatewayReceipt(int $id, string $txnId, ?int $gatewayId): bool
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $table = $connection->quoteSingleIdentifier('transaction');
+
+        return $connection->fetchOne(
+            "SELECT b.id FROM client_balance b JOIN $table t ON t.id = b.gateway_transaction_id WHERE t.id = :id AND t.txn_id = :txn_id AND (:any_gateway = 1 OR t.gateway_id = :gateway_id) LIMIT 1",
+            ['id' => $id, 'txn_id' => $txnId, 'any_gateway' => $gatewayId === null ? 1 : 0, 'gateway_id' => $gatewayId],
+        ) !== false;
     }
 
     /**

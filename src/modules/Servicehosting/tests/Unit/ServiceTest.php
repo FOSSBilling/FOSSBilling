@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Service as OrderService;
+use Box\Mod\Product\Entity\Product;
 use Box\Mod\Servicehosting\Entity\ServiceHosting;
 use Box\Mod\Servicehosting\Entity\ServiceHostingHp;
 use Box\Mod\Servicehosting\Entity\ServiceHostingServer;
@@ -19,6 +20,7 @@ use Box\Mod\Servicehosting\Repository\ServiceHostingHpRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingRepository;
 use Box\Mod\Servicehosting\Repository\ServiceHostingServerRepository;
 use Box\Mod\Servicehosting\Service;
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 
 use function Tests\Helpers\container;
@@ -30,7 +32,7 @@ afterEach(function (): void {
     Mockery::close();
 });
 
-test('batch enriches hosting accounts with orders and clients', function (): void {
+test('batch formats hosting timestamps and enriches accounts with orders and clients', function (string $createdAt, string $updatedAt): void {
     $service = new Service();
     $account = [
         'id' => 10,
@@ -42,11 +44,11 @@ test('batch enriches hosting accounts with orders and clients', function (): voi
         'reseller' => 0,
         'ip' => '192.0.2.10',
         'username' => 'example',
-        'created_at' => '2026-07-19 10:00:00',
-        'updated_at' => '2026-07-19 10:01:00',
+        'created_at' => $createdAt,
+        'updated_at' => $updatedAt,
     ];
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('fetchAllAssociative')
         ->once()
         ->with(Mockery::pattern('/FROM client_order/'), ['hosting', 10])
@@ -78,15 +80,20 @@ test('batch enriches hosting accounts with orders and clients', function (): voi
             'id' => 10,
             'server_id' => 2,
             'plan_id' => 3,
+            'created_at' => '2026-07-19 10:00:00',
+            'updated_at' => '2026-07-19 10:01:00',
             'client' => ['id' => 7, 'email' => 'client@example.com'],
             'order' => ['id' => 50, 'service_id' => 10, 'title' => 'Example hosting'],
         ])
         ->and($result[0]['order'])->not->toHaveKey('client');
-});
+})->with([
+    'legacy SQL rows' => ['2026-07-19 10:00:00', '2026-07-19 10:01:00'],
+    'SQL rows with microseconds' => ['2026-07-19 10:00:00.123456', '2026-07-19 10:01:00.654321'],
+]);
 
 test('batch returns hosting accounts without orders', function (): void {
     $service = new Service();
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('fetchAllAssociative')->once()->andReturn([]);
 
     $di = container();
@@ -120,8 +127,8 @@ test('validate order data', function (string $field, string $exceptionMessage, i
 
     try {
         $service->validateOrderData($data);
-        expect(true)->toBeFalse('Expected FOSSBilling\Exception was not thrown.');
-    } catch (FOSSBilling\Exception $e) {
+        expect(true)->toBeFalse('Expected ' . FOSSBilling\Core\Exception\BaseException::class . ' was not thrown.');
+    } catch (FOSSBilling\Core\Exception\BaseException $e) {
         expect($e->getMessage())->toBe($exceptionMessage);
         expect($e->getCode())->toBe($excCode);
     }
@@ -179,87 +186,193 @@ test('action create', function (): void {
     expect($result->getTld())->toBe($confArr['tld']);
 });
 
-test('action activate creates the account when it has not been provisioned yet', function (): void {
-    $orderModel = createEntity(Order::class);
+describe('hosting activation', function (): void {
+    beforeEach(function (): void {
+        $this->order = createEntity(Order::class);
+        $this->model = new ServiceHosting();
+        $this->model->setServiceHostingServer(new ServiceHostingServer());
+        $this->model->setSld('example');
+        $this->model->setTld('.com');
+        $this->config = [];
 
-    $model = new ServiceHosting();
-    $model->setServiceHostingServer(new ServiceHostingServer());
-    $model->setSld('example');
-    $model->setTld('.com');
+        $orderService = Mockery::mock(OrderService::class);
+        $orderService->shouldReceive('getOrderService')->atLeast()->once()->andReturn($this->model);
+        $orderService->shouldReceive('getConfig')->atLeast()->once()->andReturnUsing(fn (): array => $this->config);
 
-    $orderServiceMock = Mockery::mock(OrderService::class);
-    $orderServiceMock->shouldReceive('getOrderService')->atLeast()->once()->andReturn($model);
-    $orderServiceMock->shouldReceive('getConfig')->atLeast()->once()->andReturn([]);
+        $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
+        $serverRepo->shouldReceive('find')->atLeast()->once()->andReturn(new ServiceHostingServer());
+        $em = Mockery::mock(EntityManagerInterface::class);
+        $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
+        $em->shouldReceive('flush')->once();
 
-    $serverRepo = Mockery::mock(ServiceHostingServerRepository::class)->shouldIgnoreMissing();
-    $serverRepo->shouldReceive('find')->atLeast()->once()->andReturn(new ServiceHostingServer());
+        $this->logger = new Tests\Helpers\TestLogger();
+        $di = container();
+        $di['em'] = $em;
+        $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderService);
+        $di['logger'] = $this->logger;
 
-    $emMock = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
-    $emMock->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
-    $emMock->shouldReceive('flush')->atLeast()->once();
+        $this->serverManager = Mockery::mock(Server_Manager_Custom::class);
+        $this->serverManager->shouldReceive('getPasswordLength')->andReturn(12);
+        $this->service = Mockery::mock(Service::class)->makePartial();
+        $this->service->shouldReceive('getServerManager')->atLeast()->once()->andReturn($this->serverManager);
+        $this->service->setDi($di);
+    });
 
-    $di = container();
-    $di['em'] = $emMock;
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderServiceMock);
+    test('action activate creates the account when it has not been provisioned yet', function (): void {
+        $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->with('example.com')->andReturn('example');
 
-    $serverManagerMock = Mockery::mock('\Server_Manager_Custom');
-    $serverManagerMock->shouldReceive('getPasswordLength')->atLeast()->once()->andReturn(12);
-    $serverManagerMock->shouldReceive('generateUsername')->atLeast()->once()->with('example.com')->andReturn('example');
+        $account = (new Server_Account())->setUsername('example');
 
-    $adapterMock = Mockery::mock('\Server_Manager_Custom');
-    $adapterMock->shouldReceive('createAccount')->once();
+        $adapterMock = Mockery::mock('\Server_Manager_Custom');
+        $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
+        $adapterMock->shouldReceive('createAccount')->once()->andReturnTrue();
+        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturn(clone $account);
 
-    $serviceMock = Mockery::mock(Service::class)->makePartial();
-    $serviceMock->shouldReceive('getServerManager')->atLeast()->once()->andReturn($serverManagerMock);
-    $serviceMock->shouldReceive('_getAM')->once()->andReturn([$adapterMock, new Server_Account()]);
-    $serviceMock->setDi($di);
+        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, $account]);
 
-    $result = $serviceMock->action_activate($orderModel);
+        $result = $this->service->action_activate($this->order);
 
-    expect($result)->toBe(['username' => 'example'])
-        ->and($model->getUsername())->toBe('example');
-});
+        expect($result)->toBe(['username' => 'example'])
+            ->and($this->model->getUsername())->toBe('example');
+    });
 
-test('action activate does not recreate an account that was already provisioned', function (): void {
-    // Regression test: if a previous activation attempt already created the
-    // account on the server (its username was persisted), retrying must not
-    // call createAccount() again - the account already exists remotely and
-    // doing so only fails with a duplicate-account server error.
-    $orderModel = createEntity(Order::class);
+    test('action activate stores the username and ip the server reports after creating the account', function (string $mutation): void {
+        $this->model->setIp('10.0.0.1');
 
-    $model = new ServiceHosting();
-    $model->setServiceHostingServer(new ServiceHostingServer());
-    $model->setSld('example');
-    $model->setTld('.com');
-    $model->setUsername('example');
+        $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
 
-    $orderServiceMock = Mockery::mock(OrderService::class);
-    $orderServiceMock->shouldReceive('getOrderService')->atLeast()->once()->andReturn($model);
-    $orderServiceMock->shouldReceive('getConfig')->atLeast()->once()->andReturn([]);
+        $account = (new Server_Account())->setUsername('example')->setIp('10.0.0.1');
+        $adapterMock = Mockery::mock('\Server_Manager_Custom');
+        $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
+        $adapterMock->shouldReceive('createAccount')->once()->andReturnUsing(function (Server_Account $account) use ($mutation): bool {
+            if ($mutation === 'creation') {
+                $account->setUsername('client@example.com')->setIp('203.0.113.10');
+            }
 
-    $serverRepo = Mockery::mock(ServiceHostingServerRepository::class)->shouldIgnoreMissing();
-    $serverRepo->shouldReceive('find')->atLeast()->once()->andReturn(new ServiceHostingServer());
+            return true;
+        });
+        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturnUsing(function (Server_Account $account) use ($mutation): Server_Account {
+            if ($mutation === 'synchronization') {
+                return $account->setUsername('client@example.com')->setIp('203.0.113.10');
+            }
 
-    $emMock = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
-    $emMock->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
-    $emMock->shouldReceive('flush')->atLeast()->once();
+            return (clone $account)->setUsername('client@example.com')->setIp('203.0.113.10');
+        });
 
-    $di = container();
-    $di['em'] = $emMock;
-    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderServiceMock);
+        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, $account]);
 
-    $serverManagerMock = Mockery::mock('\Server_Manager_Custom');
-    $serverManagerMock->shouldReceive('getPasswordLength')->atLeast()->once()->andReturn(12);
-    $serverManagerMock->shouldNotReceive('generateUsername');
+        $result = $this->service->action_activate($this->order);
 
-    $serviceMock = Mockery::mock(Service::class)->makePartial();
-    $serviceMock->shouldReceive('getServerManager')->atLeast()->once()->andReturn($serverManagerMock);
-    $serviceMock->shouldNotReceive('_getAM');
-    $serviceMock->setDi($di);
+        expect($result)->toBe(['username' => 'client@example.com'])
+            ->and($this->model->getUsername())->toBe('client@example.com')
+            ->and($this->model->getIp())->toBe('203.0.113.10')
+            ->and($this->model->getPass())->toBe('********');
+    })->with(['returned account', 'creation', 'synchronization']);
 
-    $result = $serviceMock->action_activate($orderModel);
+    test('action activate distinguishes unsupported synchronization from a failure', function (string $managerClass, int $expectedWarnings): void {
+        $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
 
-    expect($result)->toBe(['username' => 'example']);
+        $adapterMock = Mockery::mock($managerClass)->makePartial();
+        $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
+        $adapterMock->shouldReceive('createAccount')->once()->andReturnTrue();
+        if ($managerClass === Server_Manager_Custom::class) {
+            $adapterMock->shouldReceive('synchronizeAccount')->once()->andThrow(new Server_Exception('Server unavailable'));
+        }
+
+        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, (new Server_Account())->setUsername('example')]);
+
+        $result = $this->service->action_activate($this->order);
+
+        expect($result)->toBe(['username' => 'example'])
+            ->and($this->model->getUsername())->toBe('example')
+            ->and(array_filter($this->logger->calls, static fn (array $call): bool => $call['method'] === 'warning'))->toHaveCount($expectedWarnings);
+    })->with([
+        'sync failure' => [Server_Manager_Custom::class, 1],
+        'Plesk' => [Server_Manager_Plesk::class, 0],
+        'DirectAdmin' => [Server_Manager_Directadmin::class, 0],
+    ]);
+
+    test('action activate synchronizes an imported account without creating it', function (): void {
+        $this->config = ['import' => true];
+
+        $this->serverManager->shouldNotReceive('getPasswordLength');
+        $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
+
+        $account = (new Server_Account())->setUsername('example');
+
+        $adapterMock = Mockery::mock('\Server_Manager_Custom');
+        $adapterMock->shouldNotReceive('prepareAccountCreation');
+        $adapterMock->shouldNotReceive('createAccount');
+        $adapterMock->shouldNotReceive('resumeAccountProvisioning');
+        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturn((clone $account)->setUsername('client@example.com'));
+
+        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, $account]);
+
+        $result = $this->service->action_activate($this->order);
+
+        expect($result)->toBe(['username' => 'client@example.com'])
+            ->and($this->model->getUsername())->toBe('client@example.com');
+    });
+
+    test('action activate completes an import when the server cannot be reached', function (): void {
+        $this->config = ['import' => true];
+
+        $this->serverManager->shouldNotReceive('getPasswordLength');
+        $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
+
+        $this->service->shouldReceive('_getAM')->once()->andThrow(new FOSSBilling\Core\Exception\BaseException('Server manager is not configured'));
+
+        $result = $this->service->action_activate($this->order);
+
+        expect($result)->toBe(['username' => 'example'])
+            ->and($this->model->getUsername())->toBe('example');
+    });
+
+    test('action activate keeps stored values when the server reports an incomplete account', function (): void {
+        $this->model->setIp('10.0.0.1');
+
+        $this->serverManager->shouldReceive('generateUsername')->atLeast()->once()->andReturn('example');
+
+        $account = (new Server_Account())->setUsername('example')->setIp('10.0.0.1');
+
+        $adapterMock = Mockery::mock('\Server_Manager_Custom');
+        $adapterMock->shouldReceive('prepareAccountCreation')->once()->andReturnFalse();
+        $adapterMock->shouldReceive('createAccount')->once()->andReturnTrue();
+        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturn(new Server_Account());
+
+        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, $account]);
+
+        $result = $this->service->action_activate($this->order);
+
+        $warnings = array_filter($this->logger->calls, static fn (array $call): bool => $call['method'] === 'warning');
+
+        expect($result)->toBe(['username' => 'example'])
+            ->and($this->model->getUsername())->toBe('example')
+            ->and($this->model->getIp())->toBe('10.0.0.1')
+            ->and($warnings)->toHaveCount(2);
+    });
+
+    test('action activate does not recreate an account that was already provisioned', function (): void {
+        $this->model->setUsername('example');
+
+        $this->serverManager->shouldNotReceive('getPasswordLength');
+        $this->serverManager->shouldNotReceive('generateUsername');
+
+        $account = (new Server_Account())->setUsername('example');
+
+        $adapterMock = Mockery::mock('\Server_Manager_Custom');
+        $adapterMock->shouldNotReceive('prepareAccountCreation');
+        $adapterMock->shouldNotReceive('createAccount');
+        $adapterMock->shouldNotReceive('resumeAccountProvisioning');
+        $adapterMock->shouldReceive('synchronizeAccount')->once()->andReturn((clone $account)->setIp('203.0.113.10'));
+
+        $this->service->shouldReceive('_getAM')->once()->andReturn([$adapterMock, $account]);
+
+        $result = $this->service->action_activate($this->order);
+
+        expect($result)->toBe(['username' => 'example'])
+            ->and($this->model->getIp())->toBe('203.0.113.10');
+    });
 });
 
 test('action renew', function (): void {
@@ -291,7 +404,7 @@ test('action renew order without active service', function (): void {
 
     $service->setDi($di);
     expect(fn (): bool => $service->action_renew($orderModel))
-        ->toThrow(FOSSBilling\Exception::class, sprintf('Order %d has no active service', $orderModel->id));
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Order %d has no active service', $orderModel->id));
 });
 
 test('action suspend', function (): void {
@@ -336,7 +449,24 @@ test('action suspend order without active service', function (): void {
 
     $service->setDi($di);
     expect(fn (): bool => $service->action_suspend($orderModel))
-        ->toThrow(FOSSBilling\Exception::class, sprintf('Order %d has no active service', $orderModel->id));
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Order %d has no active service', $orderModel->id));
+});
+
+test('deleting an unfinished hosting order cannot delete an unverified remote account', function (): void {
+    $order = createEntity(Order::class, ['status' => Order::STATUS_FAILED_SETUP]);
+    $model = (new ServiceHosting())->setUsername('example')->setProvisioningStep('create');
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->andReturn($model);
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $di['em']->shouldReceive('remove')->once()->with($model);
+    $di['em']->shouldReceive('flush')->once();
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldNotReceive('_getAM');
+    $service->setDi($di);
+
+    expect(fn () => $service->action_delete($order))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'unfinished setup');
+    $service->action_delete($order, forceDelete: true);
 });
 
 test('action unsuspend', function (): void {
@@ -379,7 +509,7 @@ test('action unsuspend order without active service', function (): void {
 
     $service->setDi($di);
     expect(fn (): bool => $service->action_unsuspend($orderModel))
-        ->toThrow(FOSSBilling\Exception::class, sprintf('Order %d has no active service', $orderModel->id));
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Order %d has no active service', $orderModel->id));
 });
 
 test('action cancel', function (): void {
@@ -422,7 +552,7 @@ test('action cancel order without active service', function (): void {
 
     $service->setDi($di);
     expect(fn (): bool => $service->action_cancel($orderModel))
-        ->toThrow(FOSSBilling\Exception::class, sprintf('Order %d has no active service', $orderModel->id));
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, sprintf('Order %d has no active service', $orderModel->id));
 });
 
 test('action delete', function (): void {
@@ -450,6 +580,54 @@ test('action delete', function (): void {
     $serviceMock->action_delete($orderModel);
 });
 
+test('action delete with force removes local service when remote cancel fails', function (): void {
+    $orderModel = createEntity(Order::class, ['status' => Order::STATUS_ACTIVE]);
+    $model = new ServiceHosting();
+
+    $orderServiceMock = Mockery::mock(OrderService::class);
+    $orderServiceMock->shouldReceive('getOrderService')->andReturn($model);
+
+    $emMock = Mockery::mock(EntityManagerInterface::class);
+    $emMock->shouldReceive('remove')->once()->with($model);
+    $emMock->shouldReceive('flush')->once();
+    $emMock->shouldIgnoreMissing();
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderServiceMock);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('action_cancel')->once()->andThrow(new FOSSBilling\Core\Exception\BaseException('WHM unreachable'));
+
+    $serviceMock->setDi($di);
+    $serviceMock->action_delete($orderModel, true);
+});
+
+test('action delete without force rethrows remote cancel failure', function (): void {
+    $orderModel = createEntity(Order::class, ['status' => Order::STATUS_ACTIVE]);
+    $model = new ServiceHosting();
+
+    $orderServiceMock = Mockery::mock(OrderService::class);
+    $orderServiceMock->shouldReceive('getOrderService')->andReturn($model);
+
+    $emMock = Mockery::mock(EntityManagerInterface::class);
+    $emMock->shouldNotReceive('remove');
+    $emMock->shouldIgnoreMissing();
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderServiceMock);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('action_cancel')->once()->andThrow(new FOSSBilling\Core\Exception\BaseException('WHM unreachable'));
+
+    $serviceMock->setDi($di);
+
+    expect(fn () => $serviceMock->action_delete($orderModel, false))->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'WHM unreachable');
+});
+
 test('change account plan', function (): void {
     $service = new Service();
     $orderModel = createEntity(Order::class, ['status' => Order::STATUS_ACTIVE]);
@@ -464,7 +642,7 @@ test('change account plan', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serverManagerMock = Mockery::mock('\Server_Manager_Custom');
@@ -502,7 +680,7 @@ test('change account username', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $serviceMock->setDi($di);
 
@@ -518,7 +696,7 @@ test('change account username missing username', function (): void {
     $data = [];
 
     expect(fn (): bool => $service->changeAccountUsername($orderModel, $model, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'Account username is missing or is invalid');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Account username is missing or is invalid');
 });
 
 test('change account ip', function (): void {
@@ -545,7 +723,7 @@ test('change account ip', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $serviceMock->setDi($di);
 
@@ -561,7 +739,7 @@ test('change account ip missing ip', function (): void {
     $model = new ServiceHosting();
 
     expect(fn (): bool => $service->changeAccountIp($orderModel, $model, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'Account IP address is missing or is invalid');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Account IP address is missing or is invalid');
 });
 
 test('change account domain', function (): void {
@@ -589,7 +767,7 @@ test('change account domain', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $serviceMock->setDi($di);
 
@@ -605,7 +783,7 @@ test('change account domain missing params', function (): void {
     $model = new ServiceHosting();
 
     expect(fn (): bool => $service->changeAccountDomain($orderModel, $model, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'Domain SLD or TLD is missing');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Domain SLD or TLD is missing');
 });
 
 test('change account password', function (): void {
@@ -633,7 +811,7 @@ test('change account password', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $serviceMock->setDi($di);
 
@@ -649,7 +827,7 @@ test('change account password missing params', function (): void {
     $model = new ServiceHosting();
 
     expect(fn (): bool => $service->changeAccountPassword($orderModel, $model, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'Account password is missing or is invalid');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Account password is missing or is invalid');
 });
 
 test('sync', function (): void {
@@ -680,13 +858,24 @@ test('sync', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $serviceMock->setDi($di);
 
     $result = $serviceMock->sync($orderModel, $model);
     expect($result)->toBeTrue();
 });
+
+test('manual sync reports unsupported synchronization', function (string $managerClass): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('_getAM')->once()->andReturn([
+        Mockery::mock($managerClass)->makePartial(),
+        new Server_Account(),
+    ]);
+
+    expect(fn () => $service->sync(createEntity(Order::class), new ServiceHosting()))
+        ->toThrow(Server_UnsupportedOperationException::class);
+})->with([Server_Manager_Plesk::class, Server_Manager_Directadmin::class]);
 
 test('to api array', function (): void {
     $service = new Service();
@@ -745,7 +934,7 @@ test('update', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $service->setDi($di);
 
     $result = $service->update($model, $data);
@@ -756,6 +945,19 @@ test('get server managers', function (): void {
     $service = new Service();
     $result = $service->getServerManagers();
     expect($result)->toBeArray();
+});
+
+test('get server managers skips managers without a usable config', function (): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getServerManagerConfig')->andReturnUsing(
+        fn ($manager) => $manager === 'Custom' ? [] : ['label' => $manager]
+    );
+
+    $result = $service->getServerManagers();
+
+    expect($result)->toBeArray();
+    expect($result)->not->toHaveKey('Custom');
+    expect($result)->not->toBeEmpty();
 });
 
 test('get server manager config', function (): void {
@@ -788,7 +990,7 @@ test('get server pairs', function (): void {
         ],
     ];
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('fetchAllAssociative')->atLeast()->once()->andReturn($queryResult);
 
     $di = container();
@@ -808,6 +1010,44 @@ test('get server search query', function (): void {
     expect($result[1])->toEqual([]);
 });
 
+test('get server search query applies allowlisted sort', function (): void {
+    $service = new Service();
+
+    [$query] = $service->getServersSearchQuery(['sort' => 'name', 'direction' => 'desc']);
+    expect($query)->toContain('ORDER BY name DESC, id DESC');
+
+    [$pkQuery] = $service->getServersSearchQuery(['sort' => 'id', 'direction' => 'desc']);
+    expect($pkQuery)->toContain('ORDER BY id DESC');
+    expect($pkQuery)->not->toContain('id DESC, id DESC');
+
+    [$defaultQuery] = $service->getServersSearchQuery([]);
+    expect($defaultQuery)->toContain('ORDER BY id ASC');
+
+    [$invalidQuery] = $service->getServersSearchQuery(['sort' => 'password']);
+    expect($invalidQuery)->toContain('ORDER BY id ASC');
+    expect($invalidQuery)->not->toContain('password');
+});
+
+test('get accounts search query applies allowlisted sort', function (): void {
+    $service = new Service();
+
+    [$query, $params] = $service->getAccountsSearchQuery(['server_id' => 3, 'sort' => 'username']);
+    expect($query)->toContain('WHERE service_hosting_server_id = :server_id');
+    expect($params)->toEqual(['server_id' => 3]);
+    expect($query)->toContain('ORDER BY username ASC, id ASC');
+
+    [$pkQuery] = $service->getAccountsSearchQuery(['sort' => 'id', 'direction' => 'desc']);
+    expect($pkQuery)->toContain('ORDER BY id DESC');
+    expect($pkQuery)->not->toContain('id DESC, id DESC');
+
+    [$defaultQuery] = $service->getAccountsSearchQuery([]);
+    expect($defaultQuery)->toContain('ORDER BY id ASC');
+
+    [$invalidQuery] = $service->getAccountsSearchQuery(['sort' => 'pass']);
+    expect($invalidQuery)->toContain('ORDER BY id ASC');
+    expect($invalidQuery)->not->toContain('pass');
+});
+
 test('create server', function (): void {
     $service = new Service();
     $newId = 1;
@@ -820,9 +1060,9 @@ test('create server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -842,6 +1082,48 @@ test('create server', function (): void {
     expect($persistedServer->getMaxAccounts())->toBeNull();
 });
 
+test('new CWP servers default to background provisioning for a verified v2 connection', function (string $key, array $config, bool $enabled, bool $connects): void {
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('testConnection')->times((int) $enabled)->andReturn($connects);
+
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('persist')->times((int) $connects)->andReturnUsing(function (ServiceHostingServer $server) use ($enabled): void {
+        expect($server->getConfig()['async_provisioning'])->toBe($enabled);
+        setEntityId($server, 1);
+    });
+    $em->shouldReceive('flush')->times((int) $connects);
+    $di = require PATH_ROOT . '/di.php';
+    $di['em'] = $em;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $service->setDi($di);
+
+    $create = fn () => $service->createServer('CWP', '192.0.2.1', 'CWP', ['accesshash' => $key, 'config' => $config]);
+    if ($connects) {
+        expect($create())->toBe(1);
+    } else {
+        expect($create)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection test failed');
+    }
+})->with([
+    'REST v2' => ['cwp2_test', [], true, true],
+    'legacy API key' => ['legacy-key', [], false, true],
+    'explicitly disabled' => ['cwp2_test', ['async_provisioning' => false], false, true],
+    'connection check fails' => ['cwp2_test', [], true, false],
+]);
+
+test('a failed connection test leaves background provisioning disabled on an existing server', function (): void {
+    $di = require PATH_ROOT . '/di.php';
+    $adapter = Mockery::mock(Server_Manager_CWP::class);
+    $adapter->shouldReceive('testConnection')->once()->andReturn(false);
+    $di['server_manager'] = $di->protect(fn () => $adapter);
+    $service = new Service();
+    $service->setDi($di);
+    $server = (new ServiceHostingServer())->setManager('CWP')->setAccesshash('cwp2_test');
+
+    expect(fn () => $service->updateServer($server, ['config' => ['async_provisioning' => true]]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection test failed')
+        ->and($server->getConfig())->toBeNull();
+});
+
 test('delete server', function (): void {
     $service = new Service();
     $hostingServerModel = new ServiceHostingServer();
@@ -854,7 +1136,7 @@ test('delete server', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $service->setDi($di);
 
     $result = $service->deleteServer($hostingServerModel);
@@ -888,9 +1170,9 @@ test('update server', function (): void {
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
 
     $service->setDi($di);
@@ -900,6 +1182,50 @@ test('update server', function (): void {
     expect($hostingServerModel->isActive())->toBeTrue();
     expect($hostingServerModel->isSecure())->toBeFalse();
     expect($hostingServerModel->getMaxAccounts())->toBe(12);
+});
+
+test('Hestia server settings require access keys when enabling background provisioning', function (): void {
+    $service = new Service();
+    $service->setDi(require PATH_ROOT . '/di.php');
+    $enabled = ['async_provisioning' => true];
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('admin')->setConfig(['async_provisioning' => false]);
+
+    $previousIgnoreArgs = ini_set('zend.exception_ignore_args', '0');
+
+    try {
+        expect(fn () => $service->createServer('Hestia', '192.0.2.1', 'Hestia', ['accesshash' => 'fixture-secret', 'config' => $enabled]))
+            ->toThrow(function (Server_Exception $error): void {
+                $arguments = json_encode(array_column($error->getTrace(), 'args'), JSON_PARTIAL_OUTPUT_ON_ERROR);
+                expect($error->getMessage())->toContain('requires an access key ID and secret key')
+                    ->and(str_contains((string) $arguments, 'fixture-secret'))->toBeFalse();
+            });
+        expect(ini_get('zend.exception_ignore_args'))->toBe('0');
+    } finally {
+        if ($previousIgnoreArgs !== false) {
+            ini_set('zend.exception_ignore_args', $previousIgnoreArgs);
+        }
+    }
+
+    expect(fn () => $service->updateServer($server, ['config' => $enabled]))
+        ->toThrow(Server_Exception::class, 'requires an access key ID and secret key')
+        ->and($server->getConfig())->toBe(['async_provisioning' => false]);
+});
+
+test('changing the server manager drops inherited background provisioning settings', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['server_manager_class'] = $di->protect(static fn (string $manager): string => match ($manager) {
+        'Hestia' => Server_Manager_Hestia::class,
+        'Plesk' => Server_Manager_Plesk::class,
+    });
+    $service->setDi($di);
+    $server = (new ServiceHostingServer())->setManager('Hestia')->setUsername('access-id')->setAccesshash('access-key')
+        ->setConfig(['async_provisioning' => true, 'tls_verify' => true]);
+
+    expect($service->updateServer($server, ['config' => ['tls_verify' => false]]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['async_provisioning' => true, 'tls_verify' => false]);
+    expect($service->updateServer($server, ['manager' => 'Plesk', 'config' => ['userprefix' => 'hosting']]))->toBeTrue()
+        ->and($server->getConfig())->toBe(['tls_verify' => false, 'userprefix' => 'hosting']);
 });
 
 test('get server manager', function (): void {
@@ -922,7 +1248,7 @@ test('get server manager manager not defined', function (): void {
     $hostingServerModel = new ServiceHostingServer();
 
     expect(fn () => $service->getServerManager($hostingServerModel))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('get server manager server manager invalid', function (): void {
@@ -935,7 +1261,7 @@ test('get server manager server manager invalid', function (): void {
     $service->setDi($di);
 
     expect(fn () => $service->getServerManager($hostingServerModel))
-        ->toThrow(FOSSBilling\Exception::class, 'Server manager Custom is invalid.');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Server manager Custom is invalid.');
 });
 
 test('test connection', function (): void {
@@ -968,7 +1294,7 @@ test('get hp pairs', function (): void {
         ],
     ];
 
-    $connection = Mockery::mock(Doctrine\DBAL\Connection::class);
+    $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('fetchAllAssociative')->atLeast()->once()->andReturn($queryResult);
 
     $di = container();
@@ -988,16 +1314,37 @@ test('get hp search query', function (): void {
     expect($result[1])->toEqual([]);
 });
 
+test('get hp search query applies allowlisted sort', function (): void {
+    $service = new Service();
+
+    [$query] = $service->getHpSearchQuery(['sort' => 'name', 'direction' => 'desc']);
+    expect($query)->toContain('ORDER BY name DESC, id DESC');
+
+    [$pkQuery] = $service->getHpSearchQuery(['sort' => 'id', 'direction' => 'desc']);
+    expect($pkQuery)->toContain('ORDER BY id DESC');
+    expect($pkQuery)->not->toContain('id DESC, id DESC');
+
+    [$defaultQuery] = $service->getHpSearchQuery([]);
+    expect($defaultQuery)->toContain('ORDER BY id asc');
+
+    [$invalidQuery] = $service->getHpSearchQuery(['sort' => 'config']);
+    expect($invalidQuery)->toContain('ORDER BY id asc');
+});
+
 test('delete hp', function (): void {
     $service = new Service();
     $model = new ServiceHostingHp();
     setEntityId($model, 1);
 
+    $connectionMock = Mockery::mock(Connection::class);
+    $connectionMock->shouldReceive('fetchFirstColumn')->atLeast()->once()->andReturn([]);
+
     $repo = Mockery::mock(ServiceHostingRepository::class);
-    $repo->shouldReceive('findOneBy')->atLeast()->once()->andReturn(null);
+    $repo->shouldReceive('findOneBy')->andReturn(null);
     $repo->shouldIgnoreMissing();
 
     $emMock = Mockery::mock(EntityManagerInterface::class);
+    $emMock->shouldReceive('getConnection')->andReturn($connectionMock);
     $emMock->shouldReceive('getRepository')->with(ServiceHosting::class)->andReturn($repo);
     $emMock->shouldReceive('remove')->atLeast()->once();
     $emMock->shouldReceive('flush')->atLeast()->once();
@@ -1005,11 +1352,33 @@ test('delete hp', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $service->setDi($di);
 
     $result = $service->deleteHp($model);
     expect($result)->toBeTrue();
+});
+
+test('delete hp refuses orphaned usages without detaching', function (): void {
+    $service = new Service();
+    $model = new ServiceHostingHp();
+    setEntityId($model, 1);
+
+    $connectionMock = Mockery::mock(Connection::class);
+    $connectionMock->shouldReceive('fetchFirstColumn')->once()->andReturn([5]);
+    $connectionMock->shouldReceive('fetchFirstColumn')->once()->andReturn([]);
+
+    $emMock = Mockery::mock(EntityManagerInterface::class);
+    $emMock->shouldReceive('getConnection')->andReturn($connectionMock);
+    $emMock->shouldNotReceive('remove');
+    $emMock->shouldIgnoreMissing();
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $service->setDi($di);
+
+    expect(fn () => $service->deleteHp($model))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'orphaned');
 });
 
 test('to hosting hp api array', function (): void {
@@ -1044,7 +1413,7 @@ test('update hp', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1067,7 +1436,7 @@ test('create hp', function (array $data, string $expectedBandwidth, string $expe
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $service->setDi($di);
 
@@ -1102,7 +1471,7 @@ test('create hp', function (array $data, string $expectedBandwidth, string $expe
 test('get server package', function (): void {
     $service = new Service();
     $model = new ServiceHostingHp();
-    $model->setConfig('{}');
+    $model->setConfig([]);
 
     $di = container();
 
@@ -1122,7 +1491,7 @@ test('get server manager with log', function (): void {
     $serviceMock->shouldReceive('getServerManager')->atLeast()->once()->andReturn($serverManagerMock);
 
     $orderServiceMock = Mockery::mock(OrderService::class);
-    $orderServiceMock->shouldReceive('getLogger')->atLeast()->once()->andReturn(new FOSSBilling\Logger());
+    $orderServiceMock->shouldReceive('getLogger')->atLeast()->once()->andReturn(new FOSSBilling\Core\Logging\Logger());
 
     $di = container();
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderServiceMock);
@@ -1143,23 +1512,57 @@ test('get manager urls', function (): void {
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('getServerManager')->atLeast()->once()->andReturn($serverManagerMock);
 
-    $result = $serviceMock->getManagerUrls($hostingServerModel);
-    expect($result)->toBeArray();
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeString();
+    $di = container();
+    $serviceMock->setDi($di);
+
+    expect($serviceMock->getManagerUrls($hostingServerModel))->toBe(['/login', '/admin/login'])
+        ->and($di['logger']->calls)->toBe([]);
 });
 
-test('get manager urls exception', function (): void {
-    $hostingServerModel = new ServiceHostingServer();
+test('get manager urls logs adapter failures and returns unavailable links', function (Throwable $error): void {
+    $hostingServerModel = createEntity(ServiceHostingServer::class, ['id' => 42]);
     $hostingServerModel->setManager('Custom');
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
-    $serviceMock->shouldReceive('getServerManager')->atLeast()->once()->andThrow(new Exception('Controlled unit test exception'));
+    $serviceMock->shouldReceive('getServerManager')->once()->with($hostingServerModel)->andThrow($error);
 
-    $result = $serviceMock->getManagerUrls($hostingServerModel);
-    expect($result)->toBeArray();
-    expect($result[0])->toBeFalse();
-    expect($result[1])->toBeFalse();
+    $di = container();
+    $serviceMock->setDi($di);
+
+    expect($serviceMock->getManagerUrls($hostingServerModel))->toBe([false, false])
+        ->and($di['logger']->calls)->toBe([
+            [
+                'method' => 'error',
+                'params' => ['Failed to retrieve control panel URLs.', [
+                    'server_id' => 42,
+                    'manager' => 'Custom',
+                    'exception_class' => $error::class,
+                    'exception_file' => $error->getFile(),
+                    'exception_line' => $error->getLine(),
+                ]],
+            ],
+        ]);
+})->with([
+    'exception' => [new Exception('Adapter credentials: secret')],
+    'parse error' => [new ParseError('Adapter credentials: secret')],
+    'type error' => [new TypeError('Adapter credentials: secret')],
+]);
+
+test('get manager urls returns unavailable links when reseller URL generation fails', function (): void {
+    $server = new ServiceHostingServer();
+    $server->setManager('Custom');
+    $manager = Mockery::mock('\Server_Manager_Custom');
+    $manager->shouldReceive('getLoginUrl')->once()->with(null)->andReturn('/login');
+    $manager->shouldReceive('getResellerLoginUrl')->once()->with(null)->andThrow(new TypeError('Controlled URL failure'));
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('getServerManager')->once()->with($server)->andReturn($manager);
+    $di = container();
+    $service->setDi($di);
+
+    expect($service->getManagerUrls($server))->toBe([false, false])
+        ->and($di['logger']->calls)->toHaveCount(1)
+        ->and($di['logger']->calls[0]['method'])->toBe('error');
 });
 
 test('get free tlds free tlds are not set', function (): void {
@@ -1197,7 +1600,7 @@ test('get free tlds free tlds are not set', function (): void {
     });
 
     $service->setDi($di);
-    $product = new Box\Mod\Product\Entity\Product();
+    $product = new Product();
     $result = $service->getFreeTlds($product);
     expect($result)->toBeArray();
 });
@@ -1207,15 +1610,140 @@ test('get free tlds', function (): void {
     $config = [
         'free_tlds' => ['.com'],
     ];
+
+    $fullRow = [
+        'id' => 1,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => true,
+        'allow_register' => true,
+    ];
+    $tldModel = new Box\Mod\Servicedomain\Entity\Tld();
+    $tldModel->setTld('.com');
+
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn($tldModel);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->andReturn($fullRow);
+
     $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
 
     $service->setDi($di);
-    $product = new Box\Mod\Product\Entity\Product();
-    $product->setConfig(json_encode($config));
+    $product = new Product();
+    $product->setConfig($config);
 
     $result = $service->getFreeTlds($product);
-    expect($result)->toBeArray();
-    expect($result)->not->toBeEmpty();
+    expect($result)->toBe([$fullRow]);
+});
+
+test('get free tlds skips unknown entries and duplicates', function (): void {
+    $service = new Service();
+    $config = [
+        'free_tlds' => ['.com', '.nu', '.com', '.unknown', '', null],
+    ];
+
+    $comRow = [
+        'id' => 1,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => true,
+        'allow_register' => true,
+    ];
+    $nuRow = [
+        'id' => 2,
+        'tld' => '.nu',
+        'price_registration' => '0.00',
+        'active' => true,
+        'allow_register' => true,
+    ];
+    $comTld = new Box\Mod\Servicedomain\Entity\Tld();
+    $comTld->setTld('.com');
+    setEntityId($comTld, 1);
+    $nuTld = new Box\Mod\Servicedomain\Entity\Tld();
+    $nuTld->setTld('.nu');
+    setEntityId($nuTld, 2);
+
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->twice()->with('.com')->andReturn($comTld);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.nu')->andReturn($nuTld);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.unknown')->andReturn(null);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->with($comTld, null)->andReturn($comRow);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->with($nuTld, null)->andReturn($nuRow);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
+
+    $service->setDi($di);
+    $product = new Product();
+    $product->setConfig($config);
+
+    $result = $service->getFreeTlds($product);
+    expect($result)->toBe([$comRow, $nuRow]);
+});
+
+test('get free tlds skips entries that fail tld normalization', function (): void {
+    $service = new Service();
+    $config = [
+        'free_tlds' => [' ', '.com'],
+    ];
+
+    $fullRow = [
+        'id' => 1,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => true,
+        'allow_register' => true,
+    ];
+    $tldModel = new Box\Mod\Servicedomain\Entity\Tld();
+    $tldModel->setTld('.com');
+    setEntityId($tldModel, 1);
+
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with(' ')->andThrow(new FOSSBilling\Core\Exception\InformationException('TLD is invalid.'));
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn($tldModel);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->with($tldModel, null)->andReturn($fullRow);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
+
+    $service->setDi($di);
+    $product = new Product();
+    $product->setConfig($config);
+
+    $result = $service->getFreeTlds($product);
+    expect($result)->toBe([$fullRow]);
+});
+
+test('get free tlds keeps explicitly configured inactive tlds', function (): void {
+    $service = new Service();
+    $config = [
+        'free_tlds' => ['.com'],
+    ];
+
+    $inactiveRow = [
+        'id' => 2,
+        'tld' => '.com',
+        'price_registration' => '0.00',
+        'active' => false,
+        'allow_register' => true,
+    ];
+    $tldModel = new Box\Mod\Servicedomain\Entity\Tld();
+    $tldModel->setTld('.com');
+    $tldModel->setActive(false);
+
+    $serviceDomainServiceMock = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $serviceDomainServiceMock->shouldReceive('tldFindOneByTld')->once()->with('.com')->andReturn($tldModel);
+    $serviceDomainServiceMock->shouldReceive('tldToApiArray')->once()->andReturn($inactiveRow);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $serviceDomainServiceMock);
+
+    $service->setDi($di);
+    $product = new Product();
+    $product->setConfig($config);
+
+    $result = $service->getFreeTlds($product);
+    expect($result)->toBe([$inactiveRow]);
 });
 
 test('get server manager secret fields', function (string $manager, array $expected): void {
@@ -1314,9 +1842,9 @@ test('updateServer keeps the existing secret when the incoming value is blank', 
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
     $service->setDi($di);
 
@@ -1349,9 +1877,9 @@ test('updateServer replaces the stored secret when a new value is submitted', fu
     $emMock->shouldReceive('flush')->atLeast()->once();
     $emMock->shouldIgnoreMissing();
 
-    $di = container();
+    $di = require PATH_ROOT . '/di.php';
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['loggedin_admin'] = \Tests\Helpers\admin(['id' => 7]);
     $service->setDi($di);
 
@@ -1431,10 +1959,26 @@ test('clientSettableConfigKeys returns the hosting allowlist', function (): void
     expect($allowed)->not->toContain('reseller');
 });
 
+test('adminControlledConfigKeys returns the hosting admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain(
+        'server_id',
+        'hosting_plan_id',
+        'reseller',
+        'subdomain_base_domain',
+        'free_domain',
+        'free_tlds',
+        'import',
+        'username',
+        'password',
+    );
+});
+
 test('validateOrderData rejects admin-controlled values differing from product config', function (string $field, mixed $injectedValue): void {
     $service = new Service();
-    $product = createEntity(Box\Mod\Product\Entity\Product::class, [
-        'config' => json_encode(['server_id' => 1, 'hosting_plan_id' => 2, 'reseller' => false]),
+    $product = createEntity(Product::class, [
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 2, 'reseller' => false],
     ]);
     $data = [
         'server_id' => 1,
@@ -1448,8 +1992,8 @@ test('validateOrderData rejects admin-controlled values differing from product c
 
     try {
         $service->validateOrderData($data, $product);
-        expect(true)->toBeFalse('Expected FOSSBilling\InformationException was not thrown.');
-    } catch (FOSSBilling\InformationException $e) {
+        expect(true)->toBeFalse('Expected ' . FOSSBilling\Core\Exception\InformationException::class . ' was not thrown.');
+    } catch (FOSSBilling\Core\Exception\InformationException $e) {
         expect($e->getMessage())->toBe('The requested configuration does not match the selected product.');
         expect($e->getCode())->toBe(705);
     }
@@ -1461,8 +2005,8 @@ test('validateOrderData rejects admin-controlled values differing from product c
 
 test('validateOrderData accepts values matching product config', function (): void {
     $service = new Service();
-    $product = createEntity(Box\Mod\Product\Entity\Product::class, [
-        'config' => json_encode(['server_id' => 1, 'hosting_plan_id' => 2, 'reseller' => false]),
+    $product = createEntity(Product::class, [
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 2, 'reseller' => false],
     ]);
     $data = [
         'server_id' => 1,
@@ -1479,11 +2023,11 @@ test('validateOrderData accepts values matching product config', function (): vo
 test('getOrderableHpPairs returns only plans referenced by enabled products', function (): void {
     $service = new Service();
 
-    $hostingProduct = createEntity(Box\Mod\Product\Entity\Product::class, [
-        'config' => json_encode(['server_id' => 1, 'hosting_plan_id' => 3]),
+    $hostingProduct = createEntity(Product::class, [
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 3],
     ]);
-    $unrelatedProduct = createEntity(Box\Mod\Product\Entity\Product::class, [
-        'config' => '{}',
+    $unrelatedProduct = createEntity(Product::class, [
+        'config' => [],
     ]);
 
     $plan = new ServiceHostingHp();
@@ -1509,7 +2053,7 @@ test('getOrderableHpPairs returns only plans referenced by enabled products', fu
 
     $emMock = Mockery::mock(EntityManagerInterface::class);
     $emMock->shouldReceive('getRepository')
-        ->with(Box\Mod\Product\Entity\Product::class)
+        ->with(Product::class)
         ->andReturn($productRepo);
     $emMock->shouldReceive('getRepository')
         ->with(ServiceHostingHp::class)
@@ -1530,7 +2074,7 @@ test('getOrderableHpPairs returns empty array when no products reference plans',
 
     $emMock = Mockery::mock(EntityManagerInterface::class);
     $emMock->shouldReceive('getRepository')
-        ->with(Box\Mod\Product\Entity\Product::class)
+        ->with(Product::class)
         ->andReturn($productRepo);
 
     $di = container();
@@ -1538,4 +2082,485 @@ test('getOrderableHpPairs returns empty array when no products reference plans',
     $service->setDi($di);
 
     expect($service->getOrderableHpPairs())->toBe([]);
+});
+
+test('get domain product from config returns false when no domain action is supplied', function (): void {
+    $service = new Service();
+    $service->setDi(container());
+
+    $product = createEntity(Product::class, [
+        'title' => 'Hosting',
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 2],
+    ]);
+    $data = ['server_id' => 1, 'hosting_plan_id' => 2, 'sld' => 'example', 'tld' => '.com'];
+
+    expect($service->getDomainProductFromConfig($product, $data))->toBeFalse();
+});
+
+test('cart product title falls back when owndomain fields are missing', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
+    $service->setDi($di);
+
+    $product = createEntity(Product::class, [
+        'title' => 'Hosting',
+        'config' => ['domain' => ['action' => 'owndomain']],
+    ]);
+
+    expect($service->getCartProductTitle($product, []))->toBe('Hosting');
+});
+
+test('refreshes provisioning defaults while preserving order choices', function (bool $hasService): void {
+    $original = ['server_id' => 1, 'hosting_plan_id' => 2, 'sld' => 'example', 'tld' => '.com', 'password' => 'secret', 'import' => false, 'period' => '1Y'];
+    $order = createEntity(Order::class, ['id' => 50, 'product_id' => 9, 'service_type' => 'hosting', 'status' => Order::STATUS_FAILED_SETUP, 'config' => $original]);
+    $product = createEntity(Product::class, ['config' => ['server_id' => 3, 'hosting_plan_id' => 4, 'reseller' => true, 'period' => '1M']]);
+    $server = createEntity(ServiceHostingServer::class, ['id' => 3, 'ip' => '192.0.2.3']);
+    $plan = createEntity(ServiceHostingHp::class, ['id' => 4]);
+    $model = $hasService ? new ServiceHosting() : null;
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->once()->with($order)->andReturn($model);
+    $orderService->shouldReceive('getConfig')->once()->with($order)->andReturn($original);
+    $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
+    $serverRepo->shouldReceive('find')->once()->with(3)->andReturn($server);
+    $planRepo = Mockery::mock(ServiceHostingHpRepository::class);
+    $planRepo->shouldReceive('find')->once()->with(4)->andReturn($plan);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('find')->once()->with(Product::class, 9)->andReturn($product);
+    $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
+    $em->shouldReceive('getRepository')->with(ServiceHostingHp::class)->andReturn($planRepo);
+    $em->shouldReceive('flush')->once();
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $service = new Service();
+    $service->setDi($di);
+
+    expect($service->refreshProductConfiguration($order))->toBeTrue();
+    expect($order->getConfig())->toBe(array_replace($original, ['server_id' => 3, 'hosting_plan_id' => 4, 'reseller' => true]));
+    if ($hasService) {
+        expect($model->getServiceHostingServer())->toBe($server);
+        expect($model->getServiceHostingHp())->toBe($plan);
+        expect($model->getIp())->toBe('192.0.2.3');
+        expect($model->isReseller())->toBeTrue();
+    }
+})->with([true, false]);
+
+test('rejects refreshing active hosting orders', function (): void {
+    $service = new Service();
+    $order = createEntity(Order::class, ['service_type' => 'hosting', 'status' => Order::STATUS_ACTIVE]);
+    expect(fn () => $service->refreshProductConfiguration($order))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
+});
+
+test('rejects refreshing a failed order with a saved username', function (): void {
+    $order = createEntity(Order::class, ['service_type' => 'hosting', 'status' => Order::STATUS_FAILED_SETUP]);
+    $model = createEntity(ServiceHosting::class, ['username' => 'existing']);
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->once()->with($order)->andReturn($model);
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $service = new Service();
+    $service->setDi($di);
+    expect(fn () => $service->refreshProductConfiguration($order))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
+});
+
+test('previews effective service values and product defaults without writing', function (bool $hasUsername): void {
+    $order = createEntity(Order::class, ['product_id' => 9, 'service_type' => 'hosting', 'status' => Order::STATUS_FAILED_SETUP]);
+    $server = createEntity(ServiceHostingServer::class, ['id' => 3, 'name' => 'New server']);
+    $plan = createEntity(ServiceHostingHp::class, ['id' => 4, 'name' => 'New plan']);
+    $oldServer = createEntity(ServiceHostingServer::class, ['id' => 1, 'name' => 'Old server']);
+    $oldPlan = createEntity(ServiceHostingHp::class, ['id' => 2, 'name' => 'Old plan']);
+    $model = new ServiceHosting();
+    $model->setServiceHostingServer($oldServer);
+    $model->setServiceHostingHp($oldPlan);
+    $model->setReseller(false);
+    if ($hasUsername) {
+        $model->setUsername('possibly-provisioned');
+    }
+    $product = createEntity(Product::class, ['config' => ['server_id' => 3, 'hosting_plan_id' => 4, 'reseller' => true]]);
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->once()->with($order)->andReturn($model);
+    // The service values take precedence over an independently edited order config.
+    $orderService->shouldReceive('getConfig')->once()->with($order)->andReturn(['server_id' => 3, 'hosting_plan_id' => 4]);
+    $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
+    $serverRepo->shouldReceive('find')->with(1)->andReturn($oldServer);
+    $serverRepo->shouldReceive('find')->with(3)->andReturn($server);
+    $planRepo = Mockery::mock(ServiceHostingHpRepository::class);
+    $planRepo->shouldReceive('find')->with(2)->andReturn($oldPlan);
+    $planRepo->shouldReceive('find')->with(4)->andReturn($plan);
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('find')->once()->with(Product::class, 9)->andReturn($product);
+    $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
+    $em->shouldReceive('getRepository')->with(ServiceHostingHp::class)->andReturn($planRepo);
+    $em->shouldNotReceive('flush');
+    $em->shouldNotReceive('persist');
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $service = new Service();
+    $service->setDi($di);
+
+    $preview = $service->previewProductConfiguration($order);
+    expect($preview['current']['server_name'])->toBe('Old server');
+    expect($preview['current']['hosting_plan_name'])->toBe('Old plan');
+    expect($preview['current']['reseller'])->toBeFalse();
+    expect($preview['proposed']['server_name'])->toBe('New server');
+    expect($preview['proposed']['hosting_plan_name'])->toBe('New plan');
+    expect($preview['proposed']['reseller'])->toBeTrue();
+    expect($preview['has_saved_username'])->toBe($hasUsername);
+    expect($preview['can_refresh'])->toBe(!$hasUsername);
+})->with([true, false]);
+
+test('disables the preview when product provisioning defaults are missing', function (): void {
+    $order = createEntity(Order::class, ['product_id' => 9, 'service_type' => 'hosting', 'status' => Order::STATUS_PENDING_SETUP]);
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->once()->with($order)->andReturnNull();
+    $orderService->shouldReceive('getConfig')->once()->with($order)->andReturn(['server_id' => 1, 'hosting_plan_id' => 2]);
+    $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
+    $serverRepo->shouldReceive('find')->andReturnNull();
+    $planRepo = Mockery::mock(ServiceHostingHpRepository::class);
+    $planRepo->shouldReceive('find')->andReturnNull();
+    $em = Mockery::mock(EntityManagerInterface::class);
+    $em->shouldReceive('find')->once()->with(Product::class, 9)->andReturnNull();
+    $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
+    $em->shouldReceive('getRepository')->with(ServiceHostingHp::class)->andReturn($planRepo);
+    $em->shouldNotReceive('flush');
+    $di = container();
+    $di['em'] = $em;
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $service = new Service();
+    $service->setDi($di);
+
+    $preview = $service->previewProductConfiguration($order);
+    expect($preview['current']['server_id'])->toBe(1);
+    expect($preview['current']['hosting_plan_id'])->toBe(2);
+    expect($preview['current']['server_name'])->toBeNull();
+    expect($preview['proposed']['valid'])->toBeFalse();
+    expect($preview['can_refresh'])->toBeFalse();
+});
+
+test('hosting provisioning retries failed steps without saving passwords', function (string $failedStep, bool $configuredPassword, bool $uncancel, bool $serverChanged = false): void {
+    $order = createEntity(Order::class, ['id' => 1, 'service_type' => 'hosting', 'status' => $uncancel ? Order::STATUS_CANCELED : Order::STATUS_PENDING_SETUP]);
+    $model = new ServiceHosting();
+    $server = (new ServiceHostingServer())->setManager('Whm')->setHostname('whm.example.com')->setUsername('admin');
+    $model->setServiceHostingServer($server);
+    $model->setSld('example')->setTld('.com')->setReseller(true);
+    if ($uncancel) {
+        $model->setUsername('example');
+    }
+    $snapshot = null;
+    $em = Mockery::mock(EntityManagerInterface::class)->shouldIgnoreMissing();
+    $em->shouldReceive('flush')->andReturnUsing(function () use (&$model, &$snapshot): void {
+        expect($model->getPass())->toBe('********');
+        $snapshot = clone $model;
+    });
+
+    $timedOut = $failedStep === 'createacct timeout';
+    $failureAttempts = $timedOut || $failedStep === 'reseller lookup' ? 1 : 2;
+    $remoteAccount = null;
+    $actions = [];
+    $failuresRemaining = $failureAttempts;
+    $client = new Symfony\Component\HttpClient\MockHttpClient(function (string $method, string $url, array $options) use (&$actions, &$failuresRemaining, &$model, &$remoteAccount, $failedStep, $configuredPassword, $timedOut): Symfony\Component\HttpClient\Response\MockResponse {
+        $action = basename((string) parse_url($url, PHP_URL_PATH));
+        $actions[] = $action;
+        // Even a flush inside the adapter must not save a transient password.
+        expect($model->getPass())->toBe('********');
+        if ($action === 'listaccts') {
+            $response = $failedStep === 'reseller lookup' && $remoteAccount !== null && $failuresRemaining-- > 0
+                ? ['metadata' => ['result' => 0]]
+                : ['metadata' => ['result' => 1], 'data' => ['acct' => $remoteAccount ? [$remoteAccount] : []]];
+        } elseif ($action === 'accountsummary') {
+            $response = ['acct' => [['user' => 'example', 'domain' => 'example.com', 'suspended' => 0, 'ip' => '203.0.113.10']]];
+        } elseif ($action === 'listpkgs') {
+            $response = ['package' => []];
+        } elseif ($action === $failedStep && $failuresRemaining-- > 0) {
+            $response = ['status' => 0, 'statusmsg' => 'Permission denied'];
+        } elseif ($action === 'createacct') {
+            parse_str((string) $options['body'], $fields);
+            expect($fields['username'])->toBe('example');
+            if ($timedOut) {
+                expect($remoteAccount)->toBeNull('createacct must not repeat after a lost success response');
+                $remoteAccount = ['user' => 'example', 'domain' => 'example.com', 'owner' => 'admin', 'plan' => 'admin_FOSSBilling'];
+
+                throw new Symfony\Component\HttpClient\Exception\TransportException('Response timed out');
+            }
+            // The generated password is random: only assert it is a fresh,
+            // non-placeholder secret of the configured length.
+            if ($configuredPassword) {
+                expect($fields['password'])->toBe('configured-secret');
+            } else {
+                expect($fields['password'])->not->toBe('********')
+                    ->and(strlen($fields['password']))->toBe(10);
+            }
+            $remoteAccount = ['user' => 'example', 'domain' => 'example.com', 'owner' => 'admin', 'plan' => 'admin_FOSSBilling'];
+            $response = ['result' => [['status' => 1]]];
+        } else {
+            $response = ['status' => 1];
+        }
+
+        return new Symfony\Component\HttpClient\Response\MockResponse(json_encode($response));
+    });
+    $manager = new class(['host' => 'whm.example.com', 'username' => 'admin', 'password' => 'secret'], $client) extends Server_Manager_Whm {
+        public int $usernameGenerations = 0;
+
+        public function __construct(array $options, private readonly Symfony\Contracts\HttpClient\HttpClientInterface $client)
+        {
+            parent::__construct($options);
+        }
+
+        public function getHttpClient(): Symfony\Contracts\HttpClient\HttpClientInterface
+        {
+            return $this->client;
+        }
+
+        public function generateUsername(string $domain): string
+        {
+            ++$this->usernameGenerations;
+
+            return 'example';
+        }
+    };
+    $manager->setLog(new Psr\Log\NullLogger());
+    $em->shouldReceive('getConnection')->andReturn(container()['em']->getConnection());
+    $di = container();
+    $di['em'] = $em;
+    $orderService = Mockery::mock(OrderService::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $orderService->shouldReceive('getOrderService')->andReturnUsing(function () use (&$model): ServiceHosting {
+        return $model;
+    });
+    $orderService->shouldReceive('getConfig')->andReturn($configuredPassword ? ['password' => 'configured-secret'] : []);
+    $orderService->shouldReceive('saveStatusChange')->andReturnNull();
+    if ($uncancel) {
+        $sqlite = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $connection = Mockery::mock(Connection::class);
+        $connection->shouldReceive('getDatabasePlatform')->andReturn($sqlite->getDatabasePlatform());
+        $em->shouldReceive('getConnection')->andReturn($connection);
+        $metadata = Mockery::mock(Box\Mod\Order\Repository\OrderMetaRepository::class);
+        $metadata->shouldReceive('getPairsForOrder')->with(1)->andReturn([]);
+        $orderService->shouldReceive('getOrderMetaRepository')->andReturn($metadata);
+    }
+    $orderService->setDi($di);
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $di['server_manager_class'] = $di->protect(fn () => Server_Manager_Whm::class);
+    $hosting = Mockery::mock(Service::class)->makePartial();
+    $hosting->shouldReceive('getServerManager')->andReturn($manager);
+    $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
+    $serverRepo->shouldReceive('find')->andReturn(new ServiceHostingServer());
+    $em->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
+    $hosting->shouldReceive('_getAM')->times($failureAttempts + 2)->andReturnUsing(function () use (&$model, $manager): array {
+        $account = (new Server_Account())
+            ->setUsername($model->getUsername())->setPassword($model->getPass())
+            ->setDomain('example.com')->setReseller(true)
+            ->setClient((new Server_Client())->setEmail('client@example.com'))
+            ->setPackage((new Server_Package())->setCustomValues(['acl' => 'reseller_basic']));
+
+        return [$manager, $account];
+    });
+    $hosting->setDi($di);
+    if ($uncancel) {
+        $hosting->shouldReceive('action_create')->once()->andReturn($model);
+    }
+    $orderService->shouldReceive('_callOnService')->andReturnUsing(function () use ($hosting, $order, $uncancel) {
+        if ($uncancel) {
+            $hosting->action_uncancel($order);
+
+            return [];
+        }
+
+        return $hosting->action_activate($order);
+    });
+
+    $provision = fn () => $uncancel ? $orderService->uncancelFromOrder($order) : $orderService->createFromOrder($order);
+
+    for ($attempt = 0; $attempt < $failureAttempts; ++$attempt) {
+        expect($provision)->toThrow($timedOut || $failedStep === 'createacct' ? Server_Exception::class : Server_PartialProvisioningException::class);
+        expect($order->getStatus())->toBe($uncancel ? Order::STATUS_CANCELED : Order::STATUS_FAILED_SETUP)
+            ->and($snapshot->getUsername())->toBe('example')
+            ->and($snapshot->getProvisioningStep())->toBe(match ($failedStep) {
+                'createacct', 'createacct timeout' => 'create',
+                'reseller lookup' => 'setupreseller',
+                default => $failedStep,
+            })
+            ->and($snapshot->getProvisioningTarget())->toHaveLength(64);
+        $model = clone $snapshot;
+    }
+
+    if ($serverChanged) {
+        $sent = $actions;
+        $server->setHostname('replacement.example.com');
+        expect($provision)->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'The hosting server connection changed')
+            ->and($actions)->toBe($sent);
+        $server->setHostname('whm.example.com')->setPassword('rotated-secret');
+    }
+
+    $provision();
+    expect($order->getStatus())->toBe(Order::STATUS_ACTIVE)
+        ->and($snapshot->getProvisioningStep())->toBeNull()
+        ->and($snapshot->getProvisioningTarget())->toBeNull();
+    $calls = array_count_values($actions);
+    expect($calls['createacct'])->toBe($failedStep === 'createacct' ? 3 : 1)
+        ->and($calls['setupreseller'])->toBe($failedStep === 'setupreseller' ? 3 : 1)
+        ->and($calls['setacls'])->toBe($failedStep === 'setacls' ? 3 : 1);
+
+    $model = clone $snapshot;
+    $hosting->action_activate($order);
+    $calls['accountsummary'] = ($calls['accountsummary'] ?? 0) + 1;
+    expect(array_count_values($actions))->toBe($calls)
+        ->and($snapshot->getIp())->toBe('203.0.113.10')
+        ->and($manager->usernameGenerations)->toBe($uncancel ? 0 : 1);
+})->with([
+    'account creation, configured password' => ['createacct', true, false],
+    'account creation, generated password' => ['createacct', false, false],
+    'reseller setup denied' => ['setupreseller', false, false],
+    'reseller lookup fails after account creation' => ['reseller lookup', false, false],
+    'ACL assignment, configured password' => ['setacls', true, false],
+    'ACL assignment, generated password' => ['setacls', false, false],
+    'uncancel ACL assignment' => ['setacls', false, true],
+    'lost creation response, generated password' => ['createacct timeout', false, false],
+    'lost creation response, server changed' => ['createacct timeout', false, false, true],
+    'uncancel lost creation response' => ['createacct timeout', false, true],
+]);
+
+test('uncancel does not save credentials when account creation fails', function (): void {
+    $order = createEntity(Order::class);
+    $model = (new ServiceHosting())->setServiceHostingServer(new ServiceHostingServer());
+    $adapter = Mockery::mock(Server_Manager_Custom::class);
+    $adapter->shouldReceive('prepareAccountCreation')->once()->passthru();
+    $adapter->shouldReceive('getPasswordLength')->andReturn(12);
+    $adapter->shouldReceive('createAccount')->once()->andReturnUsing(function (Server_Account $account) use ($model): never {
+        expect($account->getPassword())->not->toBe('********')
+            ->and($model->getPass())->toBe('********');
+
+        throw new Server_Exception('Creation failed');
+    });
+    $serverRepo = Mockery::mock(ServiceHostingServerRepository::class);
+    $serverRepo->shouldReceive('find')->andReturn(new ServiceHostingServer());
+    $di = container();
+    $di['em']->shouldReceive('getRepository')->with(ServiceHostingServer::class)->andReturn($serverRepo);
+    $orderService = Mockery::mock(OrderService::class);
+    $orderService->shouldReceive('getOrderService')->andReturn($model);
+    $di['mod_service'] = $di->protect(fn () => $orderService);
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('action_create')->once()->andReturn($model);
+    $service->shouldReceive('getServerManager')->andReturn($adapter);
+    $service->shouldReceive('_getAM')->once()->andReturn([$adapter, (new Server_Account())->setUsername('example')]);
+    $service->setDi($di);
+
+    expect(fn () => $service->action_uncancel($order))->toThrow(Server_Exception::class)
+        ->and($model->getPass())->toBe('********')
+        ->and($model->getUsername())->toBeNull()
+        ->and($model->getProvisioningStep())->toBeNull();
+});
+
+test('hosting recovery state survives schema upgrades and entity reloads', function (): void {
+    $connection = Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    $em = FOSSBilling\Core\Doctrine\EntityManagerFactory::create($connection);
+    FOSSBilling\Core\Doctrine\SchemaInstaller::createSchema($em);
+    $model = (new ServiceHosting())->setUsername('existing')->setPass('********');
+    $em->persist($model);
+    $em->flush();
+    $id = $model->getId();
+    $em->clear();
+
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_step');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_target');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_identity');
+    $connection->executeStatement('ALTER TABLE service_hosting DROP COLUMN provisioning_context');
+    $di = container();
+    $di['em'] = $em;
+    $patcher = new FOSSBilling\Core\Update\Patcher();
+    $patcher->setDi($di);
+    expect($patcher->syncPortableSchema())->not->toBeNull();
+    $model = $em->find(ServiceHosting::class, $id);
+    expect($model->getUsername())->toBe('existing')
+        ->and($model->getPass())->toBe('********')
+        ->and($model->getProvisioningStep())->toBeNull()
+        ->and($model->getProvisioningTarget())->toBeNull()
+        ->and($model->getProvisioningIdentity())->toBeNull()
+        ->and($model->getProvisioningContext())->toBeNull();
+    $context = ['pending' => 'subscription', 'attempt' => '90ddb7a4-44f5-4d41-b2fa-78a653222784'];
+    $model->setProvisioningStep('plesk')->setProvisioningTarget(str_repeat('a', 64))->setProvisioningIdentity(str_repeat('b', 64))->setProvisioningContext($context);
+    $em->flush();
+    $em->clear();
+    $model = $em->find(ServiceHosting::class, $id);
+    expect($model->getProvisioningStep())->toBe('plesk')
+        ->and($model->getProvisioningTarget())->toBe(str_repeat('a', 64))
+        ->and($model->getProvisioningIdentity())->toBe(str_repeat('b', 64))
+        ->and($model->getProvisioningContext())->toBe($context);
+    $em->close();
+});
+
+test('attachOrderConfig strips nested free domain keys from client input', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
+    $service->setDi($di);
+
+    $product = createEntity(Product::class, [
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 2],
+    ]);
+
+    $data = [
+        'period' => '1Y',
+        'domain' => [
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+            'free_domain' => true,
+            'free_transfer' => true,
+            'free_tlds' => [],
+            'free_domain_periods' => ['1Y'],
+        ],
+    ];
+
+    $result = $service->attachOrderConfig($product, $data);
+
+    expect($result['domain'])->not->toHaveKey('free_domain');
+    expect($result['domain'])->not->toHaveKey('free_transfer');
+    expect($result['domain'])->not->toHaveKey('free_tlds');
+    expect($result['domain'])->not->toHaveKey('free_domain_periods');
+    expect($result['domain'])->toHaveKey('action', 'register');
+});
+
+test('getDomainProductFromConfig drops client offer keys without product offer', function (): void {
+    $service = new Service();
+    $di = container();
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
+
+    $domainProduct = createEntity(Product::class, ['type' => Box\Mod\Product\Service::DOMAIN]);
+    $productService = Mockery::mock(Box\Mod\Product\Service::class);
+    $productService->shouldReceive('getMainDomainProduct')->once()->andReturn($domainProduct);
+    $domainService = Mockery::mock(Box\Mod\Servicedomain\Service::class);
+    $domainService->shouldReceive('validateOrderData')->once()->andReturnNull();
+
+    $di['mod_service'] = $di->protect(fn (string $name): object => match ($name) {
+        'servicedomain' => $domainService,
+        'product' => $productService,
+        default => throw new RuntimeException('Unexpected service request ' . $name),
+    });
+    $service->setDi($di);
+
+    $product = createEntity(Product::class, [
+        'title' => 'Hosting',
+        'config' => ['server_id' => 1, 'hosting_plan_id' => 2],
+    ]);
+
+    $data = [
+        'period' => '1Y',
+        'domain' => [
+            'action' => 'register',
+            'register_sld' => 'example',
+            'register_tld' => '.com',
+            'register_years' => 1,
+            'free_domain' => true,
+            'free_domain_periods' => ['1Y'],
+            'free_tlds' => [],
+        ],
+    ];
+
+    $result = $service->getDomainProductFromConfig($product, $data);
+
+    expect($result)->toBeArray();
+    expect($result['config'])->not->toHaveKey('free_domain');
+    expect($result['config'])->not->toHaveKey('free_domain_periods');
 });

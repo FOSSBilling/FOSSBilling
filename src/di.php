@@ -9,17 +9,22 @@ declare(strict_types=1);
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
 
-use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManager;
-use FOSSBilling\Cache\CacheFactory;
-use FOSSBilling\Config;
-use FOSSBilling\Doctrine\DriverManagerFactory;
-use FOSSBilling\Doctrine\EntityManagerFactory;
-use FOSSBilling\Environment;
-use FOSSBilling\Http\RequestFactory;
-use FOSSBilling\Security\AuthenticationRequiredException;
-use FOSSBilling\Security\EmailValidationRequiredException;
-use FOSSBilling\Version;
+use FOSSBilling\Core\Cache\CacheFactory;
+use FOSSBilling\Core\Doctrine\DriverManagerFactory;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Http\CookieNames;
+use FOSSBilling\Core\Http\RequestFactory;
+use FOSSBilling\Core\Jobs\JobHandlers;
+use FOSSBilling\Core\Jobs\JobQueue;
+use FOSSBilling\Core\Logging\Factory as LogFactory;
+use FOSSBilling\Core\Logging\Logger;
+use FOSSBilling\Core\Security\AuthenticationRequiredException;
+use FOSSBilling\Core\Security\EmailValidationRequiredException;
+use FOSSBilling\Core\Security\SqliteSessionHandler;
+use FOSSBilling\Core\System\Config;
+use FOSSBilling\Core\System\Environment;
+use FOSSBilling\Core\System\Version;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Filesystem\Path;
@@ -27,6 +32,7 @@ use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\Session as SymfonySession;
 use Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler;
+use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\HttpFoundation\Session\Storage\NativeSessionStorage;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -43,27 +49,28 @@ if (!$request instanceof Request) {
  *
  * @param void
  *
- * @return FOSSBilling\Logger A new logger instance
+ * @return FOSSBilling\Core\Logging\Logger A new logger instance
  */
 $di['logger'] = function () use ($di) {
-    $log = new FOSSBilling\Logger();
+    $log = new Logger();
     $log->setDi($di);
 
     $activity_service = $di['mod_service']('activity');
-    $dbWriter = new FOSSBilling\Logging\DatabaseWriter($activity_service);
+    $dbWriter = new FOSSBilling\Core\Logging\DatabaseWriter($activity_service);
     $log->addWriter($dbWriter);
 
     $context = [];
-    if ($di['auth']->isAdminLoggedIn()) {
-        $admin = $di['loggedin_admin'];
-        $context['admin_id'] = $admin->getId();
-    } elseif ($di['auth']->isClientLoggedIn()) {
-        $client = $di['loggedin_client'];
-        $context['client_id'] = $client->getId();
+    if (!Environment::isCLI()) {
+        if ($di['auth']->isAdminLoggedIn()) {
+            $admin = $di['loggedin_admin'];
+            $context['admin_id'] = $admin->getId();
+        } elseif ($di['auth']->isClientLoggedIn()) {
+            $client = $di['loggedin_client'];
+            $context['client_id'] = $client->getId();
+        }
     }
 
-    $monolog = new FOSSBilling\Monolog();
-    $log->addWriter($monolog);
+    $log->addWriter(new LogFactory());
 
     if ($context !== []) {
         $log = $log->withContext($context);
@@ -76,10 +83,10 @@ $di['logger'] = function () use ($di) {
  *
  * @param void
  *
- * @return FOSSBilling\Crypt
+ * @return \FOSSBilling\Core\Security\Crypt
  */
 $di['crypt'] = function () use ($di) {
-    $crypt = new FOSSBilling\Crypt();
+    $crypt = new FOSSBilling\Core\Security\Crypt();
     $crypt->setDi($di);
 
     return $crypt;
@@ -98,13 +105,16 @@ $di['crypt'] = function () use ($di) {
  */
 $di['em'] = (fn (): EntityManager => EntityManagerFactory::create());
 
-/*
- *
- * @param void
- *
- * @return Connection The shared Doctrine DBAL connection instance.
- */
-$di['dbal'] = (fn (): Connection => DriverManagerFactory::getSharedConnection());
+$di['job_handlers'] = $di->factory(static fn (Pimple\Container $container): array => JobHandlers::discover(
+    $container['mod_service']('extension')->getCoreAndActiveModules(),
+    $container['mod'],
+    $container['mod_service'],
+));
+$di['job_queue'] = $di->factory(static fn (Pimple\Container $container): JobQueue => new JobQueue(
+    static fn (): Doctrine\ORM\EntityManagerInterface => $container['em'],
+    $container['job_handlers'],
+    (new Logger())->addWriter(new LogFactory())->withChannel('cron'),
+));
 
 /*
  * Creates a new PDO object for database connections
@@ -130,10 +140,10 @@ $di['pdo'] = function () {
  *
  * @param void
  *
- * @return FOSSBilling\Pagination
+ * @return FOSSBilling\Core\Pagination\Service
  */
 $di['pager'] = function () use ($di) {
-    $service = new FOSSBilling\Pagination();
+    $service = new FOSSBilling\Core\Pagination\Service();
     $service->setDi($di);
 
     return $service;
@@ -143,10 +153,10 @@ $di['pager'] = function () use ($di) {
  *
  * @param void
  *
- * @return FOSSBilling\Url
+ * @return FOSSBilling\Core\Url
  */
 $di['url'] = function () use ($di) {
-    $url = new FOSSBilling\Url();
+    $url = new FOSSBilling\Core\Url();
     $url->setDi($di);
     $url->setBaseUri(SYSTEM_URL);
 
@@ -161,7 +171,7 @@ $di['url'] = function () use ($di) {
  * @return \Module The new Module object that was just created.
  */
 $di['mod'] = $di->protect(function ($name) use ($di) {
-    $mod = new FOSSBilling\Module($name);
+    $mod = new FOSSBilling\Core\Module($name);
     $mod->setDi($di);
 
     return $mod;
@@ -183,56 +193,63 @@ $di['mod_service'] = $di->protect(fn ($mod, $sub = '') => $di['mod']($mod)->getS
  */
 $di['mod_config'] = $di->protect(fn ($name) => $di['mod']($name)->getConfig());
 
-$di['cookie_queue'] = fn (): FOSSBilling\Http\CookieQueue => new FOSSBilling\Http\CookieQueue();
+$di['cookie_queue'] = fn (): FOSSBilling\Core\Http\CookieQueue => new FOSSBilling\Core\Http\CookieQueue();
 
-/*
- *
- * @param void
- *
- * @return \Box_EventManager
- */
-$di['events_manager'] = function () use ($di) {
-    $service = new Box_EventManager();
-    $service->setDi($di);
-
-    return $service;
-};
+$di['event_dispatcher'] = fn (): FOSSBilling\Core\Events\EventDispatcher => new FOSSBilling\Core\Events\EventDispatcher(
+    fn (): array => $di['mod_service']('extension')->getCoreAndActiveModules(),
+    fn (string $module): object => $di['mod_service']($module),
+    $di['logger']->withChannel('event'),
+);
 
 /*
  * Creates a new session, applying specified security rules depending on the config.php settings.
  *
  * @param void
  *
- * @return \FOSSBilling\Session
+ * @return \FOSSBilling\Core\Security\Session
  *
- * @var \FOSSBilling\Session $di['session']
+ * @var \FOSSBilling\Core\Security\Session $di['session']
  */
 $di['session'] = function () use ($di) {
+    if (Environment::isCLI()) {
+        // CLI has no HTTP session; in-memory storage stops lazy session bag
+        // access from calling session_start() after output.
+        $session = new FOSSBilling\Core\Security\Session(new SymfonySession(new MockArraySessionStorage(CookieNames::SESSION)));
+        $session->setDi($di);
+        $session->setupSession();
+
+        return $session;
+    }
+
     $pdo = $di->offsetGet('pdo');
     if (!$pdo instanceof PDO) {
         throw new RuntimeException('PDO service must resolve to a PDO instance');
     }
 
     $sessionLifetime = max(1, (int) Config::getProperty('security.session_lifespan', 7200));
-    $handler = new PdoSessionHandler($pdo, [
+    $handlerOptions = [
         'db_table' => 'session',
         'db_id_col' => 'id',
         'db_data_col' => 'content',
         'db_lifetime_col' => 'lifetime',
         'db_time_col' => 'modified_at',
-        // The application uses the same connection for its business queries;
-        // advisory locking avoids holding a transaction open for the request.
-        'lock_mode' => PdoSessionHandler::LOCK_ADVISORY,
-    ]);
+    ];
+    // Session locks must allow business queries to manage their own transactions on this connection.
+    $handler = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite'
+        ? new SqliteSessionHandler($pdo, $handlerOptions, Path::join(PATH_DATA, 'session-locks'))
+        : new PdoSessionHandler($pdo, $handlerOptions + ['lock_mode' => PdoSessionHandler::LOCK_ADVISORY]);
     $currentCookieParams = session_get_cookie_params();
     $cookieParams = [
         'path' => $currentCookieParams['path'],
         'domain' => $currentCookieParams['domain'],
         'secure' => Config::getProperty('security.force_https', true) || $di['request']->isSecure(),
         'httponly' => true,
+        // Non-strict mode still pins an explicit SameSite: an unset attribute
+        // leaves the behavior to each browser's default, and some (Safari) send
+        // cookies on cross-site requests when it is missing.
         'samesite' => Config::getProperty('security.mode', 'strict') === 'strict'
             ? 'Strict'
-            : $currentCookieParams['samesite'],
+            : 'Lax',
     ];
     $storage = new NativeSessionStorage([
         'cache_limiter' => '',
@@ -245,7 +262,7 @@ $di['session'] = function () use ($di) {
         'cookie_samesite' => $cookieParams['samesite'],
         'serialize_handler' => 'php',
     ], $handler);
-    $session = new FOSSBilling\Session(new SymfonySession($storage), $cookieParams);
+    $session = new FOSSBilling\Core\Security\Session(new SymfonySession($storage), $cookieParams);
     $session->setDi($di);
     $session->setupSession();
 
@@ -287,7 +304,7 @@ $di['http_client'] = fn (): HttpClientInterface => HttpClient::create([
 $di['filesystem'] = fn (): Filesystem => new Filesystem();
 
 $di['rate_limiter'] = function () use ($di) {
-    $rateLimiter = new FOSSBilling\Security\RateLimiter();
+    $rateLimiter = new FOSSBilling\Core\Security\RateLimiter();
     $rateLimiter->setDi($di);
 
     return $rateLimiter;
@@ -297,11 +314,11 @@ $di['rate_limiter'] = function () use ($di) {
  *
  * @param void
  *
- * @return Box_Authorization
+ * @return FOSSBilling\Core\Security\Authorization
  *
- * @var Box_Authorization $di['auth']
+ * @var FOSSBilling\Core\Security\Authorization $di['auth']
  */
-$di['auth'] = fn (): Box_Authorization => new Box_Authorization($di);
+$di['auth'] = fn (): FOSSBilling\Core\Security\Authorization => new FOSSBilling\Core\Security\Authorization($di);
 
 /*
  * Checks whether a client is logged in and throws an exception or redirects to the login page if not.
@@ -315,7 +332,7 @@ $di['auth'] = fn (): Box_Authorization => new Box_Authorization($di);
  * @throws \HttpException If a client is not logged in and the request is a browser request.
  */
 $di['is_client_logged'] = function () use ($di) {
-    /** @var Box_Authorization $auth */
+    /** @var FOSSBilling\Core\Security\Authorization $auth */
     $auth = $di['auth'];
     if (!$auth->isClientLoggedIn()) {
         throw new AuthenticationRequiredException('client');
@@ -348,7 +365,7 @@ $di['is_client_email_validated'] = $di->protect(function ($model) use ($di) {
  *
  */
 $di['is_admin_logged'] = function () use ($di) {
-    /** @var Box_Authorization $auth */
+    /** @var FOSSBilling\Core\Security\Authorization $auth */
     $auth = $di['auth'];
     if (!$auth->isAdminLoggedIn()) {
         throw new AuthenticationRequiredException('admin');
@@ -366,7 +383,7 @@ $di['is_admin_logged'] = function () use ($di) {
  */
 $di['loggedin_client'] = function () use ($di) {
     $di['is_client_logged'];
-    /** @var FOSSBilling\Session $session */
+    /** @var FOSSBilling\Core\Security\Session $session */
     $session = $di['session'];
     $client_id = $session->get('client_id');
 
@@ -399,7 +416,7 @@ $di['is_cron'] = false;
  *
  * @return \Box\Mod\Staff\Entity\Admin|null The existing logged-in admin entity, or null if no admin is logged in.
  *
- * @throws \FOSSBilling\Exception If the script is running in CLI or CGI mode and there is no cron admin available.
+ * @throws \FOSSBilling\Core\Exception\BaseException If the script is running in CLI or CGI mode and there is no cron admin available.
  */
 $di['loggedin_admin'] = function () use ($di) {
     if (Environment::isCLI()) {
@@ -407,7 +424,7 @@ $di['loggedin_admin'] = function () use ($di) {
     }
 
     $di['is_admin_logged'];
-    /** @var FOSSBilling\Session $session */
+    /** @var FOSSBilling\Core\Security\Session $session */
     $session = $di['session'];
     $admin = $session->get('admin');
 
@@ -440,7 +457,7 @@ $di['set_return_uri'] = function () use ($di): void {
         $url .= '?' . http_build_query($query);
     }
 
-    /** @var FOSSBilling\Session $session */
+    /** @var FOSSBilling\Core\Security\Session $session */
     $session = $di['session'];
     $session->set('redirect_uri', $url);
 };
@@ -450,13 +467,13 @@ $di['set_return_uri'] = function () use ($di): void {
  *
  * @param string $role The role to create the API object for. Can be 'guest', 'client', or 'admin'.
  *
- * @return \FOSSBilling\Api\Identity The new API identity wrapper that was just created.
+ * @return \FOSSBilling\Core\Api\Identity The new API identity wrapper that was just created.
  *
  * @throws \Exception If the specified role is not recognized or if a client is trying to use the API while their email is not valid.
  */
 $di['api_identity'] = $di->protect(function ($role) use ($di) {
     $identity = match ($role) {
-        'guest' => new FOSSBilling\Identity\Guest(),
+        'guest' => new FOSSBilling\Core\Identity\Guest(),
         'client' => $di['loggedin_client'],
         'admin' => $di['loggedin_admin'],
         default => throw new Exception('Unrecognized Handler type: ' . $role),
@@ -476,19 +493,19 @@ $di['api_identity'] = $di->protect(function ($role) use ($di) {
         }
     }
 
-    return new FOSSBilling\Api\Identity($identity);
+    return new FOSSBilling\Core\Api\Identity($identity);
 });
 
-$di['api_dispatcher'] = function () use ($di): FOSSBilling\Api\Dispatcher {
-    $dispatcher = new FOSSBilling\Api\Dispatcher();
+$di['api_dispatcher'] = function () use ($di): FOSSBilling\Core\Api\Dispatcher {
+    $dispatcher = new FOSSBilling\Core\Api\Dispatcher();
     $dispatcher->setDi($di);
 
     return $dispatcher;
 };
 
-$di['api_proxy'] = $di->protect(function (string $role) use ($di): FOSSBilling\Api\Proxy {
+$di['api_proxy'] = $di->protect(function (string $role) use ($di): FOSSBilling\Core\Api\Proxy {
     $identity = $di['api_identity']($role);
-    $api = new FOSSBilling\Api\Proxy($identity->getIdentity());
+    $api = new FOSSBilling\Core\Api\Proxy($identity);
     $api->setDi($di);
 
     return $api;
@@ -498,7 +515,7 @@ $di['api_proxy'] = $di->protect(function (string $role) use ($di): FOSSBilling\A
  *
  * @param void
  *
- * @return \FOSSBilling\Api\Proxy
+ * @return \FOSSBilling\Core\Api\Proxy
  */
 $di['api_guest'] = fn () => $di['api_proxy']('guest');
 
@@ -506,7 +523,7 @@ $di['api_guest'] = fn () => $di['api_proxy']('guest');
  *
  * @param void
  *
- * @return \FOSSBilling\Api\Proxy
+ * @return \FOSSBilling\Core\Api\Proxy
  */
 $di['api_client'] = fn () => $di['api_proxy']('client');
 
@@ -514,7 +531,7 @@ $di['api_client'] = fn () => $di['api_proxy']('client');
  *
  * @param void
  *
- * @return \FOSSBilling\Api\Proxy
+ * @return \FOSSBilling\Core\Api\Proxy
  */
 $di['api_admin'] = fn () => $di['api_proxy']('admin');
 
@@ -522,18 +539,18 @@ $di['api_admin'] = fn () => $di['api_proxy']('admin');
  *
  * @param void
  *
- * @return \FOSSBilling\Api\Proxy Internal-only system API proxy used for cron/background processing.
+ * @return \FOSSBilling\Core\Api\Proxy Internal-only system API proxy used for cron/background processing.
  */
 $di['api_system'] = function () use ($di) {
     $identity = $di['mod_service']('staff')->getCronAdmin();
-    $api = new FOSSBilling\Api\Proxy($identity);
+    $api = new FOSSBilling\Core\Api\Proxy($identity);
     $api->setDi($di);
 
     return $api;
 };
 
-$di['tools'] = function () use ($di) {
-    $service = new FOSSBilling\Tools();
+$di['network'] = function () use ($di) {
+    $service = new FOSSBilling\Core\Utils\Network();
     $service->setDi($di);
 
     return $service;
@@ -543,10 +560,10 @@ $di['tools'] = function () use ($di) {
  *
  * @param void
  *
- * @return \FOSSBilling\Validate
+ * @return \FOSSBilling\Core\Validation\DomainValidator
  */
-$di['validator'] = function () use ($di) {
-    $validator = new FOSSBilling\Validate();
+$di['domainValidator'] = function () use ($di) {
+    $validator = new FOSSBilling\Core\Validation\DomainValidator();
     $validator->setDi($di);
 
     return $validator;
@@ -556,10 +573,23 @@ $di['validator'] = function () use ($di) {
  *
  * @param void
  *
- * @return \FOSSBilling\CentralAlerts
+ * @return \FOSSBilling\Core\Validation\Validator
+ */
+$di['validator'] = function () use ($di) {
+    $validator = new FOSSBilling\Core\Validation\Validator();
+    $validator->setDi($di);
+
+    return $validator;
+};
+
+/*
+ *
+ * @param void
+ *
+ * @return \FOSSBilling\Core\Remote\CentralAlerts
  */
 $di['central_alerts'] = function () use ($di) {
-    $centralalerts = new FOSSBilling\CentralAlerts();
+    $centralalerts = new FOSSBilling\Core\Remote\CentralAlerts();
     $centralalerts->setDi($di);
 
     return $centralalerts;
@@ -569,10 +599,10 @@ $di['central_alerts'] = function () use ($di) {
  *
  * @param void
  *
- * @return \FOSSBilling\ExtensionManager
+ * @return \FOSSBilling\Core\Remote\ExtensionManager
  */
 $di['extension_manager'] = function () use ($di) {
-    $extension = new FOSSBilling\ExtensionManager();
+    $extension = new FOSSBilling\Core\Remote\ExtensionManager();
     $extension->setDi($di);
 
     return $extension;
@@ -582,38 +612,34 @@ $di['extension_manager'] = function () use ($di) {
  *
  * @param void
  *
- * @return \FOSSBilling\Update
+ * @return \FOSSBilling\Core\Update\Updater
  */
 $di['updater'] = function () use ($di) {
-    $updater = new FOSSBilling\Update();
+    $updater = new FOSSBilling\Core\Update\Updater();
     $updater->setDi($di);
 
     return $updater;
 };
 
 $di['update_finalization'] = function () use ($di) {
-    $finalization = new FOSSBilling\UpdateFinalization();
+    $finalization = new FOSSBilling\Core\Update\Finalization();
     $finalization->setDi($di);
 
     return $finalization;
 };
 
-$di['update_readiness'] = new FOSSBilling\UpdateReadinessCheck(
+$di['update_readiness'] = new FOSSBilling\Core\Update\ReadinessCheck(
     \PATH_ROOT,
     \PATH_DATA,
     \PATH_CONFIG,
 );
 
-/*
- * Creates a new server manager object and returns it.
- *
- * @param string $manager The name of the server manager to create.
- * @param array $config The configuration options for the server manager.
- *
- * @return \Server_Manager The new server manager object that was just created.
- */
-$di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
-    $managerName = ucfirst((string) $manager);
+// Resolve adapter capabilities without initializing the server manager.
+$di['server_manager_class'] = $di->protect(static function (string $manager) use ($di): ?string {
+    $managerName = ucfirst($manager);
+    if (preg_match('/\A[A-Za-z0-9_\x80-\xff]+\z/', $managerName) !== 1) {
+        return null;
+    }
     $class = sprintf('Server_Manager_%s', $managerName);
 
     if (!class_exists($class)) {
@@ -623,27 +649,33 @@ $di['server_manager'] = $di->protect(function ($manager, $config) use ($di) {
         }
     }
 
-    $s = new $class($config);
-    $s->setLog($di['logger']);
+    return is_subclass_of($class, Server_Manager::class) ? $class : null;
+});
 
-    return $s;
+$di['server_manager'] = $di->protect(static function ($manager, $config) use ($di): Server_Manager {
+    $class = $di['server_manager_class']((string) $manager);
+    if ($class === null) {
+        throw new FOSSBilling\Core\Exception\BaseException('Server manager :adapter is invalid.', [':adapter' => $manager]);
+    }
+
+    return (new $class($config))->setLog($di['logger']);
 });
 
 /*
- * Creates a new FOSSBilling\Period object using the provided period code and returns it.
+ * Creates a new FOSSBilling\Core\Period object using the provided period code and returns it.
  *
  * @param string $code The two character period code to create the period object with.
  *
- * @return FOSSBilling\Period The new period object that was just created.
+ * @return FOSSBilling\Core\Period The new period object that was just created.
  */
-$di['period'] = $di->protect(fn (string $code): FOSSBilling\Period => new FOSSBilling\Period($code));
+$di['period'] = $di->protect(fn (string $code): FOSSBilling\Core\Period => new FOSSBilling\Core\Period($code));
 
 /*
  * Gets the current client area theme.
  *
  * @param void
  *
- * @return \Box_Theme The current client area theme.
+ * @return \Box\Mod\Theme\Model\Theme The current client area theme.
  */
 $di['theme'] = function () use ($di) {
     $service = $di['mod_service']('theme');
@@ -679,10 +711,10 @@ $di['license_server'] = function () use ($di) {
 /*
  * @param void
  *
- * @return \FOSSBilling\GeoIP\Reader
+ * @return \FOSSBilling\Core\GeoIP\Reader
  */
 $di['geoip'] = function () use ($di) {
-    $reader = new FOSSBilling\GeoIP\Reader();
+    $reader = new FOSSBilling\Core\GeoIP\Reader();
     $reader->setDi($di);
 
     return $reader;
@@ -691,25 +723,25 @@ $di['geoip'] = function () use ($di) {
 /*
  * @param void
  *
- * @return \FOSSBilling\PasswordManager
+ * @return \FOSSBilling\Core\Security\PasswordManager
  */
-$di['password'] = fn (): FOSSBilling\PasswordManager => new FOSSBilling\PasswordManager();
+$di['password'] = fn (): FOSSBilling\Core\Security\PasswordManager => new FOSSBilling\Core\Security\PasswordManager();
 
 /*
- * Creates a new FOSSBilling\Translate object and sets the specified text domain, locale, and other options.
+ * Creates a new FOSSBilling\Core\I18n\Translator object and sets the specified text domain, locale, and other options.
  *
  * @param string $textDomain The text domain to create the translation object with.
  *
- * @return FOSSBilling\Translate The new translation object that was just created.
+ * @return FOSSBilling\Core\I18n\Translator The new translation object that was just created.
  */
 $di['translate'] = $di->protect(function ($textDomain = '') use ($di) {
-    $tr = new FOSSBilling\Translate();
+    $tr = new FOSSBilling\Core\I18n\Translator();
 
     if (!empty($textDomain)) {
         $tr->setDomain($textDomain);
     }
 
-    $locale = FOSSBilling\i18n::getActiveLocale($di['request'], true, $di['cookie_queue']);
+    $locale = FOSSBilling\Core\I18n\I18n::getActiveLocale($di['request'], true, $di['cookie_queue']);
 
     $tr->setLocale($locale);
     $tr->setup();
@@ -717,8 +749,10 @@ $di['translate'] = $di->protect(function ($textDomain = '') use ($di) {
     return $tr;
 });
 
-$di['csv_response_factory'] = fn (): FOSSBilling\Http\CsvResponseFactory => new FOSSBilling\Http\CsvResponseFactory($di['em']->getConnection());
+$di['response_factory'] = fn (): FOSSBilling\Core\Http\ResponseFactory => new FOSSBilling\Core\Http\ResponseFactory();
 
-$di['twig_factory'] = fn (): FOSSBilling\Twig\TwigFactory => new FOSSBilling\Twig\TwigFactory($di);
+$di['csv_response_factory'] = fn (): FOSSBilling\Core\Http\CsvResponseFactory => new FOSSBilling\Core\Http\CsvResponseFactory($di['em']->getConnection());
+
+$di['twig_factory'] = fn (): FOSSBilling\Core\Twig\TwigFactory => new FOSSBilling\Core\Twig\TwigFactory($di);
 
 return $di;

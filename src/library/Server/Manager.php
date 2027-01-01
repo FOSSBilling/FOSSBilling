@@ -138,11 +138,16 @@ abstract class Server_Manager
      * Get the password length from the configuration.
      * If the password length is not set in the configuration, it defaults to 10.
      *
+     * The value is cast to int because `_config['passwordLength']` is untyped and
+     * has been observed containing a numeric string (e.g. from a stored server
+     * configuration predating strict int typing), which would otherwise violate
+     * this method's return type.
+     *
      * @return int the password length
      */
     public function getPasswordLength(): int
     {
-        return $this->_config['passwordLength'] ?? 10;
+        return (int) ($this->_config['passwordLength'] ?? 10);
     }
 
     /**
@@ -153,7 +158,7 @@ abstract class Server_Manager
     public function getLog(): ?Psr\Log\LoggerInterface
     {
         if (!$this->_log instanceof Psr\Log\LoggerInterface) {
-            return new FOSSBilling\Logger();
+            return new FOSSBilling\Core\Logging\Logger();
         }
 
         return $this->_log;
@@ -196,6 +201,8 @@ abstract class Server_Manager
     /**
      * Used to test the connection to the server and verify the server configuration is correct.
      *
+     * @return bool true if the connection is usable, false if the check failed
+     *
      * @throws Server_Exception
      */
     abstract public function testConnection();
@@ -210,6 +217,72 @@ abstract class Server_Manager
      * @throws Server_Exception if there was an error while creating the account
      */
     abstract public function createAccount(Server_Account $account);
+
+    /**
+     * Whether new accounts can be recovered after an interrupted creation request.
+     * Opt in only when preparation and resumption support retrying from the saved creation checkpoint.
+     * This is queried before constructing the adapter and must only report its capability.
+     */
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return false;
+    }
+
+    /** Whether the configured connection supports recovery, regardless of the queue setting. */
+    public static function canResumeAccountCreation(#[SensitiveParameter] array $options): bool
+    {
+        return static::supportsResumableAccountCreation();
+    }
+
+    /** Panel endpoint settings and stable provider account identity. */
+    public static function provisioningTarget(?int $port, bool $secure, #[SensitiveParameter] ?string $username): array
+    {
+        return [$port, $secure, $username];
+    }
+
+    /** Whether this server has enabled resumable provisioning for new accounts. */
+    public static function isResumableAccountCreationEnabled(array $config): bool
+    {
+        return static::supportsResumableAccountCreation();
+    }
+
+    public static function newServerConfig(#[SensitiveParameter] ?string $accesshash = null): array
+    {
+        return [];
+    }
+
+    public static function requiresProvisioningConnectionTest(): bool
+    {
+        return false;
+    }
+
+    public static function validateResumableAccountCreationCredentials(?string $username, ?string $accesshash): void
+    {
+    }
+
+    /**
+     * Checks a new account before saving a creation checkpoint.
+     * Returns true when the manager can reconcile an interrupted creation request.
+     */
+    public function prepareAccountCreation(Server_Account $account): bool
+    {
+        return false;
+    }
+
+    /** Prepares an account for a job that was already accepted for resumable provisioning. */
+    public function prepareQueuedAccountCreation(Server_Account $account): bool
+    {
+        return $this->prepareAccountCreation($account);
+    }
+
+    /**
+     * Resumes setup after an account was created but provisioning did not finish.
+     * Managers supporting partial provisioning must override this method.
+     */
+    public function resumeAccountProvisioning(Server_Account $account, string $step): void
+    {
+        throw new Server_Exception('This server manager cannot resume account provisioning.');
+    }
 
     /**
      * Synchronizes the account status from the server.

@@ -11,18 +11,20 @@ declare(strict_types=1);
 
 namespace Box\Mod\Client\Entity;
 
+use Doctrine\Common\Collections\ArrayCollection;
+use Doctrine\Common\Collections\Collection;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Client\Repository\ClientRepository::class)]
 #[ORM\Table(name: 'client')]
 #[ORM\Index(name: 'alternative_id_idx', columns: ['aid'])]
-#[ORM\Index(name: 'client_group_id_idx', columns: ['client_group_id'])]
 #[ORM\HasLifecycleCallbacks]
-class Client implements ApiArrayInterface, TimestampInterface
+class Client implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -49,9 +51,11 @@ class Client implements ApiArrayInterface, TimestampInterface
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $aid = null;
 
-    #[ORM\ManyToOne(targetEntity: ClientGroup::class)]
-    #[ORM\JoinColumn(name: 'client_group_id', referencedColumnName: 'id', nullable: true)]
-    private ?ClientGroup $clientGroup = null;
+    /**
+     * @var Collection<int, ClientGroupMembership>
+     */
+    #[ORM\OneToMany(mappedBy: 'client', targetEntity: ClientGroupMembership::class, cascade: ['persist', 'remove'], orphanRemoval: true)]
+    private Collection $groupMemberships;
 
     #[ORM\Column(type: Types::STRING, length: 30, options: ['default' => 'client'])]
     private string $role = 'client';
@@ -77,6 +81,9 @@ class Client implements ApiArrayInterface, TimestampInterface
     #[ORM\Column(name: 'tax_exempt', type: Types::BOOLEAN, nullable: true, options: ['default' => false])]
     private ?bool $taxExempt = false;
 
+    #[ORM\Column(name: 'merge_renewals', type: Types::BOOLEAN, nullable: true)]
+    private ?bool $mergeRenewals = null;
+
     #[ORM\Column(type: Types::STRING, length: 100, nullable: true)]
     private ?string $type = null;
 
@@ -89,8 +96,8 @@ class Client implements ApiArrayInterface, TimestampInterface
     #[ORM\Column(type: Types::STRING, length: 20, nullable: true)]
     private ?string $gender = null;
 
-    #[ORM\Column(type: Types::DATE_MUTABLE, nullable: true)]
-    private ?\DateTime $birthday = null;
+    #[ORM\Column(type: Types::DATE_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $birthday = null;
 
     #[ORM\Column(name: 'phone_cc', type: Types::STRING, length: 10, nullable: true)]
     private ?string $phoneCc = null;
@@ -209,6 +216,11 @@ class Client implements ApiArrayInterface, TimestampInterface
     #[ORM\Column(name: 'custom_20', type: Types::TEXT, nullable: true)]
     private ?string $custom20 = null;
 
+    public function __construct()
+    {
+        $this->groupMemberships = new ArrayCollection();
+    }
+
     public function getId(): ?int
     {
         return $this->id;
@@ -226,16 +238,47 @@ class Client implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function getClientGroup(): ?ClientGroup
+    /**
+     * @return Collection<int, ClientGroupMembership>
+     */
+    public function getGroupMemberships(): Collection
     {
-        return $this->clientGroup;
+        // ??= also covers instantiation paths that skip the constructor
+        // (Doctrine hydration, test proxies).
+        /* @phpstan-ignore nullCoalesce.initializedProperty (Doctrine's newInstanceWithoutConstructor and test proxies skip the constructor) */
+        return $this->groupMemberships ??= new ArrayCollection();
     }
 
-    public function setClientGroup(?ClientGroup $clientGroup): self
+    /**
+     * @return array<int>
+     */
+    public function getGroupIds(): array
     {
-        $this->clientGroup = $clientGroup;
+        $ids = [];
+        foreach ($this->getGroupMemberships() as $membership) {
+            $groupId = $membership->getClientGroup()?->getId();
+            if ($groupId !== null) {
+                $ids[] = $groupId;
+            }
+        }
 
-        return $this;
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * @return array<int, ClientGroup>
+     */
+    public function getClientGroups(): array
+    {
+        $groups = [];
+        foreach ($this->getGroupMemberships() as $membership) {
+            $group = $membership->getClientGroup();
+            if ($group instanceof ClientGroup && $group->getId() !== null) {
+                $groups[$group->getId()] = $group;
+            }
+        }
+
+        return $groups;
     }
 
     public function getRole(): string
@@ -348,6 +391,23 @@ class Client implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
+    /**
+     * Per-client renewal merge preference: true = always merge this client's
+     * renewals, false = never merge, null = inherit the global
+     * `invoice_merge_renewals` setting.
+     */
+    public function getMergeRenewals(): ?bool
+    {
+        return $this->mergeRenewals;
+    }
+
+    public function setMergeRenewals(?bool $mergeRenewals): self
+    {
+        $this->mergeRenewals = $mergeRenewals;
+
+        return $this;
+    }
+
     public function getType(): ?string
     {
         return $this->type;
@@ -405,12 +465,12 @@ class Client implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function getBirthday(): ?\DateTime
+    public function getBirthday(): ?\DateTimeImmutable
     {
         return $this->birthday;
     }
 
-    public function setBirthday(?\DateTime $birthday): self
+    public function setBirthday(?\DateTimeImmutable $birthday): self
     {
         $this->birthday = $birthday;
 
@@ -885,7 +945,7 @@ class Client implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function toApiArray(self|\Box\Mod\Staff\Entity\Admin|\FOSSBilling\Identity\Guest|null $identity = null): array
+    public function toApiArray(self|\Box\Mod\Staff\Entity\Admin|\FOSSBilling\Core\Identity\Guest|null $identity = null): array
     {
         $details = [
             'id' => $this->id,
@@ -919,17 +979,18 @@ class Client implements ApiArrayInterface, TimestampInterface
 
         $details += [
             'aid' => $this->aid,
-            'group_id' => $this->clientGroup?->getId(),
+            'group_ids' => $this->getGroupIds(),
             'role' => $this->role ?? 'client', /* @phpstan-ignore nullCoalesce.property (Doctrine's newInstanceWithoutConstructor skips default init) */
             'auth_type' => $this->authType,
             'status' => $this->status ?? self::ACTIVE,
             'tax_exempt' => $this->taxExempt ?? false,
+            'merge_renewals' => $this->mergeRenewals,
             'notes' => $this->notes,
             'ip' => $this->ip,
             'referred_by' => $this->referredBy,
             'billing_email' => $this->billingEmail,
-            'created_at' => $this->createdAt?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->updatedAt?->format('Y-m-d H:i:s'),
+            'created_at' => DateTimeFormat::format($this->createdAt),
+            'updated_at' => DateTimeFormat::format($this->updatedAt),
         ];
 
         for ($i = 1; $i <= 20; ++$i) {

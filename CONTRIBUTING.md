@@ -44,7 +44,7 @@ If you need more reasons than that though, then because...
 
 First off, no matter how you plan to take part, please take a couple of minutes to read our code of conduct before contributing anything.
 
-This project and everyone participating in it are governed by the [FOSSBilling Code of Conduct](.github/CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to the moderators on our [Discord](https://fossbilling.org/discord) server.
+This project and everyone participating in it are governed by the [FOSSBilling Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to the moderators on our [Discord](https://fossbilling.org/discord) server.
 
 ### Understanding the structure of FOSSBilling
 
@@ -59,6 +59,48 @@ Think of Service modules as products that you want to sell. These modules have a
 If you need to sell a new type of product you will implement a Service type module.
 
 Other modules extend the whole FOSSBilling API with any functionality needed. Check existing modules to get an idea of what is already shipped with the default structure of FOSSBilling.
+
+### Typed module events
+
+FOSSBilling modules use typed events for extension points. Event classes extend `FOSSBilling\Core\Events\Event`, and each module keeps its event classes in `src/modules/<Module>/Event/`. The shared base event is in `src/core/Events/Event.php`.
+
+Define an event in the owning module's `Event/` directory and dispatch it from the code that owns the operation:
+
+```php
+namespace Box\Mod\Example\Event;
+
+use FOSSBilling\Core\Events\Event;
+
+final class BeforeExampleOperationEvent extends Event
+{
+    public function __construct(public readonly int $entityId)
+    {
+    }
+}
+```
+
+```php
+use Box\Mod\Example\Event\BeforeExampleOperationEvent;
+
+$this->di['event_dispatcher']->dispatch(new BeforeExampleOperationEvent($entityId));
+```
+
+A module can listen from a public instance method on its `Service` class. Add Symfony's `#[AsEventListener]` attribute and type the first parameter as the event class. Listeners on active modules are registered when the dispatcher initializes.
+
+```php
+use Box\Mod\Support\Event\AfterTicketOpenedEvent;
+use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
+
+#[AsEventListener(priority: 10)]
+public function notifyTicketOpened(AfterTicketOpenedEvent $event): void
+{
+    // Handle the opened ticket using the event's documented data.
+}
+```
+
+Higher priority listeners run first. Event propagation follows Symfony's event behavior, including `stopPropagation()`. Listeners run synchronously as part of dispatch.
+
+Treat each event class as the contract for its extension point. Prefer readonly constructor properties for context listeners may inspect. Keep mutable data private and expose only the getters and setters listeners are meant to use. Do not include credentials or unrelated request data in an event payload. Name event classes for the operation and timing, such as `Before...Event` or `After...Event`.
 
 ## How can I contribute?
 
@@ -135,7 +177,7 @@ The process described here has several goals:
 
 Please follow these steps to have your contribution considered by the maintainers:
 
-1. Follow the [style guides](#styleguides)
+1. Follow the [style guides](#style-guides)
 2. After you submit your pull request, verify that all [status checks](https://help.github.com/articles/about-status-checks/) are passing <details><summary>What if the status checks are failing?</summary>If a status check is failing, and you believe that the failure is unrelated to your change, please leave a comment on the pull request explaining why you believe the failure is unrelated. A maintainer will re-run the status check for you. If we conclude that the failure was a false positive, then we will open an issue to track that problem with our status check suite.</details>
 
 Before a PR can be merged it must pass all of the automated tests and also be reviewed by two maintainers. All of the above requirements must be met before your pull request will be reviewed. Please be aware that the reviewers may ask you to complete additional design work, tests, or other changes before your pull request can be ultimately accepted.
@@ -157,6 +199,33 @@ We would like FOSSBilling to be available to as many people in as many languages
 The software is primarily written in English. If you are a native or fluent speaker of another language then we could use your help with the translations.
 
 We use Crowdin to manage translations. You can take a look at the [getting started guide](https://support.crowdin.com/crowdin-intro/), and then get involved in translating at [https://translate.fossbilling.org](https://translate.fossbilling.org).
+
+#### Translation lookup in code
+
+Twig templates under `src/modules/<Module>/` look up translations in that module, then core, then return the original English. Layouts, includes, and macros use their own file's module. Templates elsewhere, including database-stored templates, use core by default.
+
+Use `from` to override the detected source:
+
+```twig
+{{ 'Save'|trans(from: 'core') }}
+{{ 'Hello :name'|trans({':name': client.first_name}, from: 'cookieconsent') }}
+```
+
+PHP helpers and translated exceptions accept `from`. Without it, they keep the current translation source:
+
+```php
+__trans('Cookie Consent Settings', from: 'cookieconsent');
+__pluralTrans(':count cookie', ':count cookies', $count, [':count' => $count], from: 'cookieconsent');
+throw new InformationException('Unable to save settings.', from: 'cookieconsent');
+```
+
+Sources use lowercase module IDs. Module translations load from `src/modules/<Module>/locale/<locale>/LC_MESSAGES/<id>.mo`. Missing files and missing or empty entries fall back; intentional translations identical to English are preserved. Lookups keep the current language and global translation source unchanged.
+
+MoTranslator selects plural forms; empty forms fall back individually. Validate translation files with `msgfmt --check --check-format` before distributing them.
+
+See [translation tooling](tools/README.md) for extraction, validation, and compilation with `tools/bin/console`. Module PO files must translate every plural form or leave the whole entry untranslated; partially translated non-fuzzy plural entries fail validation.
+
+MoTranslator is temporarily pinned to [upstream fix `1ba5f557`](https://github.com/phpmyadmin/motranslator/commit/1ba5f5579f0f1ba5befd9c975610b304d5494a87) for boolean plural rules such as `n != 1`. When a stable 6.x release includes it, require that release or newer and update the lockfile.
 
 ### Sponsoring the project
 

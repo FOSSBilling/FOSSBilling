@@ -12,6 +12,8 @@ declare(strict_types=1);
 
 use Box\Mod\Cart\Entity\Cart;
 use Box\Mod\Cart\Entity\CartProduct;
+use Box\Mod\Cart\Event\AfterProductAddedToCartEvent;
+use Box\Mod\Cart\Event\BeforeProductAddedToCartEvent;
 use Box\Mod\Cart\Repository\CartProductRepository;
 use Box\Mod\Cart\Repository\CartRepository;
 use Box\Mod\Cart\Service;
@@ -25,12 +27,14 @@ use Box\Mod\Product\Entity\Product;
 use Box\Mod\Product\Entity\Promo;
 use Box\Mod\Product\Entity\PromoRedemption;
 use Box\Mod\Product\Service as ProductService;
+use Symfony\Component\EventDispatcher\EventDispatcher as SymfonyEventDispatcher;
 use Symfony\Component\HttpFoundation\Request;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
+use function Tests\Helpers\moduleService;
 
-function createProductEntity(?int $id = null, ?string $type = null, ?string $config = null): Product
+function createProductEntity(?int $id = null, ?string $type = null, ?array $config = null): Product
 {
     $product = new Product();
     if ($id !== null) {
@@ -56,6 +60,21 @@ function createPromoEntity(int $id): Promo
     return $promo;
 }
 
+/** @return array{SymfonyEventDispatcher, ArrayObject} */
+function cartAddItemEventDispatcher(): array
+{
+    $events = new ArrayObject();
+    $dispatcher = new SymfonyEventDispatcher();
+
+    foreach ([BeforeProductAddedToCartEvent::class, AfterProductAddedToCartEvent::class] as $eventClass) {
+        $dispatcher->addListener($eventClass, static function (object $event) use ($events): void {
+            $events->append($event);
+        });
+    }
+
+    return [$dispatcher, $events];
+}
+
 test('gets dependency injection container', function (): void {
     $service = new Service();
 
@@ -63,14 +82,6 @@ test('gets dependency injection container', function (): void {
     $service->setDi($di);
     $result = $service->getDi();
     expect($result)->toEqual($di);
-});
-
-test('gets search query', function (): void {
-    $service = new Service();
-    $result = $service->getSearchQuery([]);
-    expect($result[0])->toBeString();
-    expect($result[1])->toBeArray();
-    expect(strpos((string) $result[0], 'SELECT cart.id FROM cart'))->not->toBeFalse();
 });
 
 test('getSessionCart returns existing cart', function (): void {
@@ -89,7 +100,7 @@ test('getSessionCart returns existing cart', function (): void {
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('getRepository')->with(Cart::class)->andReturn($cartRepo);
 
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class)->shouldIgnoreMissing();
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Security\Session::class)->shouldIgnoreMissing();
     $sessionMock->shouldReceive('getId')->atLeast()->once()->andReturn($session_id);
 
     $di = container();
@@ -120,7 +131,7 @@ test('getSessionCart creates a new cart when one does not exist', function (?int
     $emMock->shouldReceive('persist')->atLeast()->once();
     $emMock->shouldReceive('flush')->atLeast()->once();
 
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class)->shouldIgnoreMissing();
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Security\Session::class)->shouldIgnoreMissing();
     $sessionMock->shouldReceive('getId')->atLeast()->once()->andReturn($session_id);
     $sessionMock->shouldReceive('get')->atLeast()->once()->andReturn($sessionGetWillReturn);
 
@@ -190,7 +201,7 @@ test('getSessionCart reloads the existing cart after a concurrent insert wins', 
     $currencyService = Mockery::mock(CurrencyService::class);
     $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
 
-    $session = Mockery::mock(FOSSBilling\Session::class);
+    $session = Mockery::mock(FOSSBilling\Core\Security\Session::class);
     $session->shouldReceive('getId')->once()->andReturn($sessionId);
     $session->shouldReceive('get')->once()->with('client_id')->andReturn(null);
 
@@ -332,10 +343,10 @@ test('removeProduct throws exception when cart product not found', function (): 
     $service = new Service();
     $service->setDi($di);
 
-    expect(fn (): bool => $service->removeProduct($cart, 1))->toThrow(FOSSBilling\Exception::class);
+    expect(fn (): bool => $service->removeProduct($cart, 1))->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
-test('removeProduct removes matching addons', function (): void {
+test('removeProduct removes matching addons', function (array $mainConfig, array $addonConfig, array $unrelatedConfig): void {
     $cartId = 10;
     $cart = new Cart();
     $cartReflection = new ReflectionProperty($cart, 'id');
@@ -344,13 +355,13 @@ test('removeProduct removes matching addons', function (): void {
     $mainProductId = 7;
     $main = new CartProduct();
     $main->setProductId($mainProductId);
-    $main->setConfig(json_encode(['domain_name' => 'example.com']));
+    $main->setConfig($mainConfig);
 
     $addon = new CartProduct();
-    $addon->setConfig(json_encode(['parent_id' => $mainProductId, 'domain_name' => 'example.com']));
+    $addon->setConfig(['parent_id' => $mainProductId] + $addonConfig);
 
     $unrelated = new CartProduct();
-    $unrelated->setConfig(json_encode(['parent_id' => 999, 'domain_name' => 'other.com']));
+    $unrelated->setConfig(['parent_id' => $mainProductId] + $unrelatedConfig);
 
     $cartProductRepo = Mockery::mock(CartProductRepository::class);
     $cartProductRepo->shouldReceive('findOneByCartAndId')->once()->with($cartId, 1)->andReturn($main);
@@ -369,7 +380,10 @@ test('removeProduct removes matching addons', function (): void {
     $service->setDi($di);
 
     expect($service->removeProduct($cart, 1))->toBeTrue();
-});
+})->with([
+    'legacy domain matching' => [['domain_name' => 'example.com'], ['domain_name' => 'example.com'], ['domain_name' => 'other.com']],
+    'cart families without domains' => [[Service::CART_FAMILY_KEY => 'one'], [Service::CART_FAMILY_KEY => 'one'], [Service::CART_FAMILY_KEY => 'two']],
+]);
 
 test('changeCartCurrency returns true', function (): void {
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
@@ -451,9 +465,13 @@ test('applyPromo returns true', function (): void {
 
     $promo = createPromoEntity(2);
 
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [0, 0])->andReturn([]);
+
     $di = container();
     $di['em'] = $emMock;
     $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['mod_service'] = $di->protect(moduleService(['product' => $productService]));
     $service = new Service();
     $service->setDi($di);
 
@@ -503,7 +521,39 @@ test('applyPromo throws exception when cart is empty', function (): void {
     $service = new Service();
     $service->setDi($di);
 
-    expect(fn (): bool => $service->applyPromo($cart, $promo))->toThrow(FOSSBilling\Exception::class);
+    expect(fn (): bool => $service->applyPromo($cart, $promo))->toThrow(FOSSBilling\Core\Exception\BaseException::class);
+});
+
+test('applyPromo rejects a code whose bundle condition is unmet', function (): void {
+    $cartProduct = new CartProduct();
+    $cartProduct->setProductId(5);
+
+    $cartProductRepo = Mockery::mock(CartProductRepository::class);
+    $cartProductRepo->shouldReceive('findByCartId')->atLeast()->once()->with(1)->andReturn([$cartProduct]);
+
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepo);
+    $emMock->shouldNotReceive('persist');
+
+    $promo = createPromoEntity(2);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [5])->andReturn([9]);
+    $productService->shouldReceive('getProductSnapshotMap')->once()->with([9])->andReturn([9 => ['id' => 9, 'title' => 'Addon Nine', 'type' => 'addon', 'plugin' => 'custom']]);
+
+    $cart = new Cart();
+    $cartReflection = new ReflectionProperty($cart, 'id');
+    $cartReflection->setValue($cart, 1);
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['mod_service'] = $di->protect(moduleService(['product' => $productService]));
+    $service = new Service();
+    $service->setDi($di);
+
+    expect(fn (): bool => $service->applyPromo($cart, $promo))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This promo code requires the following products in the cart: Addon Nine');
 });
 
 test('rm returns true', function (): void {
@@ -516,6 +566,9 @@ test('rm returns true', function (): void {
 
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepo);
+    $cartRepo = Mockery::mock(CartRepository::class);
+    $cartRepo->shouldReceive('find')->once()->with(1)->andReturn($cart);
+    $emMock->shouldReceive('getRepository')->with(Cart::class)->andReturn($cartRepo);
     $emMock->shouldReceive('remove')->atLeast()->once();
     $emMock->shouldReceive('flush')->atLeast()->once();
 
@@ -623,9 +676,9 @@ test('promoCanBeApplied returns expected result', function (Promo $promo, bool $
 })->with([
     [createPromoEntity(1)->setActive(false), false],
     [createPromoEntity(2)->setActive(true)->setMaxUses(5)->setUsed(5), false],
-    [createPromoEntity(3)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTime('tomorrow')), false],
-    [createPromoEntity(4)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTime('yesterday'))->setEndAt(new DateTime('yesterday')), false],
-    [createPromoEntity(5)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTime('yesterday'))->setEndAt(new DateTime('tomorrow')), true],
+    [createPromoEntity(3)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTimeImmutable('tomorrow')), false],
+    [createPromoEntity(4)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTimeImmutable('yesterday'))->setEndAt(new DateTimeImmutable('yesterday')), false],
+    [createPromoEntity(5)->setActive(true)->setMaxUses(10)->setUsed(5)->setStartAt(new DateTimeImmutable('yesterday'))->setEndAt(new DateTimeImmutable('tomorrow')), true],
 ]);
 
 test('getCartProducts returns array of cart products', function (): void {
@@ -662,9 +715,21 @@ test('checkoutCart returns array with expected keys', function (): void {
     $serviceMock->shouldReceive('isClientAbleToUsePromo')->atLeast()->once()->andReturn(true);
     $serviceMock->shouldReceive('rm')->atLeast()->once()->andReturn(true);
     $serviceMock->shouldReceive('isPromoAvailableForClientGroup')->atLeast()->once()->andReturn(true);
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([]);
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $events = new ArrayObject();
+    $dispatcher = new readonly class($events) {
+        public function __construct(private ArrayObject $events)
+        {
+        }
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events->append($event);
+
+            return $event;
+        }
+    };
 
     $invoice = createEntity(Invoice::class);
 
@@ -676,12 +741,15 @@ test('checkoutCart returns array with expected keys', function (): void {
 
     $productService = Mockery::mock(ProductService::class);
     $productService->shouldReceive('findPromoById')->once()->with(1)->andReturn($promo);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [])->andReturn([]);
 
     $di = container();
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $dispatcher;
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['request'] = new Request();
-    $di['mod_service'] = $di->protect(fn () => $productService);
+    $di['request'] = Request::create('http://localhost', server: ['REMOTE_ADDR' => '192.0.2.1']);
+    $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
+    $savedCards->shouldReceive('autopay')->once()->andReturnNull();
+    $di['mod_service'] = $di->protect(fn (string $module, ?string $sub = null): object => $sub === 'SavedCards' ? $savedCards : $productService);
 
     $serviceMock->setDi($di);
     $result = $serviceMock->checkoutCart($cart, $client);
@@ -691,6 +759,10 @@ test('checkoutCart returns array with expected keys', function (): void {
     expect($result)->toHaveKey('invoice_hash');
     expect($result)->toHaveKey('order_id');
     expect($result)->toHaveKey('orders');
+    expect($events->getArrayCopy())->toEqual([
+        new Box\Mod\Cart\Event\BeforeClientCheckoutEvent((int) $cart->getId(), (int) $client->getId(), '192.0.2.1'),
+        new Box\Mod\Order\Event\AfterClientOrderCreateEvent(99, (int) $client->getId(), '192.0.2.1'),
+    ]);
 });
 
 test('checkoutCart throws exception when client is not able to use promo', function (): void {
@@ -712,7 +784,7 @@ test('checkoutCart throws exception when client is not able to use promo', funct
     $di['mod_service'] = $di->protect(fn () => $productService);
     $serviceMock->setDi($di);
 
-    expect(fn () => $serviceMock->checkoutCart($cart, $client))->toThrow(FOSSBilling\Exception::class);
+    expect(fn () => $serviceMock->checkoutCart($cart, $client))->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('usePromo returns null', function (): void {
@@ -760,7 +832,7 @@ test('createFromCart uses database transaction', function (): void {
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
-    $serviceMock->shouldReceive('toApiArray')->once()->with($cart)->andReturn([
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
         'items' => [['id' => 1]],
         'total' => 0,
     ]);
@@ -812,14 +884,17 @@ test('createFromCart with promo entity uses product promo service', function ():
 
     $productService = Mockery::mock(ProductService::class);
     $productService->shouldReceive('findPromoById')->once()->with(7)->andReturn($promo);
+    $productService->shouldReceive('clientHasActivePromoApplicationForUpdate')->once()->with($client, $promo)->andReturn(false);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [0])->andReturn([]);
     $productService->shouldReceive('reserveStockForOrder')->once()->with(Mockery::type(Order::class));
-    $productService->shouldReceive('reservePromoForOrder')->once()->with($promo, Mockery::type(Order::class));
-    $productService->shouldReceive('createCheckoutPromoRedemptions')->once()->with(
-        $promo,
+    $productService->shouldReceive('reservePromosForOrder')->once()->with([$promo], Mockery::type(Order::class));
+    $productService->shouldReceive('createCheckoutPromoRedemptionsForPromos')->once()->with(
+        [$promo],
         $client,
         Mockery::on(fn (array $orders): bool => count($orders) === 1 && $orders[0] instanceof Order),
         null,
-        PromoRedemption::STATUS_COMMITTED
+        PromoRedemption::STATUS_COMMITTED,
+        [0 => [7 => 0.0]]
     );
 
     $product = new Product();
@@ -834,11 +909,6 @@ test('createFromCart with promo entity uses product promo service', function ():
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')->once()->with(Mockery::type(Order::class), false, $client)->andReturn([
-        'product_id' => 5,
-        'total' => 0,
-        'discount' => 0,
-    ]);
 
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(fn (Closure $callback) => $callback());
@@ -847,12 +917,12 @@ test('createFromCart with promo entity uses product promo service', function ():
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
-    $serviceMock->shouldReceive('toApiArray')->once()->with($cart)->andReturn([
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
         'items' => [['id' => 1]],
         'total' => 0,
     ]);
     $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProduct]);
-    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct)->andReturn([
+    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct, $cart, [$cartProduct], [$promo])->andReturn([
         'product_id' => 5,
         'form_id' => null,
         'title' => 'Example product',
@@ -866,6 +936,7 @@ test('createFromCart with promo entity uses product promo service', function ():
         'discount_setup' => 0,
         'notes' => null,
     ]);
+    $serviceMock->shouldReceive('getItemPromoDiscountShares')->once()->with($cartProduct, [$promo], $cart, [$cartProduct])->andReturn([7 => 0.0]);
     $serviceMock->shouldReceive('isStockAvailable')->once()->with($product, 1)->andReturn(true);
 
     $productService->shouldReceive('findProductById')->twice()->with(5)->andReturn($product);
@@ -887,6 +958,427 @@ test('createFromCart with promo entity uses product promo service', function ():
     expect($result[1])->toBeNull();
     expect($result[2])->toBeArray();
     expect(count($result[2]))->toBe(1);
+});
+
+test('createFromCart aborts inside the transaction when the once-per-client guard trips', function (): void {
+    $cart = createEntity(Cart::class);
+    $cart->id = 3;
+    $cart->currency_id = 2;
+    $cart->promo_id = 7;
+
+    $client = createEntity(Client::class);
+    $client->id = 9;
+    $client->currency = 'USD';
+
+    $currency = Mockery::mock(Currency::class)->makePartial();
+    $currency->shouldReceive('getCode')->once()->andReturn('USD');
+
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->once()->with(2)->andReturn($currency);
+
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('isClientTaxable')->once()->with($client)->andReturn(false);
+
+    $promo = new Promo();
+    $promo->setCode('PROMO');
+    $promoIdReflection = new ReflectionProperty($promo, 'id');
+    $promoIdReflection->setValue($promo, 7);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findPromoById')->once()->with(7)->andReturn($promo);
+    // A concurrent checkout committed first: the in-transaction guard sees it.
+    $productService->shouldReceive('clientHasActivePromoApplicationForUpdate')->once()->with($client, $promo)->andReturn(true);
+    $productService->shouldNotReceive('reservePromosForOrder');
+    $productService->shouldNotReceive('createCheckoutPromoRedemptionsForPromos');
+
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(fn (Closure $callback) => $callback());
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
+        'items' => [['id' => 1]],
+        'total' => 0,
+    ]);
+    // The guard runs first inside the transaction: no order is ever created.
+    $serviceMock->shouldNotReceive('getCartProducts');
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName) {
+        'currency' => $currencyService,
+        'client' => $clientService,
+        'Product' => $productService,
+        default => null,
+    });
+
+    $serviceMock->setDi($di);
+
+    expect(fn () => $serviceMock->createFromCart($client))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'You have already used this promo code. Please remove the promo code and checkout again.');
+});
+
+test('createFromCart sets the unpaid invoice id on orders when checkout produces an unpaid invoice', function (): void {
+    $cart = createEntity(Cart::class);
+    $cart->id = 3;
+    $cart->currency_id = 2;
+
+    $client = createEntity(Client::class);
+    $client->id = 9;
+    $client->currency = 'USD';
+
+    $currency = Mockery::mock(Currency::class)->makePartial();
+    $currency->shouldReceive('getCode')->once()->andReturn('USD');
+    $currency->shouldReceive('getConversionRate')->atLeast()->once()->andReturn(1.0);
+
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->once()->with(2)->andReturn($currency);
+
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('isClientTaxable')->once()->with($client)->andReturn(false);
+
+    $product = new Product();
+    $productIdReflection = new ReflectionProperty($product, 'id');
+    $productIdReflection->setValue($product, 5);
+    $product->setStatus('enabled');
+    $product->setType('service');
+    $product->setSetup('manual');
+
+    $cartProduct = createEntity(CartProduct::class);
+    $cartProduct->id = 13;
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findProductById')->twice()->with(5)->andReturn($product);
+    $productService->shouldReceive('reserveStockForOrder')->once()->with(Mockery::type(Order::class));
+
+    // Regression test for GH-4246: prepareInvoice()/issueInvoice() must hand back a
+    // Doctrine Invoice entity whose getId() is strictly ?int, matching what
+    // Order::setUnpaidInvoiceId() declares. Before the Invoice module was migrated to
+    // Doctrine, this was a RedBean bean whose ->id was a string, which made every
+    // gateway-backed checkout that left an invoice unpaid crash with a TypeError.
+    $invoice = createEntity(Invoice::class, ['id' => 555]);
+    expect($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID);
+
+    $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
+    $invoiceService->shouldReceive('prepareInvoice')->once()->with($client, Mockery::type('array'))->andReturn($invoice);
+    $invoiceService->shouldReceive('issueInvoice')->once()->with($invoice, Mockery::on(fn (array $data): bool => $data['defer_issue_event'] === true))->andReturn(true);
+    $invoiceService->shouldReceive('notifyDeferredInvoiceIssued')->once()->with($invoice);
+
+    $clientBalanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $clientBalanceService->shouldReceive('getClientBalance')->once()->with($client)->andReturn(0.0);
+
+    $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
+    $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
+
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(fn (Closure $callback) => $callback());
+    $emMock->shouldReceive('persist')->atLeast()->once();
+    $emMock->shouldReceive('flush')->atLeast()->once();
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
+        'items' => [['id' => 1]],
+        'total' => 100,
+    ]);
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProduct]);
+    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct, $cart, [$cartProduct], [])->andReturn([
+        'product_id' => 5,
+        'form_id' => null,
+        'title' => 'Example product',
+        'type' => 'service',
+        'unit' => 'service',
+        'period' => '1M',
+        'quantity' => 1,
+        'price' => 100,
+        'discount_price' => 0,
+        'setup_price' => 0,
+        'discount_setup' => 0,
+        'notes' => null,
+    ]);
+    $serviceMock->shouldReceive('isStockAvailable')->once()->with($product, 1)->andReturn(true);
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName . $sub) {
+        'currency' => $currencyService,
+        'client' => $clientService,
+        'Product' => $productService,
+        'order', 'Order' => $orderService,
+        'Invoice' => $invoiceService,
+        'ClientBalance' => $clientBalanceService,
+        default => null,
+    });
+
+    $serviceMock->setDi($di);
+    [$masterOrder, $invoiceModel, $ids] = $serviceMock->createFromCart($client);
+
+    expect($invoiceModel)->toBe($invoice);
+    expect($masterOrder->getUnpaidInvoiceId())->toBe(555);
+    expect($ids)->toBeArray()->toHaveCount(1);
+});
+
+test('createFromCart keeps every non-addon order visible in legacy multi-item carts (GH-4333)', function (): void {
+    // Carts built before family stamping carry no __cart_family token: each
+    // standalone item becomes its own family (own group_id, group master),
+    // while an addon row rejoins its parent product's family.
+    $cart = createEntity(Cart::class);
+    $cart->id = 3;
+    $cart->currency_id = 2;
+
+    $client = createEntity(Client::class);
+    $client->id = 9;
+    $client->currency = 'USD';
+
+    $currency = Mockery::mock(Currency::class)->makePartial();
+    $currency->shouldReceive('getCode')->atLeast()->once()->andReturn('USD');
+    $currency->shouldReceive('getConversionRate')->atLeast()->once()->andReturn(1.0);
+
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->once()->with(2)->andReturn($currency);
+
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('isClientTaxable')->once()->with($client)->andReturn(false);
+
+    $newProduct = function (int $id, bool $isAddon): Product {
+        $product = new Product();
+        $reflection = new ReflectionProperty($product, 'id');
+        $reflection->setValue($product, $id);
+        $product->setStatus('enabled');
+        $product->setType('service');
+        $product->setSetup('manual');
+        $product->setIsAddon($isAddon);
+
+        return $product;
+    };
+    $firstProduct = $newProduct(5, false);
+    $secondProduct = $newProduct(6, false);
+    $addonProduct = $newProduct(7, true);
+
+    $cartProductOne = createEntity(CartProduct::class);
+    $cartProductOne->id = 13;
+    $cartProductTwo = createEntity(CartProduct::class);
+    $cartProductTwo->id = 14;
+    $cartProductThree = createEntity(CartProduct::class);
+    $cartProductThree->id = 15;
+
+    $itemFor = fn (int $productId, string $title, array $extra = []): array => array_merge([
+        'product_id' => $productId,
+        'form_id' => null,
+        'title' => $title,
+        'type' => 'service',
+        'unit' => 'service',
+        'period' => '1M',
+        'quantity' => 1,
+        'price' => 0,
+        'discount_price' => 0,
+        'setup_price' => 0,
+        'discount_setup' => 0,
+        'notes' => null,
+    ], $extra);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findProductById')->atLeast()->once()->andReturnUsing(
+        fn (int $id): Product => match ($id) {
+            5 => $firstProduct,
+            6 => $secondProduct,
+            7 => $addonProduct,
+            default => throw new RuntimeException('Unexpected product id ' . $id),
+        }
+    );
+    $productService->shouldReceive('reserveStockForOrder')->times(3)->with(Mockery::type(Order::class));
+
+    $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
+    $orderService->shouldReceive('saveStatusChange')->times(3)->with(Mockery::type(Order::class), 'Order Created');
+
+    $createdOrders = [];
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(fn (Closure $callback) => $callback());
+    $emMock->shouldReceive('persist')->atLeast()->once()->with(Mockery::on(function ($entity) use (&$createdOrders): bool {
+        if ($entity instanceof Order) {
+            $createdOrders[] = $entity;
+        }
+
+        return true;
+    }));
+    $emMock->shouldReceive('flush')->atLeast()->once();
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
+        'items' => [['id' => 1], ['id' => 2], ['id' => 3]],
+        'total' => 0,
+    ]);
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProductOne, $cartProductTwo, $cartProductThree]);
+    $serviceMock->shouldReceive('cartProductToApiArray')->times(3)->andReturnUsing(
+        fn (CartProduct $cartProduct): array => match ($cartProduct->getId()) {
+            13 => $itemFor(5, 'First product'),
+            14 => $itemFor(6, 'Second product'),
+            // Legacy addon rows still carry the parent product id stamped by
+            // Product\Service::getSelectedAddonsForCart().
+            15 => $itemFor(7, 'Addon product', ['parent_id' => 5]),
+            default => throw new RuntimeException('Unexpected cart product'),
+        }
+    );
+    $serviceMock->shouldReceive('isStockAvailable')->atLeast()->once()->andReturn(true);
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName) {
+        'currency' => $currencyService,
+        'client' => $clientService,
+        'Product' => $productService,
+        'order', 'Order' => $orderService,
+        default => null,
+    });
+
+    $serviceMock->setDi($di);
+    [$masterOrder, $invoiceModel, $ids] = $serviceMock->createFromCart($client);
+
+    expect($createdOrders)->toHaveCount(3);
+    expect(array_map(fn (Order $order): bool => $order->isGroupMaster(), $createdOrders))->toBe([true, true, false]);
+    expect(array_map(fn (Order $order): ?string => $order->getGroupId(), $createdOrders))->toBe(['3_1', '3_2', '3_1']);
+    expect($masterOrder)->toBe($createdOrders[0]);
+    expect($invoiceModel)->toBeNull();
+    expect($ids)->toBeArray()->toHaveCount(3);
+});
+
+test('createFromCart groups stamped cart families under shared group ids', function (): void {
+    // One add-to-cart action (parent + bundled domain/addons) shares a
+    // __cart_family token and must end up in one group with a single master,
+    // while a second family gets its own group.
+    $cart = createEntity(Cart::class);
+    $cart->id = 3;
+    $cart->currency_id = 2;
+
+    $client = createEntity(Client::class);
+    $client->id = 9;
+    $client->currency = 'USD';
+
+    $currency = Mockery::mock(Currency::class)->makePartial();
+    $currency->shouldReceive('getCode')->atLeast()->once()->andReturn('USD');
+    $currency->shouldReceive('getConversionRate')->atLeast()->once()->andReturn(1.0);
+
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->once()->with(2)->andReturn($currency);
+
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('isClientTaxable')->once()->with($client)->andReturn(false);
+
+    $newProduct = function (int $id, bool $isAddon): Product {
+        $product = new Product();
+        $reflection = new ReflectionProperty($product, 'id');
+        $reflection->setValue($product, $id);
+        $product->setStatus('enabled');
+        $product->setType('service');
+        $product->setSetup('manual');
+        $product->setIsAddon($isAddon);
+
+        return $product;
+    };
+
+    $productsById = [
+        5 => $newProduct(5, false),
+        6 => $newProduct(6, false),
+        7 => $newProduct(7, true),
+    ];
+
+    $cartProductOne = createEntity(CartProduct::class);
+    $cartProductOne->id = 13;
+    $cartProductTwo = createEntity(CartProduct::class);
+    $cartProductTwo->id = 14;
+    $cartProductThree = createEntity(CartProduct::class);
+    $cartProductThree->id = 15;
+
+    $itemFor = fn (int $productId, string $title, string $family, array $extra = []): array => array_merge([
+        'product_id' => $productId,
+        'form_id' => null,
+        'title' => $title,
+        'type' => 'service',
+        'unit' => 'service',
+        'period' => '1M',
+        'quantity' => 1,
+        'price' => 0,
+        'discount_price' => 0,
+        'setup_price' => 0,
+        'discount_setup' => 0,
+        'notes' => null,
+        Service::CART_FAMILY_KEY => $family,
+    ], $extra);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findProductById')->atLeast()->once()->andReturnUsing(
+        fn (int $id): Product => $productsById[$id] ?? throw new RuntimeException('Unexpected product id ' . $id)
+    );
+    $productService->shouldReceive('reserveStockForOrder')->times(3)->with(Mockery::type(Order::class));
+
+    $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
+    $orderService->shouldReceive('saveStatusChange')->times(3)->with(Mockery::type(Order::class), 'Order Created');
+
+    $createdOrders = [];
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(fn (Closure $callback) => $callback());
+    $emMock->shouldReceive('persist')->atLeast()->once()->with(Mockery::on(function ($entity) use (&$createdOrders): bool {
+        if ($entity instanceof Order) {
+            $createdOrders[] = $entity;
+        }
+
+        return true;
+    }));
+    $emMock->shouldReceive('flush')->atLeast()->once();
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
+        'items' => [['id' => 1], ['id' => 2], ['id' => 3]],
+        'total' => 0,
+    ]);
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProductOne, $cartProductTwo, $cartProductThree]);
+    $serviceMock->shouldReceive('cartProductToApiArray')->times(3)->andReturnUsing(
+        fn (CartProduct $cartProduct): array => match ($cartProduct->getId()) {
+            13 => $itemFor(5, 'First product', 'family-a'),
+            14 => $itemFor(7, 'Addon product', 'family-a', ['parent_id' => 5]),
+            15 => $itemFor(6, 'Second product', 'family-b'),
+            default => throw new RuntimeException('Unexpected cart product'),
+        }
+    );
+    $serviceMock->shouldReceive('isStockAvailable')->atLeast()->once()->andReturn(true);
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName) {
+        'currency' => $currencyService,
+        'client' => $clientService,
+        'Product' => $productService,
+        'order', 'Order' => $orderService,
+        default => null,
+    });
+
+    $serviceMock->setDi($di);
+    [$masterOrder, $invoiceModel, $ids] = $serviceMock->createFromCart($client);
+
+    expect($createdOrders)->toHaveCount(3);
+    expect(array_map(fn (Order $order): bool => $order->isGroupMaster(), $createdOrders))->toBe([true, false, true]);
+    expect(array_map(fn (Order $order): ?string => $order->getGroupId(), $createdOrders))->toBe(['3_1', '3_1', '3_2']);
+    // Family bookkeeping must not leak into the stored order config.
+    foreach ($createdOrders as $order) {
+        expect($order->getConfig())->not->toHaveKey(Service::CART_FAMILY_KEY);
+    }
+    expect($masterOrder)->toBe($createdOrders[0]);
+    expect($invoiceModel)->toBeNull();
+    expect($ids)->toBeArray()->toHaveCount(3);
 });
 
 test('createFromCart compensates promo usage on transaction failure', function (): void {
@@ -919,9 +1411,11 @@ test('createFromCart compensates promo usage on transaction failure', function (
 
     $productService = Mockery::mock(ProductService::class);
     $productService->shouldReceive('findPromoById')->once()->with(7)->andReturn($promo);
+    $productService->shouldReceive('clientHasActivePromoApplicationForUpdate')->once()->with($client, $promo)->andReturn(false);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [0])->andReturn([]);
     $productService->shouldReceive('reserveStockForOrder')->once()->with(Mockery::type(Order::class));
-    $productService->shouldReceive('reservePromoForOrder')->once()->with($promo, Mockery::type(Order::class));
-    $productService->shouldReceive('createCheckoutPromoRedemptions')
+    $productService->shouldReceive('reservePromosForOrder')->once()->with([$promo], Mockery::type(Order::class));
+    $productService->shouldReceive('createCheckoutPromoRedemptionsForPromos')
         ->andThrow(new RuntimeException('Doctrine flush failed'));
     $productService->shouldReceive('compensateCheckoutPromoFailure')
         ->once()
@@ -950,12 +1444,12 @@ test('createFromCart compensates promo usage on transaction failure', function (
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
-    $serviceMock->shouldReceive('toApiArray')->once()->with($cart)->andReturn([
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
         'items' => [['id' => 1]],
         'total' => 0,
     ]);
     $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProduct]);
-    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct)->andReturn([
+    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct, $cart, [$cartProduct], [$promo])->andReturn([
         'product_id' => 5,
         'form_id' => null,
         'title' => 'Example product',
@@ -969,13 +1463,14 @@ test('createFromCart compensates promo usage on transaction failure', function (
         'discount_setup' => 0,
         'notes' => null,
     ]);
+    $serviceMock->shouldReceive('getItemPromoDiscountShares')->once()->with($cartProduct, [$promo], $cart, [$cartProduct])->andReturn([7 => 0.0]);
     $serviceMock->shouldReceive('isStockAvailable')->once()->with($product, 1)->andReturn(true);
 
     $productService->shouldReceive('findProductById')->once()->with(5)->andReturn($product);
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName) {
         'currency' => $currencyService,
         'client' => $clientService,
@@ -1020,11 +1515,13 @@ test('createFromCart releases reserved stock on transaction failure', function (
 
     $productService = Mockery::mock(ProductService::class);
     $productService->shouldReceive('findPromoById')->once()->with(7)->andReturn($promo);
+    $productService->shouldReceive('clientHasActivePromoApplicationForUpdate')->once()->with($client, $promo)->andReturn(false);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [0])->andReturn([]);
     $productService->shouldReceive('reserveStockForOrder')->once()->with(Mockery::type(Order::class));
-    $productService->shouldReceive('reservePromoForOrder')->once()->with($promo, Mockery::type(Order::class));
+    $productService->shouldReceive('reservePromosForOrder')->once()->with([$promo], Mockery::type(Order::class));
 
     // Simulate Doctrine-side failure during redemption creation.
-    $productService->shouldReceive('createCheckoutPromoRedemptions')
+    $productService->shouldReceive('createCheckoutPromoRedemptionsForPromos')
         ->andThrow(new RuntimeException('Doctrine flush failed'));
 
     $productService->shouldReceive('releaseReservedStockForOrder')
@@ -1051,12 +1548,12 @@ test('createFromCart releases reserved stock on transaction failure', function (
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
-    $serviceMock->shouldReceive('toApiArray')->once()->with($cart)->andReturn([
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
         'items' => [['id' => 1]],
         'total' => 0,
     ]);
     $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProduct]);
-    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct)->andReturn([
+    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct, $cart, [$cartProduct], [$promo])->andReturn([
         'product_id' => 5,
         'form_id' => null,
         'title' => 'Example product',
@@ -1070,13 +1567,14 @@ test('createFromCart releases reserved stock on transaction failure', function (
         'discount_setup' => 0,
         'notes' => null,
     ]);
+    $serviceMock->shouldReceive('getItemPromoDiscountShares')->once()->with($cartProduct, [$promo], $cart, [$cartProduct])->andReturn([7 => 0.0]);
     $serviceMock->shouldReceive('isStockAvailable')->once()->with($product, 1)->andReturn(true);
 
     $productService->shouldReceive('findProductById')->once()->with(5)->andReturn($product);
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName) {
         'currency' => $currencyService,
         'client' => $clientService,
@@ -1130,11 +1628,6 @@ test('createFromCart does not roll back order creation when synchronous activati
 
     $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
     $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
-    $orderService->shouldReceive('toApiArray')->once()->with(Mockery::type(Order::class), false, $client)->andReturn([
-        'product_id' => 5,
-        'total' => 0,
-        'discount' => 0,
-    ]);
     // An \Error (not an \Exception) to prove the catch was widened to
     // \Throwable - a narrower catch (\Exception) would miss this and let it
     // escape wrapInTransaction(), rolling back the whole checkout.
@@ -1147,12 +1640,12 @@ test('createFromCart does not roll back order creation when synchronous activati
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
-    $serviceMock->shouldReceive('toApiArray')->once()->with($cart)->andReturn([
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
         'items' => [['id' => 1]],
         'total' => 0,
     ]);
     $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProduct]);
-    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct)->andReturn([
+    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct, $cart, [$cartProduct], [])->andReturn([
         'product_id' => 5,
         'form_id' => null,
         'title' => 'Example product',
@@ -1174,7 +1667,7 @@ test('createFromCart does not roll back order creation when synchronous activati
 
     $di = container();
     $di['em'] = $emMock;
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName) {
         'currency' => $currencyService,
         'client' => $clientService,
@@ -1195,14 +1688,14 @@ test('usePromo throws exception when limit reached', function (): void {
     $promo = createPromoEntity(1);
 
     $productService = Mockery::mock(ProductService::class);
-    $productService->shouldReceive('usePromo')->once()->with($promo)->andThrow(new FOSSBilling\InformationException('This promo code has reached its maximum number of uses.'));
+    $productService->shouldReceive('usePromo')->once()->with($promo)->andThrow(new FOSSBilling\Core\Exception\InformationException('This promo code has reached its maximum number of uses.'));
 
     $di = container();
     $di['mod_service'] = $di->protect(fn () => $productService);
     $service = new Service();
     $service->setDi($di);
 
-    expect(fn () => $service->usePromo($promo))->toThrow(FOSSBilling\InformationException::class);
+    expect(fn () => $service->usePromo($promo))->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('findActivePromoByCode returns promo', function (): void {
@@ -1228,8 +1721,7 @@ test('addItem throws exception when recurring payment period param missing', fun
 
     $data = [];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
     $serviceHostingServiceMock = Mockery::mock(Box\Mod\Servicehosting\Service::class)->shouldIgnoreMissing();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
@@ -1237,7 +1729,7 @@ test('addItem throws exception when recurring payment period param missing', fun
 
     $productService = new ProductService();
     $di = container();
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1245,14 +1737,14 @@ test('addItem throws exception when recurring payment period param missing', fun
 
         return $serviceHostingServiceMock;
     });
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class)->shouldIgnoreMissing();
-    $validatorMock->shouldReceive('checkRequiredParamsForArray')->andThrow(new FOSSBilling\Exception('Period parameter not passed'));
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class)->shouldIgnoreMissing();
+    $validatorMock->shouldReceive('checkRequiredParamsForArray')->andThrow(new FOSSBilling\Core\Exception\BaseException('Period parameter not passed'));
     $di['validator'] = $validatorMock;
     $productService->setDi($di);
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->addItem($cartModel, $productModel, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'Period parameter not passed');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Period parameter not passed');
 });
 
 test('addItem throws exception when recurring payment period is not enabled', function (): void {
@@ -1262,8 +1754,7 @@ test('addItem throws exception when recurring payment period is not enabled', fu
 
     $data = ['period' => '1W'];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceHostingServiceMock = Mockery::mock(Box\Mod\Servicehosting\Service::class)->shouldIgnoreMissing();
 
@@ -1273,7 +1764,7 @@ test('addItem throws exception when recurring payment period is not enabled', fu
 
     $productService = new ProductService();
     $di = container();
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1281,13 +1772,13 @@ test('addItem throws exception when recurring payment period is not enabled', fu
 
         return $serviceHostingServiceMock;
     });
-    $validatorMock = Mockery::mock(FOSSBilling\Validate::class)->shouldIgnoreMissing();
+    $validatorMock = Mockery::mock(FOSSBilling\Core\Validation\Validator::class)->shouldIgnoreMissing();
     $di['validator'] = $validatorMock;
     $productService->setDi($di);
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->addItem($cartModel, $productModel, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'Selected billing period is invalid');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Selected billing period is invalid');
 });
 
 test('addItem throws exception when out of stock', function (): void {
@@ -1299,8 +1790,7 @@ test('addItem throws exception when out of stock', function (): void {
 
     $data = [];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceHostingServiceMock = Mockery::mock(Box\Mod\Servicehosting\Service::class)->shouldIgnoreMissing();
 
@@ -1317,7 +1807,7 @@ test('addItem throws exception when out of stock', function (): void {
     $productService = new ProductService();
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1330,7 +1820,7 @@ test('addItem throws exception when out of stock', function (): void {
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->addItem($cartModel, $productModel, $data))
-        ->toThrow(FOSSBilling\Exception::class, 'This item is currently out of stock');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'This item is currently out of stock');
 });
 
 test('addItem rejects cumulative stock overflow', function (): void {
@@ -1344,10 +1834,9 @@ test('addItem rejects cumulative stock overflow', function (): void {
 
     $existingCartProduct = createEntity(CartProduct::class);
     $existingCartProduct->product_id = 7;
-    $existingCartProduct->config = json_encode(['quantity' => 1]);
+    $existingCartProduct->config = ['quantity' => 1];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceHostingServiceMock = Mockery::mock(Box\Mod\Servicehosting\Service::class)->shouldIgnoreMissing();
     $productServiceMock = Mockery::mock(ProductService::class)->shouldIgnoreMissing();
@@ -1364,7 +1853,7 @@ test('addItem rejects cumulative stock overflow', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productServiceMock) {
         if ($name === 'Product') {
             return $productServiceMock;
@@ -1376,7 +1865,7 @@ test('addItem rejects cumulative stock overflow', function (): void {
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->addItem($cartModel, $productModel, ['quantity' => 1]))
-        ->toThrow(FOSSBilling\Exception::class, 'This item is currently out of stock');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'This item is currently out of stock');
 });
 
 test('addItem rejects duplicate domain register', function (): void {
@@ -1388,7 +1877,7 @@ test('addItem rejects duplicate domain register', function (): void {
 
     // An existing cart item already holds example.com via register keys.
     $existingCartProduct = createEntity(CartProduct::class);
-    $existingCartProduct->config = json_encode(['register_sld' => 'example', 'register_tld' => '.com']);
+    $existingCartProduct->config = ['register_sld' => 'example', 'register_tld' => '.com'];
 
     $cartProductRepo = Mockery::mock(CartProductRepository::class);
     $cartProductRepo->shouldReceive('findByCartId')->atLeast()->once()->andReturn([$existingCartProduct]);
@@ -1396,8 +1885,7 @@ test('addItem rejects duplicate domain register', function (): void {
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepo);
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('isRecurrentPricing')->atLeast()->once()->andReturn(false);
@@ -1407,7 +1895,7 @@ test('addItem rejects duplicate domain register', function (): void {
     $productService = new ProductService();
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1419,7 +1907,7 @@ test('addItem rejects duplicate domain register', function (): void {
     $serviceMock->setDi($di);
 
     expect(fn () => $serviceMock->addItem($cartModel, $productModel, ['register_sld' => 'example', 'register_tld' => '.com']))
-        ->toThrow(FOSSBilling\InformationException::class, 'This domain is already in the cart.');
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This domain is already in the cart.');
 });
 
 test('addItem rejects duplicate domain transfer', function (): void {
@@ -1429,9 +1917,14 @@ test('addItem rejects duplicate domain transfer', function (): void {
 
     $productModel = createProductEntity(type: 'domain');
 
-    // An existing cart item holds example.net via transfer keys.
+    // An existing cart item holds example.net via transfer keys while also
+    // carrying inactive register keys for an unrelated domain.
     $existingCartProduct = createEntity(CartProduct::class);
-    $existingCartProduct->config = json_encode(['transfer_sld' => 'example', 'transfer_tld' => '.net']);
+    $existingCartProduct->config = [
+        'action' => 'transfer',
+        'transfer_sld' => 'example', 'transfer_tld' => '.net',
+        'register_sld' => 'inactive', 'register_tld' => '.com',
+    ];
 
     $cartProductRepo = Mockery::mock(CartProductRepository::class);
     $cartProductRepo->shouldReceive('findByCartId')->atLeast()->once()->andReturn([$existingCartProduct]);
@@ -1439,8 +1932,7 @@ test('addItem rejects duplicate domain transfer', function (): void {
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepo);
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('isRecurrentPricing')->atLeast()->once()->andReturn(false);
@@ -1450,7 +1942,7 @@ test('addItem rejects duplicate domain transfer', function (): void {
     $productService = new ProductService();
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1461,8 +1953,11 @@ test('addItem rejects duplicate domain transfer', function (): void {
     $productService->setDi($di);
     $serviceMock->setDi($di);
 
-    expect(fn () => $serviceMock->addItem($cartModel, $productModel, ['transfer_sld' => 'example', 'transfer_tld' => '.net']))
-        ->toThrow(FOSSBilling\InformationException::class, 'This domain is already in the cart.');
+    expect(fn () => $serviceMock->addItem($cartModel, $productModel, [
+        'action' => 'transfer',
+        'transfer_sld' => 'example', 'transfer_tld' => '.net',
+        'register_sld' => 'other', 'register_tld' => '.org',
+    ]))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This domain is already in the cart.');
 });
 
 test('addItem rejects duplicate domain nested', function (): void {
@@ -1474,9 +1969,9 @@ test('addItem rejects duplicate domain nested', function (): void {
 
     // An existing hosting cart item stores the domain under the nested 'domain' key.
     $existingCartProduct = createEntity(CartProduct::class);
-    $existingCartProduct->config = json_encode([
+    $existingCartProduct->config = [
         'domain' => ['register_sld' => 'mysite', 'register_tld' => '.org'],
-    ]);
+    ];
 
     $cartProductRepo = Mockery::mock(CartProductRepository::class);
     $cartProductRepo->shouldReceive('findByCartId')->atLeast()->once()->andReturn([$existingCartProduct]);
@@ -1484,8 +1979,7 @@ test('addItem rejects duplicate domain nested', function (): void {
     $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
     $emMock->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepo);
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceMock = Mockery::mock(Service::class)->makePartial();
     $serviceMock->shouldReceive('isRecurrentPricing')->atLeast()->once()->andReturn(false);
@@ -1495,7 +1989,7 @@ test('addItem rejects duplicate domain nested', function (): void {
     $productService = new ProductService();
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1508,7 +2002,7 @@ test('addItem rejects duplicate domain nested', function (): void {
 
     expect(fn () => $serviceMock->addItem($cartModel, $productModel, [
         'domain' => ['register_sld' => 'mysite', 'register_tld' => '.org'],
-    ]))->toThrow(FOSSBilling\InformationException::class, 'This domain is already in the cart.');
+    ]))->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'This domain is already in the cart.');
 });
 
 test('addItem for hosting type returns true', function (): void {
@@ -1520,8 +2014,7 @@ test('addItem for hosting type returns true', function (): void {
 
     $data = [];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $productDomainModel = createProductEntity(type: 'domain');
     $domainProduct = ['config' => [], 'product' => $productDomainModel];
@@ -1544,7 +2037,7 @@ test('addItem for hosting type returns true', function (): void {
     $productService = new ProductService();
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1552,7 +2045,7 @@ test('addItem for hosting type returns true', function (): void {
 
         return $serviceHostingServiceMock;
     });
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $productService->setDi($di);
     $serviceMock->setDi($di);
@@ -1569,8 +2062,7 @@ test('addItem for license type returns true', function (): void {
 
     $data = [];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceLicenseServiceMock = Mockery::mock(Box\Mod\Servicelicense\Service::class)->shouldIgnoreMissing();
     $serviceLicenseServiceMock->shouldReceive('attachOrderConfig')->atLeast()->once()->andReturn([]);
@@ -1590,7 +2082,7 @@ test('addItem for license type returns true', function (): void {
     $productService = new ProductService();
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceLicenseServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1598,7 +2090,7 @@ test('addItem for license type returns true', function (): void {
 
         return $serviceLicenseServiceMock;
     });
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $productService->setDi($di);
     $serviceMock->setDi($di);
@@ -1615,8 +2107,7 @@ test('addItem for custom type returns true', function (): void {
 
     $data = [];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $serviceCustomServiceMock = Mockery::mock(Box\Mod\Servicecustom\Service::class);
     $serviceCustomServiceMock->shouldReceive('validateCustomForm')->atLeast()->once();
@@ -1636,7 +2127,7 @@ test('addItem for custom type returns true', function (): void {
     $productService = new ProductService();
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceCustomServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1644,7 +2135,7 @@ test('addItem for custom type returns true', function (): void {
 
         return $serviceCustomServiceMock;
     });
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $productService->setDi($di);
     $serviceMock->setDi($di);
@@ -1667,7 +2158,7 @@ test('toApiArray returns expected structure', function (): void {
     ];
     $serviceMock->shouldReceive('cartProductToApiArray')
         ->once()
-        ->with($cartProductModel, $cartModel, [$cartProductModel])
+        ->with($cartProductModel, $cartModel, [$cartProductModel], [])
         ->andReturn($cartProductApiArray);
 
     $currencyService = Mockery::mock(CurrencyService::class)->shouldIgnoreMissing();
@@ -1688,6 +2179,8 @@ test('toApiArray returns expected structure', function (): void {
 
     $expected = [
         'promocode' => null,
+        'promo_source' => null,
+        'auto_promos' => [],
         'discount' => 0,
         'total' => 1,
         'items' => [$cartProductApiArray],
@@ -1697,6 +2190,62 @@ test('toApiArray returns expected structure', function (): void {
     ];
     expect($result)->toBeArray();
     expect($result)->toEqual($expected);
+});
+
+test('toApiArray reuses cart products when resolving a manual promo', function (): void {
+    $cart = createEntity(Cart::class, ['id' => 41, 'currency_id' => 1, 'promo_id' => 7]);
+    $cartProduct = new CartProduct();
+    $cartProduct->setProductId(5);
+    $promo = createPromoEntity(7);
+    $promo->setCode('WELCOME');
+
+    $cartProductRepository = Mockery::mock(CartProductRepository::class);
+    $cartProductRepository->shouldReceive('findByCartId')
+        ->once()
+        ->with(41)
+        ->andReturn([$cartProduct]);
+
+    $entityManager = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $entityManager->shouldReceive('getRepository')
+        ->with(CartProduct::class)
+        ->andReturn($cartProductRepository);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findPromoById')->with(7)->andReturn($promo);
+    $productService->shouldReceive('findMissingRequiredProductIds')
+        ->with($promo, [5])
+        ->andReturn([]);
+
+    $currency = Mockery::mock(Currency::class);
+    $currency->shouldReceive('toApiArray')->andReturn(['code' => 'USD']);
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->with(1)->andReturn($currency);
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->andReturn($currencyRepository);
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('cartProductToApiArray')
+        ->once()
+        ->with($cartProduct, $cart, [$cartProduct], [$promo])
+        ->andReturn([
+            'total' => 10,
+            'setup_price' => 0,
+            'discount' => 0,
+            'discount_setup' => 0,
+            'period' => '1M',
+        ]);
+
+    $di = container();
+    $di['em'] = $entityManager;
+    $di['mod_service'] = $di->protect(static fn (string $module) => $module === 'currency' ? $currencyService : $productService);
+    $service->setDi($di);
+
+    $result = $service->toApiArray($cart);
+
+    expect($result['promo_source'])->toBe('manual')
+        ->and($result['promocode'])->toBe('WELCOME')
+        ->and($result['items'])->toHaveCount(1)
+        ->and($result['total'])->toBe(10);
 });
 
 test('cart is not subscribable when items use different billing periods', function (): void {
@@ -1748,8 +2297,7 @@ test('getProductDiscount returns discount array', function (): void {
     $di['mod_service'] = $di->protect(fn () => $productService);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
-    $serviceMock->shouldReceive('getRelatedItemsDiscount')->atLeast()->once()->andReturn(0);
-    $serviceMock->shouldReceive('getItemPromoDiscount')->atLeast()->once()->andReturn($discountPrice);
+    $serviceMock->shouldReceive('getItemPromoDiscountShares')->atLeast()->once()->andReturn([0 => $discountPrice]);
 
     $serviceMock->setDi($di);
     $setupPrice = 0;
@@ -1808,8 +2356,7 @@ test('getProductDiscount returns free setup discount', function (): void {
     $di['mod_service'] = $di->protect(fn () => $productService);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
-    $serviceMock->shouldReceive('getRelatedItemsDiscount')->atLeast()->once()->andReturn(0);
-    $serviceMock->shouldReceive('getItemPromoDiscount')->atLeast()->once()->andReturn($discountPrice);
+    $serviceMock->shouldReceive('getItemPromoDiscountShares')->atLeast()->once()->andReturn([0 => $discountPrice]);
 
     $serviceMock->setDi($di);
     $setupPrice = 25;
@@ -1843,9 +2390,7 @@ test('getProductDiscount does not waive setup fee for a product the promo is not
     $di['mod_service'] = $di->protect(fn () => $productService);
 
     $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
-    $serviceMock->shouldReceive('getRelatedItemsDiscount')->atLeast()->once()->andReturn(0);
-    // getItemPromoDiscount correctly returns 0 for a non-applicable product.
-    $serviceMock->shouldReceive('getItemPromoDiscount')->atLeast()->once()->andReturn(0);
+    $serviceMock->shouldReceive('getItemPromoDiscountShares')->atLeast()->once()->andReturn([0 => 0]);
 
     $serviceMock->setDi($di);
     $setupPrice = 25;
@@ -1858,7 +2403,7 @@ test('getProductDiscount does not waive setup fee for a product the promo is not
 
 test('isPromoAvailableForClientGroup returns expected result', function (Promo $promo, ?Client $client, bool $expectedResult): void {
     $productService = Mockery::mock(ProductService::class);
-    $productService->shouldReceive('isPromoAvailableForClientGroup')->once()->with($promo)->andReturn($expectedResult);
+    $productService->shouldReceive('isPromoAvailableForClientGroup')->once()->with($promo, null)->andReturn($expectedResult);
 
     $di = container();
     $di['loggedin_client'] = $client;
@@ -1870,12 +2415,12 @@ test('isPromoAvailableForClientGroup returns expected result', function (Promo $
 
     expect($result)->toEqual($expectedResult);
 })->with(fn (): array => [
-    [createPromoEntity(1)->setClientGroups(json_encode([])), createEntity(Client::class), true],
-    [createPromoEntity(2)->setClientGroups(json_encode([1, 2])), createEntity(Client::class, ['clientGroup' => null]), false],
-    [createPromoEntity(3)->setClientGroups(json_encode([1, 2])), createEntity(Client::class, ['clientGroup' => null]), false],
-    [createPromoEntity(4)->setClientGroups(json_encode([1, 2])), createEntity(Client::class, ['clientGroup' => null]), true],
-    [createPromoEntity(5)->setClientGroups(json_encode([])), null, true],
-    [createPromoEntity(6)->setClientGroups(json_encode([1, 2])), null, false],
+    [createPromoEntity(1)->setClientGroups([]), createEntity(Client::class), true],
+    [createPromoEntity(2)->setClientGroups([1, 2]), createEntity(Client::class), false],
+    [createPromoEntity(3)->setClientGroups([1, 2]), createEntity(Client::class), false],
+    [createPromoEntity(4)->setClientGroups([1, 2]), createEntity(Client::class), true],
+    [createPromoEntity(5)->setClientGroups([]), null, true],
+    [createPromoEntity(6)->setClientGroups([1, 2]), null, false],
 ]);
 
 test('addItem strips client-injected hosting_plan_id', function (): void {
@@ -1892,11 +2437,11 @@ test('addItem strips client-injected hosting_plan_id', function (): void {
     // Admin-configured product bound to hosting plan id 1.
     $productModel = createProductEntity(
         type: 'hosting',
-        config: json_encode([
+        config: [
             'hosting_plan_id' => 1,
             'server_id' => 1,
             'allow_domain_own' => true,
-        ]),
+        ],
     );
 
     // Attacker payload injects premium hosting_plan_id (2), plus a
@@ -1913,8 +2458,7 @@ test('addItem strips client-injected hosting_plan_id', function (): void {
         'multiple' => 1,
     ];
 
-    $eventMock = Mockery::mock(Box_EventManager::class)->shouldIgnoreMissing();
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $eventDispatcher = new SymfonyEventDispatcher();
 
     $productDomainModel = createProductEntity(type: 'domain');
     $domainProduct = ['config' => [], 'product' => $productDomainModel];
@@ -1950,7 +2494,7 @@ test('addItem strips client-injected hosting_plan_id', function (): void {
 
     $di = container();
     $di['em'] = $emMock;
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $eventDispatcher;
     $di['mod_service'] = $di->protect(function ($name) use ($serviceHostingServiceMock, $productService) {
         if ($name === 'Product') {
             return $productService;
@@ -1958,7 +2502,7 @@ test('addItem strips client-injected hosting_plan_id', function (): void {
 
         return $serviceHostingServiceMock;
     });
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
 
     $productService->setDi($di);
     $serviceHostingServiceMock->setDi($di);
@@ -1998,4 +2542,537 @@ test('addItem strips client-injected hosting_plan_id', function (): void {
     expect($hostingCall)->toHaveKey('domain');
     expect($hostingCall)->toHaveKey('multiple');
     expect($hostingCall['domain'])->toHaveKey('action', 'owndomain');
+});
+
+test('addItem stamps one shared cart family across parent and addons', function (): void {
+    $cartModel = new Cart();
+    $cartReflection = new ReflectionProperty($cartModel, 'id');
+    $cartReflection->setValue($cartModel, 1);
+
+    $parentModel = createProductEntity(id: 5, type: 'custom');
+    $addonModel = createProductEntity(id: 9, type: 'custom');
+
+    [$eventDispatcher, $events] = cartAddItemEventDispatcher();
+
+    $cartProductRepo = Mockery::mock(CartProductRepository::class);
+    $cartProductRepo->shouldReceive('findByCartId')->atLeast()->once()->andReturn([]);
+
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepo);
+
+    $productServiceMock = Mockery::mock(ProductService::class);
+    $productServiceMock->shouldReceive('getProductModuleService')->atLeast()->once()->andReturn(new stdClass());
+    $productServiceMock->shouldReceive('prepareCartProductConfig')->atLeast()->once()->andReturnUsing(fn (Product $product, array $config): array => $config);
+    $productServiceMock->shouldReceive('getSelectedAddonsForCart')
+        ->once()
+        ->with($parentModel, ['9' => ['selected' => true]])
+        ->andReturn([['product' => $addonModel, 'config' => ['selected' => true]]]);
+
+    $storedConfigs = [];
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('isRecurrentPricing')->atLeast()->once()->andReturn(false);
+    $serviceMock->shouldReceive('isStockAvailable')->atLeast()->once()->andReturn(true);
+    $serviceMock->shouldReceive('addProduct')
+        ->atLeast()->once()
+        ->with(Mockery::type(Cart::class), Mockery::type(Product::class), Mockery::type('array'))
+        ->andReturnUsing(function (Cart $cart, Product $product, array $config) use (&$storedConfigs): bool {
+            $storedConfigs[] = $config;
+
+            return true;
+        });
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['event_dispatcher'] = $eventDispatcher;
+    $di['mod_service'] = $di->protect(fn ($name) => $name === 'Product' ? $productServiceMock : new stdClass());
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $serviceMock->setDi($di);
+
+    $addData = [
+        'addons' => ['9' => ['selected' => true]],
+        'domain' => [
+            'action' => 'transfer',
+            'transfer_sld' => 'example',
+            'transfer_tld' => '.com',
+            'transfer_code' => 'secret-epp-code',
+        ],
+        'hosting_password' => 'secret-hosting-password',
+        'custom_field' => 'public-value',
+    ];
+
+    expect($serviceMock->addItem($cartModel, $parentModel, $addData))->toBeTrue();
+    expect($storedConfigs)->toHaveCount(2);
+
+    $firstFamily = $storedConfigs[0][Service::CART_FAMILY_KEY] ?? null;
+    expect($firstFamily)->toBeString();
+    expect($firstFamily)->not->toBe('');
+    expect($storedConfigs[1][Service::CART_FAMILY_KEY] ?? null)->toBe($firstFamily);
+
+    // A separate add-to-cart action starts a new family.
+    expect($serviceMock->addItem($cartModel, $parentModel, []))->toBeTrue();
+    expect($storedConfigs)->toHaveCount(3);
+    $secondFamily = $storedConfigs[2][Service::CART_FAMILY_KEY] ?? null;
+    expect($secondFamily)->toBeString();
+    expect($secondFamily)->not->toBe('');
+    expect($secondFamily)->not->toBe($firstFamily);
+
+    expect(array_map(static fn (object $event): string => $event::class, $events->getArrayCopy()))
+        ->toBe([
+            BeforeProductAddedToCartEvent::class,
+            AfterProductAddedToCartEvent::class,
+            BeforeProductAddedToCartEvent::class,
+            AfterProductAddedToCartEvent::class,
+        ]);
+    expect($events[0]->cartId)->toBe(1);
+    expect($events[0]->productId)->toBe(5);
+    expect(array_keys(get_object_vars($events[0])))->toBe(['cartId', 'productId']);
+    expect($events[1]->cartId)->toBe(1);
+    expect($events[1]->productId)->toBe(5);
+    expect(array_keys(get_object_vars($events[1])))->toBe(['cartId', 'productId']);
+    expect($events[2]->cartId)->toBe(1);
+    expect($events[2]->productId)->toBe(5);
+    expect($events[3]->cartId)->toBe(1);
+    expect($events[3]->productId)->toBe(5);
+});
+
+test('getEffectiveCartPromos returns the manual promo when a code is set', function (): void {
+    $cart = createEntity(Cart::class);
+    $cart->promo_id = 7;
+
+    $promo = createPromoEntity(7);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findPromoById')->once()->with(7)->andReturn($promo);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [])->andReturn([]);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $productService);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([]);
+    $serviceMock->setDi($di);
+
+    $result = $serviceMock->getEffectiveCartPromos($cart);
+
+    expect($result['source'])->toBe('manual');
+    expect($result['promos'])->toBe([$promo]);
+});
+
+test('getEffectiveCartPromos drops a manual promo whose bundle condition is unmet', function (): void {
+    $cart = createEntity(Cart::class);
+    $cart->promo_id = 7;
+
+    $promo = createPromoEntity(7);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findPromoById')->once()->with(7)->andReturn($promo);
+    $productService->shouldReceive('findMissingRequiredProductIds')->once()->with($promo, [])->andReturn([5]);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $productService);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([]);
+    $serviceMock->setDi($di);
+
+    $result = $serviceMock->getEffectiveCartPromos($cart);
+
+    expect($result['source'])->toBe('manual');
+    expect($result['promos'])->toBe([]);
+});
+
+test('getEffectiveCartPromos resolves automatic promos for a logged-in client', function (): void {
+    $cart = createEntity(Cart::class);
+
+    $client = createEntity(Client::class);
+    $cartProduct = createEntity(CartProduct::class);
+    $product = createProductEntity(5);
+    $promo = createPromoEntity(7);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findProductById')->once()->andReturn($product);
+    $productService->shouldReceive('resolveAutoPromosForLines')
+        ->once()
+        ->with($client, Mockery::type('array'), false)
+        ->andReturn([$promo]);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $productService);
+    $di['loggedin_client'] = $client;
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProduct]);
+    $serviceMock->setDi($di);
+
+    $result = $serviceMock->getEffectiveCartPromos($cart);
+
+    expect($result['source'])->toBe('auto');
+    expect($result['promos'])->toBe([$promo]);
+});
+
+test('getEffectiveCartPromos returns empty for guests without a manual code', function (): void {
+    $cart = createEntity(Cart::class);
+
+    $service = new Service();
+    $service->setDi(container());
+
+    $result = $service->getEffectiveCartPromos($cart);
+
+    expect($result)->toBe(['source' => null, 'promos' => []]);
+});
+
+test('getItemPromoDiscountShares splits the capped total across promos', function (): void {
+    $cartProduct = new CartProduct();
+    $cart = new Cart();
+    $cartProduct->setCart($cart);
+
+    $first = createPromoEntity(7);
+    $second = createPromoEntity(8);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('getCartProductViewData')
+        ->once()
+        ->andReturn(['price' => 100.0, 'quantity' => 1]);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $productService);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getItemPromoDiscount')
+        ->twice()
+        ->andReturn(60.0, 40.0);
+    $serviceMock->setDi($di);
+
+    $shares = $serviceMock->getItemPromoDiscountShares($cartProduct, [$first, $second], $cart);
+
+    expect($shares[7])->toEqual(60.0);
+    expect($shares[8])->toEqual(40.0);
+});
+
+test('getItemPromoDiscountShares scales shares down to the item subtotal', function (): void {
+    $cartProduct = new CartProduct();
+    $cart = new Cart();
+    $cartProduct->setCart($cart);
+
+    $first = createPromoEntity(7);
+    $second = createPromoEntity(8);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('getCartProductViewData')
+        ->once()
+        ->andReturn(['price' => 100.0, 'quantity' => 1]);
+
+    $di = container();
+    $di['mod_service'] = $di->protect(fn () => $productService);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $serviceMock->shouldReceive('getItemPromoDiscount')
+        ->twice()
+        ->andReturn(90.0, 80.0);
+    $serviceMock->setDi($di);
+
+    $shares = $serviceMock->getItemPromoDiscountShares($cartProduct, [$first, $second], $cart);
+
+    // 90:80 scaled to a 100.00 total stays reconciled to the cent.
+    expect(array_sum($shares))->toEqual(100.0);
+    expect($shares[7])->toBeGreaterThan($shares[8]);
+});
+
+test('cart is subscribable with a discount only when the promo is recurring', function (bool $recurring, bool $expected): void {
+    $cart = createEntity(Cart::class, ['id' => 42, 'currency_id' => 1, 'promo_id' => 8]);
+    $cartProduct = new CartProduct();
+    $cartProduct->setProductId(5);
+    $promo = createPromoEntity(8);
+    $promo->setCode('WELCOME');
+    $promo->setRecurring($recurring);
+
+    $cartProductRepository = Mockery::mock(CartProductRepository::class);
+    $cartProductRepository->shouldReceive('findByCartId')->with(42)->andReturn([$cartProduct]);
+    $entityManager = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $entityManager->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepository);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findPromoById')->with(8)->andReturn($promo);
+    $productService->shouldReceive('findMissingRequiredProductIds')->with($promo, [5])->andReturn([]);
+
+    $currency = Mockery::mock(Currency::class);
+    $currency->shouldReceive('toApiArray')->andReturn(['code' => 'USD']);
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->with(1)->andReturn($currency);
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->andReturn($currencyRepository);
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('cartProductToApiArray')->andReturn([
+        'total' => 10,
+        'setup_price' => 0,
+        'discount' => 2.5,
+        'discount_price' => 2.5,
+        'discount_setup' => 0,
+        'period' => '1M',
+    ]);
+
+    $di = container();
+    $di['em'] = $entityManager;
+    $di['mod_service'] = $di->protect(static fn (string $module) => $module === 'currency' ? $currencyService : $productService);
+    $service->setDi($di);
+
+    expect($service->toApiArray($cart)['subscribable'])->toBe($expected);
+})->with([
+    'one-time promo' => [false, false],
+    'recurring promo' => [true, true],
+]);
+
+test('cart with a discounted domain is not subscribable even with a recurring promo', function (): void {
+    $cart = createEntity(Cart::class, ['id' => 43, 'currency_id' => 1, 'promo_id' => 9]);
+    $cartProduct = new CartProduct();
+    $cartProduct->setProductId(6);
+    $promo = createPromoEntity(9);
+    $promo->setCode('WELCOME');
+    $promo->setRecurring(true);
+
+    $cartProductRepository = Mockery::mock(CartProductRepository::class);
+    $cartProductRepository->shouldReceive('findByCartId')->with(43)->andReturn([$cartProduct]);
+    $entityManager = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $entityManager->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($cartProductRepository);
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findPromoById')->with(9)->andReturn($promo);
+    $productService->shouldReceive('findMissingRequiredProductIds')->with($promo, [6])->andReturn([]);
+
+    $currency = Mockery::mock(Currency::class);
+    $currency->shouldReceive('toApiArray')->andReturn(['code' => 'USD']);
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->with(1)->andReturn($currency);
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->andReturn($currencyRepository);
+
+    $service = Mockery::mock(Service::class)->makePartial();
+    $service->shouldReceive('cartProductToApiArray')->andReturn([
+        'total' => 30,
+        'setup_price' => 0,
+        'discount' => 20,
+        'discount_price' => 20,
+        'discount_setup' => 0,
+        'period' => '1Y',
+        'type' => ProductService::DOMAIN,
+    ]);
+
+    $di = container();
+    $di['em'] = $entityManager;
+    $di['mod_service'] = $di->protect(static fn (string $module) => $module === 'currency' ? $currencyService : $productService);
+    $service->setDi($di);
+
+    expect($service->toApiArray($cart)['subscribable'])->toBeFalse();
+});
+
+test('checkout notifies after the credit attempt and transaction commit', function (string $outcome): void {
+    $paid = $outcome === 'paid';
+    $closed = in_array($outcome, ['exception', 'notification_exception'], true);
+    $cart = createEntity(Cart::class);
+    $cart->id = 3;
+    $cart->currency_id = 2;
+
+    $client = createEntity(Client::class);
+    $client->id = 9;
+    $client->currency = 'USD';
+
+    $currency = Mockery::mock(Currency::class)->makePartial();
+    $currency->shouldReceive('getCode')->once()->andReturn('USD');
+    $currency->shouldReceive('getConversionRate')->atLeast()->once()->andReturn(1.0);
+
+    $currencyRepository = Mockery::mock(CurrencyRepository::class);
+    $currencyRepository->shouldReceive('find')->once()->with(2)->andReturn($currency);
+
+    $currencyService = Mockery::mock(CurrencyService::class);
+    $currencyService->shouldReceive('getCurrencyRepository')->once()->andReturn($currencyRepository);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('isClientTaxable')->once()->with($client)->andReturn(false);
+
+    $product = new Product();
+    $productIdReflection = new ReflectionProperty($product, 'id');
+    $productIdReflection->setValue($product, 5);
+    $product->setStatus('enabled');
+    $product->setType('service');
+    $product->setSetup('manual');
+
+    $cartProduct = createEntity(CartProduct::class);
+    $cartProduct->id = 13;
+
+    $productService = Mockery::mock(ProductService::class);
+    $productService->shouldReceive('findProductById')->twice()->with(5)->andReturn($product);
+    $productService->shouldReceive('reserveStockForOrder')->once()->with(Mockery::type(Order::class));
+
+    // Regression test for GH-4246: prepareInvoice()/issueInvoice() must hand back a
+    // Doctrine Invoice entity whose getId() is strictly ?int, matching what
+    // Order::setUnpaidInvoiceId() declares. Before the Invoice module was migrated to
+    // Doctrine, this was a RedBean bean whose ->id was a string, which made every
+    // gateway-backed checkout that left an invoice unpaid crash with a TypeError.
+    $invoice = createEntity(Invoice::class, ['id' => 555]);
+    expect($invoice->getStatus())->toBe(Invoice::STATUS_UNPAID);
+
+    $inTransaction = false;
+    $invoiceService = Mockery::mock(Box\Mod\Invoice\Service::class);
+    $invoiceService->shouldReceive('prepareInvoice')->once()->with($client, Mockery::type('array'))->andReturn($invoice);
+    $invoiceService->shouldReceive('issueInvoice')->once()->with($invoice, Mockery::on(fn (array $data): bool => $data['use_credits'] === false))->andReturn(true);
+    $invoiceService->shouldReceive('tryPayWithCredits')->once()->with($invoice)->globally()->ordered()->andReturnUsing(function () use (&$inTransaction, $invoice, $paid, $outcome): bool {
+        if ($outcome === 'exception') {
+            throw new RuntimeException('credit transaction failed');
+        }
+        if ($paid) {
+            $invoice->setStatus(Invoice::STATUS_PAID);
+        }
+        expect($inTransaction)->toBeFalse();
+
+        return $paid;
+    });
+
+    if ($outcome === 'exception') {
+        $invoiceService->shouldNotReceive('notifyDeferredInvoiceIssued');
+    } else {
+        $invoiceService->shouldReceive('notifyDeferredInvoiceIssued')->once()->with($invoice)->globally()->ordered()->andReturnUsing(function (Invoice $issued) use (&$inTransaction, $paid, $outcome): void {
+            if ($outcome === 'notification_exception') {
+                throw new RuntimeException('notification flush failed');
+            }
+            expect($inTransaction)->toBeFalse()->and($issued->getStatus())->toBe($paid ? Invoice::STATUS_PAID : Invoice::STATUS_UNPAID);
+        });
+    }
+
+    $clientBalanceService = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $clientBalanceService->shouldReceive('getClientBalance')->once()->with($client)->andReturn(100.0);
+
+    $orderService = Mockery::mock(Box\Mod\Order\Service::class)->makePartial();
+    $orderService->shouldReceive('saveStatusChange')->once()->with(Mockery::type(Order::class), 'Order Created');
+
+    $emMock = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $emMock->shouldReceive('wrapInTransaction')->once()->with(Mockery::type(Closure::class))->andReturnUsing(function (Closure $callback) use (&$inTransaction) {
+        $inTransaction = true;
+        $result = $callback();
+        $inTransaction = false;
+
+        return $result;
+    });
+    $emMock->shouldReceive('persist')->atLeast()->once();
+    $emMock->shouldReceive('flush')->atLeast()->once();
+    if ($closed) {
+        $emMock->shouldReceive('isOpen')->once()->andReturn(false);
+    }
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $reloadedInvoice = $invoice;
+    if ($closed) {
+        $replacement = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+        $reloadedInvoice = clone $invoice;
+        $replacement->shouldReceive('find')->once()->with(Invoice::class, 555)->andReturn($reloadedInvoice);
+        $reloadedCart = clone $cart;
+        $reloadedProduct = clone $cartProduct;
+        $cartRepo = Mockery::mock(CartRepository::class);
+        $cartRepo->shouldReceive('find')->once()->with(3)->andReturn($reloadedCart);
+        $productsRepo = Mockery::mock(CartProductRepository::class);
+        $productsRepo->shouldReceive('findByCartId')->once()->with(3)->andReturn([$reloadedProduct]);
+        $replacement->shouldReceive('getRepository')->with(Cart::class)->andReturn($cartRepo);
+        $replacement->shouldReceive('getRepository')->with(CartProduct::class)->andReturn($productsRepo);
+        $replacement->shouldReceive('remove')->once()->with($reloadedCart);
+        $replacement->shouldReceive('remove')->once()->with($reloadedProduct);
+        $replacement->shouldReceive('flush')->once();
+        $serviceMock->shouldReceive('resetEntityManager')->once()->andReturnUsing(function () use (&$di, $replacement): void {
+            unset($di['em']);
+            $di['em'] = $replacement;
+        });
+    }
+    $serviceMock->shouldReceive('getSessionCart')->once()->andReturn($cart);
+    $serviceMock->shouldReceive('toApiArray')->once()->with($cart, false, null, $client)->andReturn([
+        'items' => [['id' => 1]],
+        'total' => 100,
+    ]);
+    $serviceMock->shouldReceive('getCartProducts')->once()->with($cart)->andReturn([$cartProduct]);
+    $serviceMock->shouldReceive('cartProductToApiArray')->once()->with($cartProduct, $cart, [$cartProduct], [])->andReturn([
+        'product_id' => 5,
+        'form_id' => null,
+        'title' => 'Example product',
+        'type' => 'service',
+        'unit' => 'service',
+        'period' => '1M',
+        'quantity' => 1,
+        'price' => 100,
+        'discount_price' => 0,
+        'setup_price' => 0,
+        'discount_setup' => 0,
+        'notes' => null,
+    ]);
+    $serviceMock->shouldReceive('isStockAvailable')->once()->with($product, 1)->andReturn(true);
+
+    $di = container();
+    $di['em'] = $emMock;
+    $di['mod_service'] = $di->protect(fn ($serviceName, $sub = '') => match ($serviceName . $sub) {
+        'currency' => $currencyService,
+        'client' => $clientService,
+        'Product' => $productService,
+        'order', 'Order' => $orderService,
+        'Invoice' => $invoiceService,
+        'ClientBalance' => $clientBalanceService,
+        default => null,
+    });
+
+    $serviceMock->setDi($di);
+    [$masterOrder, $invoiceModel, $ids] = $serviceMock->createFromCart($client);
+
+    expect($invoiceModel)->toBe($reloadedInvoice);
+    if ($closed) {
+        expect($serviceMock->rm($cart))->toBeTrue();
+    }
+    expect($masterOrder->getUnpaidInvoiceId())->toBe(555);
+    expect($ids)->toBeArray()->toHaveCount(1);
+})->with(['credit payment succeeds' => 'paid', 'credit payment is unavailable' => 'unpaid', 'credit transaction fails' => 'exception', 'notification flush fails' => 'notification_exception']);
+
+test('checkoutCart sends a free renewing order without a saved method to set up autopay', function (): void {
+    $cart = createEntity(Cart::class);
+
+    $order = new Order();
+    $orderIdReflection = new ReflectionProperty($order, 'id');
+    $orderIdReflection->setValue($order, 99);
+    $order->setPeriod('1M');
+
+    $client = createEntity(Client::class, ['id' => 7]);
+
+    $serviceMock = Mockery::mock(Service::class)->makePartial();
+    $serviceMock->shouldReceive('createFromCart')->atLeast()->once()->andReturn([$order, null, [99]]);
+    $serviceMock->shouldReceive('rm')->atLeast()->once()->andReturn(true);
+
+    $autopay = Mockery::mock(Payment_Adapter_PayPalAutoPay::class);
+    $autopay->shouldReceive('option')->once()->with('free_orders')->andReturn(true);
+    $autopay->shouldReceive('option')->once()->with('save_only')->andReturn(true);
+    $savedCards = Mockery::mock(Box\Mod\Invoice\ServiceSavedCards::class);
+    $savedCards->shouldReceive('autopay')->once()->andReturn($autopay);
+    $savedCards->shouldReceive('method')->once()->with(7)->andReturn(null);
+
+    $events = new ArrayObject();
+    $dispatcher = new readonly class($events) {
+        public function __construct(private ArrayObject $events)
+        {
+        }
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events->append($event);
+
+            return $event;
+        }
+    };
+
+    $url = new FOSSBilling\Core\Url();
+    $url->setBaseUri('https://billing.example/');
+
+    $di = container();
+    $di['event_dispatcher'] = $dispatcher;
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['request'] = Request::create('http://localhost', server: ['REMOTE_ADDR' => '192.0.2.1']);
+    $di['url'] = $url;
+    $di['mod_service'] = $di->protect(fn (string $name = '', string $sub = ''): object => strtolower($name) === 'invoice' && strtolower($sub) === 'savedcards' ? $savedCards : Mockery::mock()->shouldIgnoreMissing());
+
+    $serviceMock->setDi($di);
+    $result = $serviceMock->checkoutCart($cart, $client);
+
+    expect($result['redirect'])->toBe('https://billing.example/payment-methods/paypal-autopay?next=order%2Fservice%2Fmanage%2F99');
 });

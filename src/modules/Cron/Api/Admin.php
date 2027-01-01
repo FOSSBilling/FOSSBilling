@@ -15,11 +15,12 @@ declare(strict_types=1);
 
 namespace Box\Mod\Cron\Api;
 
-class Admin extends \FOSSBilling\Api\AbstractApi
+class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
-     * Returns cron job information. When it was last executed, where cron job
-     * file is located.
+     * Returns the cron path, last cron execution and current worker status.
+     * Worker timestamps are ISO 8601 in UTC. The last worker run is null before the
+     * first recorded run, and the queue summary is null if it cannot be read.
      *
      * @return array
      */
@@ -63,7 +64,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         ];
 
         if ($guestCron) {
-            $existing = $this->getMod()->getConfig();
+            $existing = $this->getModule()->getConfig();
             $existingHash = (string) ($existing['cron_hash'] ?? '');
             $data['cron_hash'] = $existingHash !== '' ? $existingHash : bin2hex(random_bytes(32));
         } else {
@@ -80,7 +81,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     {
         $this->checkPermissions('cron', 'manage');
 
-        $config = $this->getMod()->getConfig();
+        $config = $this->getModule()->getConfig();
         $config['cron_hash'] = bin2hex(random_bytes(32));
         $config['ext'] = 'mod_cron';
 

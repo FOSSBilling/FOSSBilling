@@ -13,7 +13,7 @@ use Box\Mod\Client\Entity\Client;
 use Box\Mod\Invoice\Entity\Invoice;
 use Box\Mod\Invoice\Entity\PayGateway;
 
-class Payment_Adapter_ClientBalance implements FOSSBilling\InjectionAwareInterface
+class Payment_Adapter_ClientBalance implements FOSSBilling\Core\Container\InjectionAwareInterface
 {
     protected ?Pimple\Container $di = null;
 
@@ -51,6 +51,9 @@ class Payment_Adapter_ClientBalance implements FOSSBilling\InjectionAwareInterfa
         $sumInBalance = $clientBalanceService->getClientBalance($clientModel);
 
         $invoiceService = $this->di['mod_service']('Invoice');
+        // What other unpaid invoices have received is not spendable.
+        $sumInBalance -= $invoiceService->getReservedCredit((int) $invoice->getClientId(), (int) $invoice->getId());
+
         $totalSumWithTaxes = $invoiceService->getTotalWithTax($invoice);
         if ($totalSumWithTaxes > $sumInBalance) {
             return false;
@@ -76,7 +79,7 @@ class Payment_Adapter_ClientBalance implements FOSSBilling\InjectionAwareInterfa
         }
 
         $ipnUrl = $this->getServiceUrl($invoice_id);
-        $invoiceUrl = $this->di['tools']->url('invoice/' . $invoiceModel->getHash());
+        $invoiceUrl = $this->di['url']->link('invoice/' . $invoiceModel->getHash());
 
         return "<script>
                 document.addEventListener('DOMContentLoaded', function() {
@@ -92,17 +95,23 @@ class Payment_Adapter_ClientBalance implements FOSSBilling\InjectionAwareInterfa
                 </script>";
     }
 
-    public function processTransaction($api_admin, $id, $data, $gateway_id): bool
+    public static function requiresManualApproval(): bool
+    {
+        return false;
+    }
+
+    public function processTransaction($api_admin, int $id, array $data, int $gateway_id): bool
     {
         if (!$this->isIpnValid($data)) {
             throw new Payment_Exception('IPN is invalid');
         }
 
-        $tx = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Transaction::class)->find((int) $id);
+        $tx = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Transaction::class)->find($id);
 
         $invoiceModel = $tx?->getInvoice();
+        $get = (isset($data['get']) && is_array($data['get'])) ? $data['get'] : [];
         if (!$invoiceModel instanceof Invoice) {
-            $invoiceModel = $this->di['em']->getRepository(Invoice::class)->find((int) ($data['get']['invoice_id'] ?? 0));
+            $invoiceModel = $this->di['em']->getRepository(Invoice::class)->find((int) ($get['invoice_id'] ?? 0));
         }
         if (!$invoiceModel instanceof Invoice) {
             throw new Payment_Exception('Invoice not found');
@@ -112,7 +121,7 @@ class Payment_Adapter_ClientBalance implements FOSSBilling\InjectionAwareInterfa
             throw new Payment_Exception('You are not authorized to pay this invoice with client balance.');
         }
 
-        if ($invoiceModel->getGateway()?->getId() ?? (int) $gateway_id !== 0) {
+        if (($invoiceModel->getGateway()?->getId() ?? 0) !== $gateway_id) {
             throw new Payment_Exception('Invoice is not configured to use this payment gateway.');
         }
 
@@ -125,17 +134,19 @@ class Payment_Adapter_ClientBalance implements FOSSBilling\InjectionAwareInterfa
         $invoiceService->doBatchPayWithCredits(['client_id' => $invoiceModel->getClientId()]);
 
         if ($tx instanceof Box\Mod\Invoice\Entity\Transaction) {
+            $tx = $this->di['em']->getRepository(Box\Mod\Invoice\Entity\Transaction::class)->find((int) $tx->getId())
+                ?? throw new Payment_Exception('Transaction not found');
             $tx->setError('');
             $tx->setErrorCode(null);
             $tx->setStatus(Box\Mod\Invoice\Entity\Transaction::STATUS_PROCESSED);
-            $tx->setUpdatedAt(new DateTime());
+            $tx->setUpdatedAt(new DateTimeImmutable());
             $this->di['em']->flush();
         }
 
         return true;
     }
 
-    public function isIpnValid($data): bool
+    public function isIpnValid(array $data): bool
     {
         return $this->di['auth']->isClientLoggedIn();
     }

@@ -13,11 +13,13 @@ namespace Box\Mod\Servicedomain\Api;
 
 use Box\Mod\Order\Entity\Order;
 use Box\Mod\Servicedomain\Entity\ServiceDomain;
+use Box\Mod\Servicedomain\Event\AfterClientChangeNameserversEvent;
+use Box\Mod\Servicedomain\Event\BeforeClientChangeNameserversEvent;
 
 /**
  * Domain service management.
  */
-class Client extends \FOSSBilling\Api\AbstractApi
+class Client extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
      * Change domain nameservers. Method sends action to registrar.
@@ -31,11 +33,30 @@ class Client extends \FOSSBilling\Api\AbstractApi
     {
         $s = $this->_getService($data);
 
-        $this->getDi()['events_manager']->fire(['event' => 'onBeforeClientChangeNameservers', 'params' => $data]);
+        $nameservers = [];
+        foreach (['ns1', 'ns2', 'ns3', 'ns4'] as $key) {
+            $nameservers[$key] = isset($data[$key]) && is_string($data[$key]) ? $data[$key] : null;
+        }
+
+        $this->getDi()['event_dispatcher']->dispatch(new BeforeClientChangeNameserversEvent(
+            $s->getId(),
+            $s->getClientId(),
+            $nameservers['ns1'],
+            $nameservers['ns2'],
+            $nameservers['ns3'],
+            $nameservers['ns4'],
+        ));
 
         $this->getService()->updateNameservers($s, $data);
 
-        $this->getDi()['events_manager']->fire(['event' => 'onAfterClientChangeNameservers', 'params' => $data]);
+        $this->getDi()['event_dispatcher']->dispatch(new AfterClientChangeNameserversEvent(
+            $s->getId(),
+            $s->getClientId(),
+            $nameservers['ns1'],
+            $nameservers['ns2'],
+            $nameservers['ns3'],
+            $nameservers['ns4'],
+        ));
 
         return true;
     }
@@ -128,20 +149,20 @@ class Client extends \FOSSBilling\Api\AbstractApi
     protected function _getService($data)
     {
         if (!isset($data['order_id'])) {
-            throw new \FOSSBilling\Exception('Order ID is required');
+            throw new \FOSSBilling\Core\Exception\BaseException('Order ID is required');
         }
         $orderService = $this->getDi()['mod_service']('order');
 
         $order = $orderService->findForClientById($this->getIdentity(), $data['order_id']);
         if (!$order instanceof Order) {
-            throw new \FOSSBilling\InformationException('Order not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Order not found');
         }
 
         $orderService->assertOrderUsable($order);
 
         $s = $orderService->getOrderService($order);
         if (!$s instanceof ServiceDomain || $order->getStatus() !== Order::STATUS_ACTIVE) {
-            throw new \FOSSBilling\Exception('Order is not activated');
+            throw new \FOSSBilling\Core\Exception\BaseException('Order is not activated');
         }
 
         return $s;

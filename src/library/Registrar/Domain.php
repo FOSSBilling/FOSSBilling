@@ -17,7 +17,7 @@ class Registrar_Domain implements Stringable
     private ?int $_period = null;
     private $_epp;
     private ?bool $_privacy = null;
-    private $_locked;
+    private ?bool $_locked = null;
     private $_ns1;
     private $_ns2;
     private $_ns3;
@@ -132,9 +132,35 @@ class Registrar_Domain implements Stringable
         return $this->_epp;
     }
 
+    /**
+     * Adapters report boolean flags as bool, int (0/1) or string
+     * ('true'/'false'). Normalize to ?bool so strict-typed consumers
+     * never receive int/string; unrecognized values become null and
+     * are skipped by callers. A plain (bool) cast would turn the
+     * string 'false' into true, and filter_var alone maps null and
+     * '' to false, so those are handled first. Strings are trimmed
+     * so padded values like ' false ' still normalize correctly.
+     */
+    private static function normalizeBool(mixed $param): ?bool
+    {
+        if ($param === null) {
+            return null;
+        }
+
+        if (is_string($param)) {
+            $param = trim($param);
+
+            if ($param === '') {
+                return null;
+            }
+        }
+
+        return filter_var($param, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    }
+
     public function setPrivacyEnabled($param)
     {
-        $this->_privacy = (bool) $param;
+        $this->_privacy = self::normalizeBool($param);
 
         return $this;
     }
@@ -222,12 +248,12 @@ class Registrar_Domain implements Stringable
 
     public function setLocked($param)
     {
-        $this->_locked = $param;
+        $this->_locked = self::normalizeBool($param);
 
         return $this;
     }
 
-    public function getLocked()
+    public function getLocked(): ?bool
     {
         return $this->_locked;
     }

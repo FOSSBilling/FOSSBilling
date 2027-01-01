@@ -18,8 +18,11 @@ import { Markdown } from '@ckeditor/ckeditor5-markdown-gfm/dist/index.js';
 import { Paragraph } from '@ckeditor/ckeditor5-paragraph/dist/index.js';
 import { PasteFromOffice } from '@ckeditor/ckeditor5-paste-from-office/dist/index.js';
 import { SourceEditing } from '@ckeditor/ckeditor5-source-editing/dist/index.js';
-import { Table, TableToolbar } from '@ckeditor/ckeditor5-table/dist/index.js';
+import { Table, TableColumnResize, TableRowResize, TableToolbar } from '@ckeditor/ckeditor5-table/dist/index.js';
 import { TextTransformation } from '@ckeditor/ckeditor5-typing/dist/index.js';
+// Note: CKEditor 49.2.0 enables the `emoticons` TextTransformation group by
+// default (`:)` -> emoji etc.). Intentionally left enabled; add
+// `typing.transformations.remove: ['emoticons']` to defaultConfig to opt out.
 
 import '@ckeditor/ckeditor5-ui/dist/index.css';
 import '@ckeditor/ckeditor5-clipboard/dist/index.css';
@@ -32,7 +35,6 @@ import '@ckeditor/ckeditor5-typing/dist/index.css';
 import '@ckeditor/ckeditor5-undo/dist/index.css';
 import '@ckeditor/ckeditor5-upload/dist/index.css';
 import '@ckeditor/ckeditor5-utils/dist/index.css';
-import '@ckeditor/ckeditor5-watchdog/dist/index.css';
 import '@ckeditor/ckeditor5-widget/dist/index.css';
 
 import '@ckeditor/ckeditor5-autoformat/dist/index.css';
@@ -71,6 +73,8 @@ class FOSSBillingCKEditor extends ClassicEditor {
     SourceEditing,
     Strikethrough,
     Table,
+    TableColumnResize,
+    TableRowResize,
     TableToolbar,
     TextTransformation,
     Underline,
@@ -99,8 +103,28 @@ class FOSSBillingCKEditor extends ClassicEditor {
 
 window.FOSSBilling.editor.registerAdapter('ckeditor', {
   create(element, options = {}) {
-    const { adapter, ...editorOptions } = options;
+    const { adapter, initialData, ...editorOptions } = options;
 
-    return FOSSBillingCKEditor.create(element, editorOptions);
+    const config = { ...editorOptions, attachTo: element };
+    if (initialData !== undefined) {
+      config.root = { ...config.root, initialData };
+    }
+
+    return FOSSBillingCKEditor.create(config);
+  },
+
+  // Reports runtime errors that escape the given editor instance so the
+  // wrapper can recover from them (v49 removed the Watchdog).
+  onFatalError(editor, callback) {
+    return FOSSBillingCKEditor.onEditorError(({ error, source }) => {
+      if (source === editor) {
+        callback(error);
+      }
+    });
+  },
+
+  // Stops further editing while keeping the content visible and submittable.
+  lock(editor) {
+    editor.enableReadOnlyMode('fossbilling-editor-crash');
   },
 });

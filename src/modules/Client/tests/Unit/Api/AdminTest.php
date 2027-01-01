@@ -49,23 +49,29 @@ test('getList returns array', function (): void {
     ->once()
     ->andReturn($repository);
 
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
+    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
 
     $pagerMock
     ->shouldReceive('paginateDoctrineQuery')
     ->once()
-    ->with($queryBuilder, Mockery::type(FOSSBilling\PaginationOptions::class), Mockery::type(Box\Mod\Staff\Entity\Admin::class))
+    ->with($queryBuilder, Mockery::type(FOSSBilling\Core\Pagination\Options::class), Mockery::type(Box\Mod\Staff\Entity\Admin::class))
     ->andReturn($simpleResultArr);
+
+    $invoiceServiceMock = Mockery::mock(Box\Mod\Invoice\Service::class);
+    $invoiceServiceMock->shouldReceive('getReservedCreditForClients')->once()->with([1])->andReturn([1 => 4.0]);
 
     $di = container();
     $di['pager'] = $pagerMock;
+    $di['mod_service'] = $di->protect(moduleService([
+        'invoice' => $invoiceServiceMock,
+    ]));
 
     $adminClient->setService($serviceMock);
     $adminClient->setDi($di);
     $data = [];
 
     $result = $adminClient->get_list($data);
-    expect($result['list'])->toBe([['id' => 1, 'group' => 'VIP', 'balance' => 10.0]]);
+    expect($result['list'])->toBe([['id' => 1, 'group' => 'VIP', 'balance' => 6.0]]);
 });
 
 test('getPairs returns array', function (): void {
@@ -112,14 +118,14 @@ test('login returns array', function (): void {
     $serviceMock = Mockery::mock(Box\Mod\Client\Service::class);
     $serviceMock->shouldReceive('toSessionArray')->atLeast()->once()->andReturn($sessionArray);
 
-    $sessionMock = Mockery::mock(FOSSBilling\Session::class);
+    $sessionMock = Mockery::mock(FOSSBilling\Core\Session::class);
     $sessionMock->shouldReceive('set')->atLeast()->once();
 
     $di = container();
     $di['mod_service'] = $di->protect(moduleService(['client' => $serviceMock]));
     $di['session'] = $sessionMock;
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
 
     $adminClient->setDi($di);
@@ -142,15 +148,7 @@ test('create returns int', function (): void {
     $serviceMock->shouldReceive('emailAlreadyRegistered')->atLeast()->once()->andReturn(false);
     $serviceMock->shouldReceive('adminCreateClient')->atLeast()->once()->andReturn(1);
 
-    $eventMock = Mockery::mock('\Box_EventManager');
-    $eventMock->shouldReceive('fire')->atLeast()->once();
-
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail')->atLeast()->once();
-
     $di = container();
-    $di['events_manager'] = $eventMock;
-    $di['tools'] = $toolsMock;
 
     $adminClient->setDi($di);
     $adminClient->setService($serviceMock);
@@ -170,39 +168,78 @@ test('create throws exception when email is already registered', function (): vo
     $serviceMock = Mockery::mock(Box\Mod\Client\Service::class);
     $serviceMock->shouldReceive('emailAlreadyRegistered')->atLeast()->once()->andReturn(true);
 
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail')->atLeast()->once();
-
     $di = container();
-    $di['tools'] = $toolsMock;
 
     $adminClient->setDi($di);
     $adminClient->setService($serviceMock);
 
     $adminClient->create($data);
-})->throws(FOSSBilling\Exception::class, 'This email address is already registered.');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'This email address is already registered.');
 
-test('delete returns true', function (): void {
+test('delete rejects malformed client IDs before accessing the repository', function (mixed $id): void {
     $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
-    $data = ['id' => 1];
+    $di = container();
+    $entityManager = Mockery::mock(Doctrine\ORM\EntityManagerInterface::class);
+    $entityManager->shouldNotReceive('getRepository');
+    $di['em'] = $entityManager;
+    $adminClient->setDi($di);
 
-    $eventMock = Mockery::mock('\Box_EventManager');
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    (new FOSSBilling\Core\Api\Dispatcher())->validateRequiredParams($adminClient, 'delete', ['id' => $id]);
+
+    expect(fn () => $adminClient->delete(['id' => $id]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Invalid client ID');
+})->with([
+    'array without identifier' => [['unexpected' => 1]],
+    'identifier array' => [['id' => 1]],
+    'boolean' => [true],
+    'fraction' => [1.5],
+    'fraction string' => ['1.5'],
+    'zero' => [0],
+    'negative' => [-1],
+    'text' => ['invalid'],
+    'overflow' => ['9223372036854775808'],
+]);
+
+test('delete returns true', function (int|string $id): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $data = ['id' => $id];
+
+    $calls = new ArrayObject();
+    $dispatcher = new readonly class($calls) {
+        public function __construct(private ArrayObject $calls)
+        {
+        }
+
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->calls->append($event);
+
+            return $event;
+        }
+    };
 
     $serviceMock = Mockery::mock(Box\Mod\Client\Service::class)->makePartial();
-    $serviceMock->shouldReceive('remove')->atLeast()->once();
+    $serviceMock->shouldReceive('remove')->once()->andReturnUsing(static function () use ($calls): void {
+        $calls->append('remove');
+    });
 
     $di = container();
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $dispatcher;
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
 
     $adminClient->setDi($di);
     $adminClient->setService($serviceMock);
     $result = $adminClient->delete($data);
+
     expect($result)->toBeTrue();
-});
+    expect($calls->getArrayCopy())->toEqual([
+        new Box\Mod\Client\Event\BeforeAdminClientDeleteEvent(1),
+        'remove',
+        new Box\Mod\Client\Event\AfterAdminClientDeleteEvent(1),
+    ]);
+})->with([1, '1']);
 
 test('update returns true', function (): void {
     $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
@@ -247,56 +284,44 @@ test('update returns true', function (): void {
 
     $serviceMock = Mockery::mock(Box\Mod\Client\Service::class);
     $serviceMock->shouldReceive('emailAlreadyRegistered')->atLeast()->once()->andReturn(false);
+    $serviceMock->shouldReceive('revokeEmailConfirmations')->once()->with(1);
     $serviceMock->shouldReceive('canChangeCurrency')->atLeast()->once()->andReturn(true);
 
-    $eventMock = Mockery::mock('\Box_EventManager');
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $dispatcher = new class {
+        public array $events = [];
 
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail')->atLeast()->once();
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
 
     $di = container();
     $di['mod_service'] = $di->protect(moduleService(['client' => $serviceMock]));
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $dispatcher;
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['tools'] = $toolsMock;
 
     $adminClient->setDi($di);
     $result = $adminClient->update($data);
     expect($result)->toBeTrue();
+    expect($dispatcher->events)->toHaveCount(2);
+    expect($dispatcher->events[0])->toBeInstanceOf(Box\Mod\Client\Event\BeforeAdminClientUpdateEvent::class);
+    expect($dispatcher->events[0]->clientId)->toBe(1);
+    expect($dispatcher->events[0]->input)->not->toHaveKey('password');
+    expect($dispatcher->events[1])->toEqual(new Box\Mod\Client\Event\AfterAdminClientUpdateEvent(1));
 });
 
-test('update validates and assigns client_group_id through the group repository', function (): void {
-    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
-    $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
-    $group = createEntity(Box\Mod\Client\Entity\ClientGroup::class, ['id' => 7]);
-
-    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
-    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
-    $groupRepository = Mockery::mock(Box\Mod\Client\Repository\ClientGroupRepository::class);
-    $groupRepository->shouldReceive('find')->once()->with(7)->andReturn($group);
-
-    $di = container();
-    $em = $di['em'];
-    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
-    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\ClientGroup::class)->andReturn($groupRepository);
-    $em->shouldReceive('persist')->once()->with($client);
-    $em->shouldReceive('flush')->once();
-    $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['mod_service'] = $di->protect(moduleService(['client' => Mockery::mock(Box\Mod\Client\Service::class)]));
-
-    $adminClient->setDi($di);
-
-    expect($adminClient->update(['id' => 1, 'client_group_id' => '7']))->toBeTrue()
-        ->and($client->getClientGroup())->toBe($group);
-});
-
-test('update clears client_group_id when the alias is empty', function (): void {
+test('update assigns group_ids through the client service', function (): void {
     $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
     $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
 
     $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
     $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('setClientGroupIds')->once()->with($client, ['7']);
 
     $di = container();
     $em = $di['em'];
@@ -304,15 +329,92 @@ test('update clears client_group_id when the alias is empty', function (): void 
     $em->shouldReceive('persist')->once()->with($client);
     $em->shouldReceive('flush')->once();
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['mod_service'] = $di->protect(moduleService(['client' => Mockery::mock(Box\Mod\Client\Service::class)]));
+    $di['mod_service'] = $di->protect(moduleService(['client' => $clientService]));
 
     $adminClient->setDi($di);
+    $adminClient->setService($clientService);
 
-    expect($adminClient->update(['id' => 1, 'client_group_id' => '']))->toBeTrue()
-        ->and($client->getClientGroup())->toBeNull();
+    expect($adminClient->update(['id' => 1, 'group_ids' => ['7']]))->toBeTrue();
 });
 
-test('update rejects a non-integer client_group_id alias', function (): void {
+test('update ignores the empty hidden group_ids input from unchecked boxes', function (): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
+
+    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('setClientGroupIds')->once()->with($client, ['7']);
+
+    $di = container();
+    $em = $di['em'];
+    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $em->shouldReceive('persist')->once()->with($client);
+    $em->shouldReceive('flush')->once();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['mod_service'] = $di->protect(moduleService(['client' => $clientService]));
+
+    $adminClient->setDi($di);
+    $adminClient->setService($clientService);
+
+    expect($adminClient->update(['id' => 1, 'group_ids' => ['', '7']]))->toBeTrue();
+});
+
+test('update clears groups when group_ids is empty', function (): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
+
+    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+    $clientService->shouldReceive('setClientGroupIds')->once()->with($client, []);
+
+    $di = container();
+    $em = $di['em'];
+    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $em->shouldReceive('persist')->once()->with($client);
+    $em->shouldReceive('flush')->once();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['mod_service'] = $di->protect(moduleService(['client' => $clientService]));
+
+    $adminClient->setDi($di);
+    $adminClient->setService($clientService);
+
+    expect($adminClient->update(['id' => 1, 'group_ids' => []]))->toBeTrue();
+});
+
+test('update stores the tri-state merge_renewals preference', function (mixed $input, ?bool $expected): void {
+    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
+
+    $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
+    $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
+
+    $clientService = Mockery::mock(Box\Mod\Client\Service::class);
+
+    $di = container();
+    $em = $di['em'];
+    $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $em->shouldReceive('persist')->once()->with($client);
+    $em->shouldReceive('flush')->once();
+    $di['logger'] = new Tests\Helpers\TestLogger();
+    $di['mod_service'] = $di->protect(moduleService(['client' => $clientService]));
+
+    $adminClient->setDi($di);
+    $adminClient->setService($clientService);
+
+    expect($adminClient->update(['id' => 1, 'merge_renewals' => $input]))->toBeTrue()
+        ->and($client->getMergeRenewals())->toBe($expected);
+})->with([
+    'opt-in merges' => ['1', true],
+    'opt-out never merges' => ['0', false],
+    'string false never merges' => ['false', false],
+    'empty inherits the global setting' => ['', null],
+]);
+
+test('update rejects a non-integer group id', function (): void {
     $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
     $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1]);
 
@@ -326,8 +428,8 @@ test('update rejects a non-integer client_group_id alias', function (): void {
 
     $adminClient->setDi($di);
 
-    expect(fn () => $adminClient->update(['id' => 1, 'client_group_id' => 'invalid']))
-        ->toThrow(FOSSBilling\InformationException::class, 'Invalid client group ID');
+    expect(fn () => $adminClient->update(['id' => 1, 'group_ids' => ['invalid']]))
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class, 'Invalid client group ID');
 });
 
 test('update throws exception when email is already registered', function (): void {
@@ -376,23 +478,15 @@ test('update throws exception when email is already registered', function (): vo
     $serviceMock = Mockery::mock(Box\Mod\Client\Service::class);
     $serviceMock->shouldReceive('emailAlreadyRegistered')->atLeast()->once()->andReturn(true);
 
-    $eventMock = Mockery::mock('\Box_EventManager');
-    $eventMock->shouldReceive('fire');
-
     $di = container();
     $di['mod_service'] = $di->protect(moduleService(['client' => $serviceMock]));
-    $di['events_manager'] = $eventMock;
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $di['validator'] = new FOSSBilling\Validate();
-
-    $toolsMock = Mockery::mock(FOSSBilling\Tools::class);
-    $toolsMock->shouldReceive('validateAndSanitizeEmail')->atLeast()->once();
-    $di['tools'] = $toolsMock;
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
 
     $adminClient->setDi($di);
 
     $adminClient->update($data);
-})->throws(FOSSBilling\Exception::class, 'This email address is already registered.');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'This email address is already registered.');
 
 test('update throws exception when id is not passed', function (): void {
     $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
@@ -400,7 +494,7 @@ test('update throws exception when id is not passed', function (): void {
 
     $di = container();
 
-    $di['validator'] = new FOSSBilling\Validate();
+    $di['validator'] = new FOSSBilling\Core\Validation\Validator();
     $adminClient->setDi($di);
 
     // Validate required parameters before calling update
@@ -408,7 +502,7 @@ test('update throws exception when id is not passed', function (): void {
     $validator->checkRequiredParamsForArray(['id' => 'Client ID was not passed'], $data);
 
     $adminClient->update($data);
-})->throws(FOSSBilling\Exception::class, 'Client ID was not passed');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Client ID was not passed');
 
 test('changePassword returns true', function (): void {
     $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
@@ -418,27 +512,40 @@ test('changePassword returns true', function (): void {
         'password_confirm' => 'strongPass',
     ];
 
-    $eventMock = Mockery::mock('\Box_EventManager');
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $dispatcher = new class {
+        public array $events = [];
 
-    $passwordMock = Mockery::mock(FOSSBilling\PasswordManager::class);
-    $passwordMock->shouldReceive('hashIt')->atLeast()->once()->with($data['password']);
+        public function dispatch(FOSSBilling\Core\Events\Event $event): FOSSBilling\Core\Events\Event
+        {
+            $this->events[] = $event;
+
+            return $event;
+        }
+    };
+
+    $passwordMock = Mockery::mock(FOSSBilling\Core\Security\PasswordManager::class);
+    $passwordMock->shouldReceive('hashIt')->atLeast()->once()->with($data['password'])->andReturn('new-password-hash');
 
     $profileService = Mockery::mock(Box\Mod\Profile\Service::class);
     $profileService->shouldReceive('invalidateSessions')->atLeast()->once();
 
     $di = container();
-    $di['events_manager'] = $eventMock;
+    $di['event_dispatcher'] = $dispatcher;
     $di['logger'] = new Tests\Helpers\TestLogger();
     $di['password'] = $passwordMock;
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
     $di['mod_service'] = $di->protect(moduleService(['profile' => $profileService]));
 
     $adminClient->setDi($di);
 
+    $di['em']->getRepository(Box\Mod\Client\Entity\ClientPasswordReset::class)->shouldReceive('changePassword')->once()->with(Mockery::type(Box\Mod\Client\Entity\Client::class), 'new-password-hash');
     $result = $adminClient->change_password($data);
     expect($result)->toBeTrue();
+    expect($dispatcher->events)->toEqual([
+        new Box\Mod\Client\Event\BeforeAdminClientPasswordChangeEvent(1),
+        new Box\Mod\Client\Event\AfterAdminClientPasswordChangeEvent(1),
+    ]);
 });
 
 test('changePassword throws exception when passwords do not match', function (): void {
@@ -449,7 +556,7 @@ test('changePassword throws exception when passwords do not match', function ():
         'password_confirm' => 'NotIdentical',
     ];
 
-    $validatorStub = new FOSSBilling\Validate();
+    $validatorStub = new FOSSBilling\Core\Validation\Validator();
 
     $di = container();
     $di['validator'] = $validatorStub;
@@ -457,47 +564,18 @@ test('changePassword throws exception when passwords do not match', function ():
     $adminClient->setDi($di);
 
     $adminClient->change_password($data);
-})->throws(FOSSBilling\Exception::class, 'Passwords do not match');
+})->throws(FOSSBilling\Core\Exception\BaseException::class, 'Passwords do not match');
 
-test('balanceGetList returns array', function (): void {
-    $adminClient = apiEndpoint(new Box\Mod\Client\Api\Admin());
-    $simpleResultArr = [
-        'list' => [
-            [
-                'id' => 1,
-                'description' => 'Testing',
-                'amount' => '1.00',
-                'currency' => 'USD',
-                'created_at' => date('Y:m:d H:i:s'),
-            ],
-        ],
-    ];
-
-    $data = [];
-
-    $serviceMock = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
-    $serviceMock
-    ->shouldReceive('getSearchQuery')
-    ->atLeast()->once()
-    ->andReturn(['String', []]);
-
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
-
-    $pagerMock
-    ->shouldReceive('getPaginatedResultSet')
-    ->atLeast()->once()
-    ->andReturn($simpleResultArr);
-
-    $model = createEntity(Box\Mod\Client\Entity\ClientBalance::class);
-
+test('balanceGetList delegates to the shared balance list', function (): void {
+    $api = apiEndpoint(new Box\Mod\Client\Api\Admin());
+    $data = ['client_id' => 3];
+    $service = Mockery::mock(Box\Mod\Client\ServiceBalance::class);
+    $service->expects('getList')->with($data)->andReturn(['list' => [['id' => 7]]]);
     $di = container();
-    $di['mod_service'] = $di->protect(moduleService(['client:balance' => $serviceMock, 'client' => $serviceMock]));
-    $di['pager'] = $pagerMock;
+    $di['mod_service'] = $di->protect(moduleService(['client:balance' => $service]));
+    $api->setDi($di);
 
-    $adminClient->setDi($di);
-
-    $result = $adminClient->balance_get_list($data);
-    expect($result)->toBeArray();
+    expect($api->balance_get_list($data))->toBe(['list' => [['id' => 7]]]);
 });
 
 test('balanceDelete returns true', function (): void {
@@ -508,7 +586,7 @@ test('balanceDelete returns true', function (): void {
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
 
     $adminClient->setDi($di);
@@ -531,7 +609,7 @@ test('balanceAddFunds returns true', function (): void {
     $di = container();
     $di['mod_service'] = $di->protect(moduleService(['client' => $serviceMock]));
 
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
 
     $adminClient->setDi($di);
@@ -572,7 +650,7 @@ test('loginHistoryGetList returns array', function (): void {
     ->atLeast()->once()
     ->andReturn(['String', []]);
 
-    $pagerMock = Mockery::mock(FOSSBilling\Pagination::class)->makePartial();
+    $pagerMock = Mockery::mock(FOSSBilling\Core\Pagination\Service::class)->makePartial();
 
     $pagerMock
     ->shouldReceive('getPaginatedResultSet')
@@ -641,7 +719,7 @@ test('groupUpdate returns true', function (): void {
 
     $di = container();
 
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
 
     $adminClient->setDi($di);
@@ -663,7 +741,7 @@ test('groupDelete returns true', function (): void {
 
     $di = container();
     $di['logger'] = new Tests\Helpers\TestLogger();
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
 
     $adminClient->setDi($di);
@@ -679,7 +757,7 @@ test('groupGet returns array', function (): void {
     $data['id'] = '2';
 
     $di = container();
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
     $di['validator'] = $validatorStub;
 
     $adminClient->setDi($di);
@@ -694,7 +772,7 @@ test('batchDelete returns true', function (): void {
     $activityMock = Mockery::mock(Box\Mod\Client\Api\Admin::class)->makePartial();
     $activityMock->shouldReceive('delete')->atLeast()->once()->andReturn(true);
 
-    $validatorStub = $this->createStub(FOSSBilling\Validate::class);
+    $validatorStub = $this->createStub(FOSSBilling\Core\Validation\Validator::class);
 
     $di = container();
     $di['validator'] = $validatorStub;
@@ -716,13 +794,13 @@ test('export_csv requires both view and export permissions', function (): void {
     $staffServiceMock->shouldReceive('checkPermissionsAndThrowException')
         ->once()
         ->with('client', 'view', null, Mockery::any())
-        ->andThrow(new FOSSBilling\InformationException('You need the "client.view" permission to perform this action', [], 403));
+        ->andThrow(new FOSSBilling\Core\Exception\InformationException('You need the "client.view" permission to perform this action', [], 403));
 
     $adminClient->setDi($di);
     $adminClient->setService($serviceMock);
 
     expect(fn () => $adminClient->export_csv(['headers' => ['id']]))
-        ->toThrow(FOSSBilling\InformationException::class);
+        ->toThrow(FOSSBilling\Core\Exception\InformationException::class);
 });
 
 test('export_csv delegates to service when permissions granted', function (): void {

@@ -10,7 +10,7 @@ declare(strict_types=1);
  */
 
 use Random\RandomException;
-use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 /**
  * cPanel API.
@@ -74,7 +74,7 @@ class Server_Manager_Whm extends Server_Manager
         }
 
         // If port not set, use WHM default.
-        $this->_config['port'] = FOSSBilling\Tools::normalizePort($this->_config['port'] ?? null, 2087);
+        $this->_config['port'] = FOSSBilling\Core\Utils\Normalizer::normalizePort($this->_config['port'] ?? null, 2087);
     }
 
     /**
@@ -89,7 +89,6 @@ class Server_Manager_Whm extends Server_Manager
         if ($account) {
             $action = 'create_user_session';
             $params = [
-                'api.version' => 2,
                 'user' => $account->getUsername(),
                 'service' => 'cpaneld',
             ];
@@ -99,7 +98,7 @@ class Server_Manager_Whm extends Server_Manager
                 if (isset($response->data->url)) {
                     return $response->data->url;
                 }
-                $this->getLog()->error('Unexpected API response: ' . print_r($response, true));
+                $this->getLog()->error('WHM did not return a session URL.');
 
                 return 'https://' . $this->_config['host'] . '/cpanel';
             } catch (Server_Exception $e) {
@@ -125,7 +124,6 @@ class Server_Manager_Whm extends Server_Manager
             // API action for creating a user session
             $action = 'create_user_session';
             $params = [
-                'api.version' => 2,
                 'user' => $account->getUsername(),
                 'service' => 'whostmgrd',
             ];
@@ -137,7 +135,7 @@ class Server_Manager_Whm extends Server_Manager
                 if (isset($response->data->url)) {
                     return $response->data->url;
                 }
-                $this->getLog()->error('Unexpected API response: ' . print_r($response, true));
+                $this->getLog()->error('WHM did not return a session URL.');
 
                 return 'https://' . $this->_config['host'] . '/whm';
             } catch (Server_Exception $e) {
@@ -214,16 +212,15 @@ class Server_Manager_Whm extends Server_Manager
         ];
 
         $result = $this->request($action, $varHash);
-        if (!isset($result->acct[0])) {
+        $acc = $result->data->acct[0] ?? $result->acct[0] ?? null;
+        if ($acc === null) {
             $this->getLog()->error('Could not synchronize account with cPanel server. Account does not exist.');
 
             return $account;
         }
 
-        $acc = $result->acct[0];
-
         $new = clone $account;
-        $new->setSuspended($acc->suspended);
+        $new->setSuspended((bool) $acc->suspended);
         $new->setDomain($acc->domain);
         $new->setUsername($acc->user);
         $new->setIp($acc->ip);
@@ -253,7 +250,7 @@ class Server_Manager_Whm extends Server_Manager
         $package = $account->getPackage();
 
         // Check if the package exists on the WHM server, create it if not
-        $this->checkPackageExists($package, true);
+        $this->ensurePackageExists($package);
 
         // Prepare the parameters for the API request
         $action = 'createacct';
@@ -264,37 +261,107 @@ class Server_Manager_Whm extends Server_Manager
             'contactemail' => $client->getEmail(),
             'plan' => $this->getPackageName($package),
             'useregns' => 0,
+            'showpass' => 'n',
         ];
-
-        // If the account is a reseller account, add the 'reseller' parameter
-        if ($account->getReseller()) {
-            $varHash['reseller'] = 1;
-        }
 
         // Send the request to the WHM API
         $json = $this->request($action, $varHash);
-        $result = ($json->result[0]->status == 1);
+        $result = ($json->metadata->result ?? $json->result[0]->status ?? null) == 1;
 
-        // If the account is a reseller account and was successfully created, set up the reseller and, if the hosting plan defines a custom 'acl' value, assign that ACL list to it
         if ($result && $account->getReseller()) {
-            $params = [
-                'user' => $account->getUsername(),
-                'makeowner' => 0,
-            ];
-            $this->request('setupreseller', $params);
-
-            $acl = $package->getCustomValue('acl');
-            if (!empty($acl)) {
-                $params = [
-                    'reseller' => $account->getUsername(),
-                    'acllist' => $acl,
-                ];
-                $this->request('setacls', $params);
+            // WHM can silently ignore the createacct reseller flag for a restricted token.
+            try {
+                $this->resumeAccountProvisioning($account, 'setupreseller');
+            } catch (Server_PartialProvisioningException $e) {
+                throw $e;
+            } catch (Throwable) {
+                throw new Server_PartialProvisioningException('setupreseller');
             }
         }
 
         // Return the result of the account creation
         return $result;
+    }
+
+    public static function supportsResumableAccountCreation(): bool
+    {
+        return true;
+    }
+
+    public function prepareAccountCreation(Server_Account $account): bool
+    {
+        if ($this->findProvisioningAccount($account) !== null) {
+            throw new Server_Exception('The hosting account already exists. Check the server before activating this order.');
+        }
+
+        return true;
+    }
+
+    private function findProvisioningAccount(Server_Account $account): ?object
+    {
+        $response = $this->request('listaccts', [
+            'search' => $account->getUsername(),
+            'searchtype' => 'user',
+            'searchmethod' => 'exact',
+        ]);
+        if (($response->metadata->result ?? null) != 1 || !isset($response->data->acct) || !is_array($response->data->acct) || count($response->data->acct) > 1) {
+            throw new Server_Exception('Could not verify the hosting account on the WHM server.');
+        }
+
+        if ($response->data->acct === []) {
+            return null;
+        }
+        $existing = $response->data->acct[0] ?? null;
+        if (!is_object($existing)) {
+            throw new Server_Exception('Could not verify the hosting account on the WHM server.');
+        }
+
+        return $existing;
+    }
+
+    public function resumeAccountProvisioning(Server_Account $account, string $step): void
+    {
+        if (!in_array($step, ['create', 'setupreseller', 'setacls'], true) || ($step !== 'create' && !$account->getReseller())) {
+            throw new Server_Exception('Invalid WHM provisioning step.');
+        }
+
+        $existing = $this->findProvisioningAccount($account);
+        if ($step === 'create' && $existing === null) {
+            if (!$this->createAccount($account)) {
+                throw new Server_Exception('The server manager did not create the hosting account.');
+            }
+
+            return;
+        }
+        if ($existing === null
+            || ($existing->user ?? null) !== $account->getUsername()
+            || ($existing->domain ?? null) !== $account->getDomain()
+            || ($existing->owner ?? null) !== $this->_config['username']
+            || ($existing->plan ?? null) !== $this->getPackageName($account->getPackage())) {
+            throw new Server_Exception('The existing WHM account does not match this order. Check the server before retrying.');
+        }
+
+        if ($step === 'create') {
+            if (!$account->getReseller()) {
+                return;
+            }
+            $step = 'setupreseller';
+        }
+
+        try {
+            if ($step === 'setupreseller') {
+                $this->request('setupreseller', ['user' => $account->getUsername(), 'makeowner' => 0]);
+                $step = 'setacls';
+            }
+
+            $acl = $account->getPackage()->getCustomValue('acl');
+            if (!empty($acl)) {
+                $this->request('setacls', ['reseller' => $account->getUsername(), 'acllist' => $acl]);
+            }
+        } catch (Throwable) {
+            // createacct succeeded; preserve the pending step instead of creating the account again.
+            throw new Server_PartialProvisioningException($step);
+        }
     }
 
     /**
@@ -393,7 +460,7 @@ class Server_Manager_Whm extends Server_Manager
         $this->getLog()->info('Changing account ' . $account->getUsername() . ' package');
 
         // Check if the package exists on the WHM server, create it if not
-        $this->checkPackageExists($package, true);
+        $this->ensurePackageExists($package);
 
         // Define the action and parameters for the API request
         $varHash = [
@@ -534,30 +601,37 @@ class Server_Manager_Whm extends Server_Manager
      */
     public function getPackages(): array
     {
-        // Send a request to the WHM server to list the packages
-        $pkgs = $this->request('listpkgs');
+        // Send a request to the WHM server to list the packages.
+        // `want=all` ensures reseller tokens also see packages they cannot
+        // create accounts with, which plain `listpkgs` may filter out.
+        $pkgs = $this->request('listpkgs', ['want' => 'all']);
+        $packages = $this->extractPackageList($pkgs);
         $return = [];
 
         // Iterate over the packages and add their details to the return array
-        foreach ($pkgs->package as $pkg) {
+        foreach ($packages as $pkg) {
+            $name = (string) $this->getPackageField($pkg, ['name'], '');
+            if ($name === '') {
+                continue;
+            }
             $return[] = [
-                'title' => $pkg->name,
-                'name' => $pkg->name,
-                'feature_list' => $pkg->FEATURELIST,
-                'theme' => $pkg->CPMOD,
-                'quota' => $pkg->QUOTA,
-                'bandwidth' => $pkg->BWLIMIT,
-                'max_ftp' => $pkg->MAXFTP,
-                'max_sql' => $pkg->MAXSQL,
-                'max_emails' => $pkg->MAXLST,
-                'max_sub' => $pkg->MAXSUB,
-                'max_pop' => $pkg->MAXPOP,
-                'max_park' => $pkg->MAXPARK,
-                'max_addon' => $pkg->MAXADDON,
-                'has_shell' => $pkg->HASSHELL == 'n' ? 0 : 1,
-                'has_ip' => $pkg->IP == 'n' ? 0 : 1,
-                'has_cgi' => $pkg->CGI == 'n' ? 0 : 1,
-                'has_frontpage' => $pkg->FRONTPAGE == 'n' ? 0 : 1,
+                'title' => $name,
+                'name' => $name,
+                'feature_list' => $this->getPackageField($pkg, ['FEATURELIST', 'featurelist']),
+                'theme' => $this->getPackageField($pkg, ['CPMOD', 'cpmod']),
+                'quota' => $this->getPackageField($pkg, ['QUOTA', 'quota']),
+                'bandwidth' => $this->getPackageField($pkg, ['BWLIMIT', 'bwlimit']),
+                'max_ftp' => $this->getPackageField($pkg, ['MAXFTP', 'maxftp']),
+                'max_sql' => $this->getPackageField($pkg, ['MAXSQL', 'maxsql']),
+                'max_emails' => $this->getPackageField($pkg, ['MAXLST', 'maxlst']),
+                'max_sub' => $this->getPackageField($pkg, ['MAXSUB', 'maxsub']),
+                'max_pop' => $this->getPackageField($pkg, ['MAXPOP', 'maxpop']),
+                'max_park' => $this->getPackageField($pkg, ['MAXPARK', 'maxpark']),
+                'max_addon' => $this->getPackageField($pkg, ['MAXADDON', 'maxaddon']),
+                'has_shell' => $this->getPackageField($pkg, ['HASSHELL', 'hasshell'], 'n') == 'n' ? 0 : 1,
+                'has_ip' => $this->getPackageField($pkg, ['IP', 'ip'], 'n') == 'n' ? 0 : 1,
+                'has_cgi' => $this->getPackageField($pkg, ['CGI', 'cgi'], 'n') == 'n' ? 0 : 1,
+                'has_frontpage' => $this->getPackageField($pkg, ['FRONTPAGE', 'frontpage'], 'n') == 'n' ? 0 : 1,
                 'free_registration' => 0,
                 'free_transfer' => 0,
                 'free_renewal' => 0,
@@ -583,7 +657,7 @@ class Server_Manager_Whm extends Server_Manager
      */
     private function request(string $action, array $params = []): mixed
     {
-        $verifyTls = FOSSBilling\Tools::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
+        $verifyTls = FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($this->_config['config']['tls_verify'] ?? true, true);
 
         // Create the HTTP client with the necessary options
         $client = $this->getHttpClient()->withOptions([
@@ -602,30 +676,29 @@ class Server_Manager_Whm extends Server_Manager
         $authHeader = (!empty($accessHash)) ? 'WHM ' . $username . ':' . $accessHash
             : 'Basic ' . $username . ':' . $password;
 
-        // Log the request
-        $this->getLog()->debug('Requesting WHM server action "{action}" with params "{params}"', ['action' => $action, 'params' => print_r($params, true)]);
+        $this->getLog()->debug('Requesting WHM server action {action}', ['action' => $action]);
 
         // Send the request and handle any errors
         try {
             $response = $client->request('POST', $url, [
                 'headers' => ['Authorization' => $authHeader],
-                'body' => $params,
+                'body' => ['api.version' => 1] + $params,
             ]);
-        } catch (HttpExceptionInterface $error) {
-            $e = new Server_Exception('HttpClientException: :error', [':error' => $error->getMessage()]);
-            $this->getLog()->error($e->getMessage());
+            // Responses are lazy: read inside the try so transport and status errors are caught here.
+            $body = $response->getContent();
+        } catch (ExceptionInterface $error) {
+            $this->getLog()->error('HttpClientException: ' . $error->getMessage());
+            $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
 
-            throw $e;
+            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
         }
 
         // Decode the response from JSON into a PHP variable
-        $body = $response->getContent();
         $json = json_decode($body);
 
         // Check the response for errors and throw a Server_Exception if any are found
         if (!is_object($json)) {
-            $msg = sprintf('Function call "%s" response is invalid, body: %s', $action, $body);
-            $this->getLog()->critical($msg);
+            $this->getLog()->critical('WHM returned an invalid response for {action}', ['action' => $action]);
 
             $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
 
@@ -633,31 +706,44 @@ class Server_Manager_Whm extends Server_Manager
         }
 
         if (isset($json->cpanelresult->error)) {
-            $this->getLog()->critical('WHM server response error calling action {action}: "{error}"', ['action' => $action, 'error' => $json->cpanelresult->error]);
-            $placeholders = ['action' => $action, 'type' => 'cPanel'];
+            $reason = (string) $json->cpanelresult->error;
 
-            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            $this->throwWhmError($action, $reason);
         }
 
         if (isset($json->data->result) && $json->data->result == '0') {
-            $this->getLog()->critical('WHM server response error calling action {action}: "{error}"', ['action' => $action, 'error' => $json->data->reason]);
-            $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
+            $reason = (string) ($json->data->reason ?? 'Unknown error');
 
-            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            $this->throwWhmError($action, $reason);
         }
 
         if (isset($json->result) && is_array($json->result) && $json->result[0]->status == 0) {
-            $this->getLog()->critical('WHM server response error calling action {action}: "{error}"', ['action' => $action, 'error' => $json->result[0]->statusmsg]);
-            $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
+            $reason = (string) ($json->result[0]->statusmsg ?? 'Unknown error');
 
-            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            $this->throwWhmError($action, $reason);
         }
 
         if (isset($json->status) && $json->status != '1') {
-            $this->getLog()->critical('WHM server response error calling action {action}: "{error}"', ['action' => $action, 'error' => $json->statusmsg]);
-            $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
+            $reason = (string) ($json->statusmsg ?? 'Unknown error');
 
-            throw new Server_Exception('Failed to :action: on the :type: server, check the error logs for further details', $placeholders);
+            $this->throwWhmError($action, $reason);
+        }
+
+        if (isset($json->metadata->result) && $json->metadata->result == '0') {
+            $reason = (string) ($json->metadata->reason ?? 'Unknown error');
+            if ($action === 'listaccts'
+                && ($json->metadata->command ?? null) === $action
+                && $json->metadata->result === 0
+                && $reason === 'No accounts found.'
+                && !property_exists($json, 'data')) {
+                // WHM can report an exact username lookup with no matches as an API failure.
+                $json->metadata->result = 1;
+                $json->data = (object) ['acct' => []];
+
+                return $json;
+            }
+
+            $this->throwWhmError($action, $reason);
         }
 
         // Return the response
@@ -665,53 +751,120 @@ class Server_Manager_Whm extends Server_Manager
     }
 
     /**
-     * Checks if a package exists on the WHM server.
+     * Logs the WHM failure reason and throws a generic exception.
      *
-     * @param Server_Package $package the package to check
-     * @param bool           $create  whether to create the package if it does not exist
+     * The full WHM reason stays in the logs and is never exposed to API
+     * callers or stored in order history. An "already exists" addpkg response
+     * is translated to a dedicated exception so callers can handle it
+     * without matching on message text.
      *
-     * @throws Server_Exception if an error occurs during the request
+     * @throws Server_Exception
      */
-    private function checkPackageExists(Server_Package $package, bool $create = false): void
+    private function throwWhmError(string $action, string $reason): never
     {
-        // Get the name of the package
+        $this->getLog()->critical('WHM server response error calling action {action}: "{error}"', ['action' => $action, 'error' => $reason]);
+        $placeholders = [':action:' => $action, ':type:' => 'cPanel'];
+        $message = 'Failed to :action: on the :type: server, check the error logs for further details';
+
+        if ($action === 'addpkg' && str_contains(strtolower($reason), 'already exists')) {
+            throw new Server_PackageExistsException($message, $placeholders);
+        }
+
+        throw new Server_Exception($message, $placeholders);
+    }
+
+    private function ensurePackageExists(Server_Package $package): void
+    {
         $name = $this->getPackageName($package);
 
-        // Send a request to the WHM server to list the packages
-        $json = $this->request('listpkgs');
-        $packages = $json->package;
-
-        // Check if the package exists
-        $exists = false;
-        foreach ($packages as $p) {
-            if ($p->name == $name) {
-                $exists = true;
-
-                break;
+        // Include packages that are visible but cannot be assigned by this account.
+        $packages = $this->extractPackageList($this->request('listpkgs', ['want' => 'all']));
+        foreach ($packages as $existing) {
+            if ((string) $this->getPackageField($existing, ['name'], '') === $name) {
+                return;
             }
         }
 
-        // If the package does not exist and the $create parameter is true, create the package
-        if (!$exists && $create) {
-            $varHash = [
-                'name' => $name,
-                'quota' => $package->getQuota(),
-                'bwlimit' => $package->getBandwidth(),
-                'maxsub' => $package->getMaxSubdomains(),
-                'maxpark' => $package->getMaxParkedDomains(),
-                'maxaddon' => $package->getMaxDomains(),
-                'maxftp' => $package->getMaxFtp(),
-                'maxsql' => $package->getMaxSql(),
-                'maxpop' => $package->getMaxPop(),
-                'cgi' => $package->getCustomValue('cgi'),
-                'cpmod' => $package->getCustomValue('cpmod'),
-                'maxlst' => $package->getCustomValue('maxlst'),
-                'hasshell' => $package->getCustomValue('hasshell'),
-            ];
-
-            // Send a request to the WHM server to add the package
-            $this->request('addpkg', $varHash);
+        try {
+            $this->request('addpkg', $this->buildPackageParams($package, $name));
+        } catch (Server_PackageExistsException) {
+            // A package can exist outside the credentials' listpkgs scope.
+            // Let WHM decide whether it can be assigned to this account.
         }
+    }
+
+    /**
+     * Builds the WHM API parameters for creating or updating a package.
+     *
+     * @return array<string, mixed>
+     */
+    private function buildPackageParams(Server_Package $package, string $name): array
+    {
+        return [
+            'name' => $name,
+            'quota' => $package->getQuota(),
+            'bwlimit' => $package->getBandwidth(),
+            'maxsub' => $package->getMaxSubdomains(),
+            'maxpark' => $package->getMaxParkedDomains(),
+            'maxaddon' => $package->getMaxDomains(),
+            'maxftp' => $package->getMaxFtp(),
+            'maxsql' => $package->getMaxSql(),
+            'maxpop' => $package->getMaxPop(),
+            'cgi' => $package->getCustomValue('cgi'),
+            'cpmod' => $package->getCustomValue('cpmod'),
+            'maxlst' => $package->getCustomValue('maxlst'),
+            'hasshell' => $package->getCustomValue('hasshell'),
+        ];
+    }
+
+    /**
+     * Extracts the raw package entries from a listpkgs response.
+     * Handles both the legacy `{"package": [...]}` shape and the modern
+     * WHM API `{"data": {"pkg": [...]}}` shape.
+     *
+     * @return array<int, object>
+     */
+    private function extractPackageList(mixed $json): array
+    {
+        $raw = null;
+        if (is_object($json)) {
+            if (isset($json->package)) {
+                $raw = $json->package;
+            } elseif (isset($json->data->pkg)) {
+                $raw = $json->data->pkg;
+            }
+        }
+
+        if ($raw === null) {
+            return [];
+        }
+
+        if (is_object($raw)) {
+            return [$raw];
+        }
+
+        return is_array($raw) ? array_values($raw) : [];
+    }
+
+    /**
+     * Case-insensitive field lookup for listpkgs entries, whose keys are
+     * upper-case in the legacy API and lower-case in the modern WHM API.
+     */
+    private function getPackageField(mixed $pkg, array $candidates, mixed $default = null): mixed
+    {
+        if (!is_object($pkg)) {
+            return $default;
+        }
+
+        $lowered = array_change_key_case(get_object_vars($pkg), CASE_LOWER);
+        foreach ($candidates as $candidate) {
+            $lookup = strtolower((string) $candidate);
+            if (array_key_exists($lookup, $lowered)) {
+                return $lowered[$lookup];
+            }
+        }
+
+        return $default;
     }
 
     /**

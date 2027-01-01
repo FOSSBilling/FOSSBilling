@@ -17,12 +17,23 @@ namespace Box\Mod\Client\Api;
 
 use Box\Mod\Client\Entity\Client;
 use Box\Mod\Client\Entity\ClientPasswordReset;
-use FOSSBilling\Http\CookieNames;
-use FOSSBilling\Security\RandomizedTimeFloor;
-use FOSSBilling\Tools;
-use FOSSBilling\Validation\Api\RequiredParams;
+use Box\Mod\Client\Event\AfterClientLoginEvent;
+use Box\Mod\Client\Event\AfterClientPasswordResetEvent;
+use Box\Mod\Client\Event\BeforeClientLoginEvent;
+use Box\Mod\Client\Event\BeforeClientPasswordResetConfirmationEvent;
+use Box\Mod\Client\Event\BeforeClientPasswordResetEvent;
+use Box\Mod\Client\Event\BeforeClientPasswordResetRequestEvent;
+use Box\Mod\Client\Event\ClientLoginFailedEvent;
+use Box\Mod\Client\PasswordResetLifetime;
+use Box\Mod\Client\Service;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\ORM\EntityManagerInterface;
+use FOSSBilling\Core\Doctrine\EntityManagerFactory;
+use FOSSBilling\Core\Http\CookieNames;
+use FOSSBilling\Core\Security\RandomizedTimeFloor;
+use FOSSBilling\Core\Validation\Api\RequiredParams;
 
-class Guest extends \FOSSBilling\Api\AbstractApi
+class Guest extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
      * Client signup action.
@@ -68,46 +79,150 @@ class Guest extends \FOSSBilling\Api\AbstractApi
      * @optional string $custom_20 - Custom field 20
      */
     #[RequiredParams(['email' => 'Email required', 'first_name' => 'First name required', 'password' => 'Password required', 'password_confirm' => 'Password confirmation required'])]
-    public function create($data = []): int
+    public function create($data = []): bool
     {
-        $this->getDi()['rate_limiter']->consumeOrThrow('client_signup', (string) $this->getIp());
+        $startedAt = microtime(true);
 
-        $config = $this->getDi()['mod_config']('client');
+        try {
+            $this->getDi()['rate_limiter']->consumeOrThrow('client_signup', $this->getIp());
 
-        if (isset($config['disable_signup']) && $config['disable_signup']) {
-            throw new \FOSSBilling\InformationException('New registrations are temporarily disabled');
-        }
+            $config = $this->getDi()['mod_config']('client');
 
-        $this->getDi()['validator']->passwordsMatch($data);
+            if (isset($config['disable_signup']) && $config['disable_signup']) {
+                throw new \FOSSBilling\Core\Exception\InformationException('New registrations are temporarily disabled');
+            }
 
-        $this->getService()->checkExtraRequiredFields($data);
-        $this->getService()->checkCustomFields($data);
+            $this->getDi()['validator']->passwordsMatch($data);
 
-        $this->getDi()['validator']->isPasswordStrong($data['password']);
-        $service = $this->getService();
+            $this->getService()->checkExtraRequiredFields($data);
+            $this->getService()->checkCustomFields($data);
 
-        $email = $data['email'] ?? null;
-        $email = $this->getDi()['tools']->validateAndSanitizeEmail($email);
-        $email = strtolower(trim((string) $email));
-        if ($service->clientAlreadyExists($email)) {
-            throw new \FOSSBilling\InformationException('This email address is already registered.');
-        }
+            $this->getDi()['validator']->isPasswordStrong($data['password']);
+            $service = $this->getService();
 
-        $client = $service->guestCreateClient($data);
+            $email = $data['email'] ?? null;
+            $email = \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($email);
+            $email = strtolower(trim((string) $email));
 
-        if (isset($config['require_email_confirmation']) && (bool) $config['require_email_confirmation']) {
-            $service->sendEmailConfirmationForClient($client);
-        }
+            $this->checkCaptchaIfEnabled($data);
 
-        if (Tools::normalizeBoolean($config['auto_login_after_signup'] ?? true, true)) {
+            // Keyed independently of the IP limiter above so that spreading
+            // probes across IPs doesn't help an attacker hammer one address.
+            // Check the quota without consuming it. A token is recorded only
+            // after client validation succeeds, so malformed submissions
+            // cannot exhaust another address's signup quota.
+            $emailLimit = $this->getDi()['rate_limiter']->consume('client_signup_email', $email, 0);
+
+            $autoLogin = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($config['auto_login_after_signup'] ?? true, true);
+
+            if ($emailLimit->isLimited() || $service->clientAlreadyExists($email)) {
+                if (!$emailLimit->isLimited()) {
+                    $this->getDi()['rate_limiter']->consume('client_signup_email', $email);
+                }
+
+                return $this->handleExistingOrRateLimitedSignup($email, $data, $autoLogin);
+            }
+
             try {
-                $this->login(['email' => $client->getEmail(), 'password' => $data['password']]);
+                $client = $service->guestCreateClient($data);
+            } catch (UniqueConstraintViolationException $exception) {
+                $this->resetEntityManagerAfterViolation($service);
+
+                // guestCreateClient() only persists a Client, whose sole
+                // unique key is `client.email`. Re-check so an unrelated
+                // constraint failure still surfaces instead of being masked
+                // as an existing-account signup.
+                try {
+                    $duplicate = $service->clientAlreadyExists($email);
+                } catch (\Throwable) {
+                    throw $exception;
+                }
+
+                if (!$duplicate) {
+                    throw $exception;
+                }
+
+                // The zero-token probe above passed (a limited result would
+                // have returned early), so record the quota use just like the
+                // existing-account path does.
+                $this->getDi()['rate_limiter']->consume('client_signup_email', $email);
+
+                return $this->handleExistingOrRateLimitedSignup($email, $data, $autoLogin);
+            }
+
+            $this->getDi()['rate_limiter']->consume('client_signup_email', $email);
+
+            if (isset($config['require_email_confirmation']) && (bool) $config['require_email_confirmation']) {
+                $service->sendEmailConfirmationForClient($client);
+            }
+
+            if ($autoLogin) {
+                try {
+                    $this->login(['email' => $client->getEmail(), 'password' => $data['password']]);
+                } catch (\Throwable $e) {
+                    $this->getDi()['logger']->error($e->getMessage());
+                }
+            }
+
+            return true;
+        } finally {
+            RandomizedTimeFloor::apply($startedAt, 300, 450);
+        }
+    }
+
+    private function handleExistingOrRateLimitedSignup(string $email, array $data, bool $autoLogin): bool
+    {
+        // Never disclose whether this address is already registered:
+        // no distinct error, no duplicate row, and the same return
+        // value as a genuine signup below. Falling through to an
+        // ordinary login attempt keeps the response and any session
+        // side effects identical to the success path, reusing
+        // login()'s own timing- and message-safe handling instead of
+        // reimplementing it here.
+        $this->getDi()['logger']->withChannel('security')->info('Client signup declined for an existing or rate-limited email from IP {ip}.', ['ip' => $this->getIp()]);
+
+        if ($autoLogin) {
+            try {
+                $this->login(['email' => $email, 'password' => $data['password']]);
             } catch (\Throwable $e) {
                 $this->getDi()['logger']->error($e->getMessage());
             }
         }
 
-        return (int) $client->getId();
+        return true;
+    }
+
+    private function resetEntityManagerAfterViolation(object $service): void
+    {
+        $di = $this->getDi();
+        if (!$di->offsetExists('em')) {
+            return;
+        }
+
+        $em = $di['em'];
+        if (!$em instanceof EntityManagerInterface || $em->isOpen()) {
+            return;
+        }
+
+        // A failed flush closes the EntityManager; replace it so the
+        // duplicate re-check and fallback login below use a usable one.
+        try {
+            $freshEm = EntityManagerFactory::create();
+        } catch (\Throwable) {
+            return;
+        }
+
+        unset($di['em']);
+        $di['em'] = $freshEm;
+
+        try {
+            if ($service instanceof Service) {
+                $service->setDi($di);
+            }
+        } catch (\Throwable) {
+            // The fallback login already tolerates failures; keep the
+            // generic signup response even if the refresh fails.
+        }
     }
 
     /**
@@ -115,7 +230,7 @@ class Guest extends \FOSSBilling\Api\AbstractApi
      *
      * @return array - session data
      *
-     * @throws \FOSSBilling\InformationException
+     * @throws \FOSSBilling\Core\Exception\InformationException
      */
     #[RequiredParams(['email' => 'Email required', 'password' => 'Password required'])]
     public function login($data)
@@ -123,22 +238,20 @@ class Guest extends \FOSSBilling\Api\AbstractApi
         $startedAt = microtime(true);
 
         try {
-            $this->getDi()['tools']->validateAndSanitizeEmail($data['email'], true, false);
+            \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($data['email'], true, false);
 
-            $event_params = $data;
-            $event_params['ip'] = $this->ip;
-            $this->getDi()['events_manager']->fire(['event' => 'onBeforeClientLogin', 'params' => $event_params]);
+            $this->getDi()['event_dispatcher']->dispatch(new BeforeClientLoginEvent($this->ip));
 
             $service = $this->getService();
             $client = $service->authorizeClient($data['email'], $data['password']);
 
             if (!$client instanceof Client) {
-                $this->getDi()['events_manager']->fire(['event' => 'onEventClientLoginFailed', 'params' => $event_params]);
+                $this->getDi()['event_dispatcher']->dispatch(new ClientLoginFailedEvent($this->ip));
 
-                throw new \FOSSBilling\InformationException('Please check your login details.', [], 401);
+                throw new \FOSSBilling\Core\Exception\InformationException('Please check your login details.', [], 401);
             }
 
-            $this->getDi()['events_manager']->fire(['event' => 'onAfterClientLogin', 'params' => ['id' => $client->getId(), 'ip' => $this->ip]]);
+            $this->getDi()['event_dispatcher']->dispatch(new AfterClientLoginEvent((int) $client->getId(), $this->ip));
 
             $oldSession = $this->getDi()['session']->getId();
             $this->getDi()['session']->regenerateId();
@@ -163,7 +276,7 @@ class Guest extends \FOSSBilling\Api\AbstractApi
     /**
      * Password reset confirmation email will be sent to email.
      *
-     * @throws \FOSSBilling\Exception
+     * @throws \FOSSBilling\Core\Exception\BaseException
      */
     #[RequiredParams(['email' => 'Email required'])]
     public function reset_password($data): bool
@@ -171,13 +284,13 @@ class Guest extends \FOSSBilling\Api\AbstractApi
         $startedAt = microtime(true);
 
         try {
-            $this->getDi()['events_manager']->fire(['event' => 'onBeforePasswordResetClient']);
+            $this->getDi()['event_dispatcher']->dispatch(new BeforeClientPasswordResetEvent($this->getIp()));
             $service = $this->getDi()['mod_service']('client');
 
             // Sanitize email
-            $data['email'] = $this->getDi()['tools']->validateAndSanitizeEmail($data['email']);
+            $data['email'] = \FOSSBilling\Core\Validation\EmailValidator::validateAndSanitizeEmail($data['email']);
 
-            $ipLimit = $this->getDi()['rate_limiter']->consume('client_password_reset_ip', (string) $this->getIp());
+            $ipLimit = $this->getDi()['rate_limiter']->consume('client_password_reset_ip', $this->getIp());
             if ($ipLimit->isLimited()) {
                 $this->getDi()['logger']->withChannel('security')->info('Client password reset rate limited from IP {ip}.', ['ip' => $this->getIp()]);
 
@@ -193,7 +306,7 @@ class Guest extends \FOSSBilling\Api\AbstractApi
 
             $this->checkCaptchaIfEnabled($data);
 
-            $this->getDi()['events_manager']->fire(['event' => 'onBeforeGuestPasswordResetRequest', 'params' => $data]);
+            $this->getDi()['event_dispatcher']->dispatch(new BeforeClientPasswordResetRequestEvent($this->getIp()));
 
             $em = $this->getDi()['em'];
             $client = $em->getRepository(Client::class)->findOneByEmailAndActive($data['email']);
@@ -226,9 +339,9 @@ class Guest extends \FOSSBilling\Api\AbstractApi
         $startedAt = microtime(true);
 
         try {
-            $this->getDi()['rate_limiter']->consumeOrThrow('client_password_reset_confirm_post_ip', (string) $this->getIp());
+            $this->getDi()['rate_limiter']->consumeOrThrow('client_password_reset_confirm_post_ip', $this->getIp());
 
-            $this->getDi()['events_manager']->fire(['event' => 'onBeforeClientProfilePasswordReset', 'params' => $data['hash']]);
+            $this->getDi()['event_dispatcher']->dispatch(new BeforeClientPasswordResetConfirmationEvent($this->getIp()));
 
             $this->getDi()['validator']->passwordsMatch($data);
             $this->getDi()['validator']->isPasswordStrong($data['password']);
@@ -238,30 +351,27 @@ class Guest extends \FOSSBilling\Api\AbstractApi
             if (!$reset instanceof ClientPasswordReset) {
                 $this->getDi()['logger']->withChannel('security')->info('Client password reset confirmation failed from IP {ip}: reset token not found', ['ip' => $this->getIp()]);
 
-                throw new \FOSSBilling\InformationException('The link has expired or you have already reset your password.');
+                throw new \FOSSBilling\Core\Exception\InformationException('The link has expired or you have already reset your password.');
             }
 
-            if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + 900 < 0) {
+            if (strtotime((string) $reset->getCreatedAt()?->format('Y-m-d H:i:s')) - time() + PasswordResetLifetime::secondsFromDi($this->getDi()) < 0) {
                 $this->getDi()['logger']->withChannel('security')->info('Client password reset confirmation failed for client #{client_id} from IP {ip}: reset token expired', ['client_id' => $reset->getClient()?->getId(), 'ip' => $this->getIp()]);
 
-                throw new \FOSSBilling\InformationException('The link has expired or you have already reset your password.');
+                throw new \FOSSBilling\Core\Exception\InformationException('The link has expired or you have already reset your password.');
             }
 
             $client = $reset->getClient();
             if (!$client instanceof Client) {
-                throw new \FOSSBilling\InformationException('The link has expired or you have already reset your password.');
+                throw new \FOSSBilling\Core\Exception\InformationException('The link has expired or you have already reset your password.');
             }
 
             if ($client->getStatus() !== Client::ACTIVE) {
                 $this->getDi()['logger']->withChannel('security')->info('Client password reset confirmation failed for client #{client_id} from IP {ip}: account status {status}', ['client_id' => $client->getId(), 'ip' => $this->getIp(), 'status' => $client->getStatus()]);
 
-                throw new \FOSSBilling\InformationException('The link has expired or you have already reset your password.');
+                throw new \FOSSBilling\Core\Exception\InformationException('The link has expired or you have already reset your password.');
             }
 
-            $client->setPass($this->getDi()['password']->hashIt($data['password']));
-            $em->persist($client);
-            $em->remove($reset);
-            $em->flush();
+            $em->getRepository(ClientPasswordReset::class)->changePassword($client, $this->getDi()['password']->hashIt($data['password']), $data['hash'], PasswordResetLifetime::secondsFromDi($this->getDi()));
 
             $profileService = $this->getDi()['mod_service']('profile');
             $profileService->invalidateSessions('client', (int) $client->getId());
@@ -274,7 +384,7 @@ class Guest extends \FOSSBilling\Api\AbstractApi
             $email['code'] = 'mod_client_password_reset_information';
             $emailService = $this->getDi()['mod_service']('email');
             $emailService->sendTemplate($email);
-            $this->getDi()['events_manager']->fire(['event' => 'onAfterClientProfilePasswordReset', 'params' => ['id' => $client->getId()]]);
+            $this->getDi()['event_dispatcher']->dispatch(new AfterClientPasswordResetEvent((int) $client->getId()));
 
             return true;
         } finally {
@@ -306,8 +416,8 @@ class Guest extends \FOSSBilling\Api\AbstractApi
             $title = $field['title'] ?? '';
 
             $field['title'] = is_scalar($title) ? (string) $title : '';
-            $field['active'] = Tools::normalizeBoolean($field['active'] ?? false);
-            $field['required'] = Tools::normalizeBoolean($field['required'] ?? false);
+            $field['active'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($field['active'] ?? false);
+            $field['required'] = \FOSSBilling\Core\Utils\Normalizer::normalizeBoolean($field['required'] ?? false);
             $customFields[$fieldName] = $field;
         }
 

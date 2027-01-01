@@ -4,12 +4,9 @@ declare(strict_types=1);
 /**
  * FOSSBilling configuration file example.
  *
- * If you are not using the web installer, you can rename this file
- * to "config.php" and fill in the values.
- * Import /install/sql/structure.sql to your database
- * Import /install/sql/content.sql to your database
- * Open browser https://www.yourdomain.com/admin to create a new admin account.
- * Remove /install directory
+ * Fresh installations must use the web installer, which creates the database
+ * schema and seeds its initial data. Do not import /install/sql/content.sql
+ * directly, as it does not contain the database schema.
  *
  * For more information, see the documentation: https://docs.fossbilling.org/customizing-fossbilling/config/
  */
@@ -166,6 +163,13 @@ return [
          */
         'port' => getenv('DB_PORT') ?: '3306',
 
+        // MySQL/MariaDB connections default to utf8mb4 and normalize utf8 to utf8mb4.
+        // This sets the connection charset. Legacy utf8/utf8mb3 tables and
+        // columns are converted to utf8mb4 by the update patches, except
+        // skipped objects (oversized indexes, customized definitions), which
+        // keep their charset - review update warnings and repair them manually.
+        // 'charset' => 'utf8mb4',
+
         /*
          * Optional session timeouts (seconds) applied to database connections.
          * When unset, the MySQL server defaults are preserved.
@@ -251,6 +255,13 @@ return [
         'enabled' => true,
 
         /*
+         * Development environments (APP_ENV=dev) bypass rate limiting so local
+         * development and E2E runs are never throttled. Set this to true to
+         * test throttling behavior on a development box.
+         */
+        // 'enforce_in_development' => true,
+
+        /*
          * Any IP address within this list will not be put through the rate-limiter system.
          * This is useful if you have an application with a static IP address that needs to make frequent API requests to FOSSBilling.
          */
@@ -258,7 +269,7 @@ return [
 
         /*
          * Override individual rate limiter policies here.
-         * Defaults are defined in FOSSBilling\Security\RateLimiter::getDefaultConfig().
+         * Defaults are defined in \FOSSBilling\Core\Security\RateLimiter::getDefaultConfig().
          */
         'policies' => [
             // 'client_signup' => ['policy' => 'fixed_window', 'limit' => 5, 'interval' => '1 hour'],

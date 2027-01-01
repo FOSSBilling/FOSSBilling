@@ -14,7 +14,9 @@ namespace Box\Mod\Product\Repository;
 use Box\Mod\Product\Entity\Promo;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\Doctrine\SqlExpr;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\Doctrine\SqlExpr;
+use FOSSBilling\Core\SortOptions;
 
 class PromoRepository extends EntityRepository
 {
@@ -28,9 +30,15 @@ class PromoRepository extends EntityRepository
                 ->setParameter('id', (int) $data['id']);
         }
 
-        if (!empty($data['search'])) {
-            $qb->andWhere('p.code LIKE :search')
-                ->setParameter('search', '%' . $data['search'] . '%');
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $qb->andWhere('p.code LIKE :search ESCAPE \'!\'')
+                ->setParameter('search', SearchQueryHelper::likeContains($search));
+        }
+
+        if (array_key_exists('auto_apply', $data) && $data['auto_apply'] !== '' && $data['auto_apply'] !== null) {
+            $qb->andWhere('p.autoApply = :autoApply')
+                ->setParameter('autoApply', (bool) $data['auto_apply']);
         }
 
         switch ($data['status'] ?? null) {
@@ -58,7 +66,26 @@ class PromoRepository extends EntityRepository
                 break;
         }
 
-        $qb->orderBy('p.id', 'ASC');
+        $sort = SortOptions::fromArray($data, [
+            'id' => 'p.id',
+            'code' => 'p.code',
+            'type' => 'p.type',
+            'value' => 'p.value',
+            'active' => 'p.active',
+            'priority' => 'p.priority',
+            'start_at' => 'p.startAt',
+            'end_at' => 'p.endAt',
+            'created_at' => 'p.createdAt',
+            'updated_at' => 'p.updatedAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 'p.id') {
+                $qb->addOrderBy('p.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('p.id', \SortDirection::Ascending);
+        }
 
         return $qb;
     }
@@ -71,6 +98,27 @@ class PromoRepository extends EntityRepository
         ], [
             'id' => 'ASC',
         ]);
+    }
+
+    /**
+     * @return list<Promo>
+     */
+    public function findAutoApplyPromos(): array
+    {
+        $now = new \DateTimeImmutable();
+
+        return $this->createQueryBuilder('p')
+            ->where('p.active = :active')
+            ->andWhere('p.autoApply = :autoApply')
+            ->andWhere('(p.startAt IS NULL OR p.startAt <= :now)')
+            ->andWhere('(p.endAt IS NULL OR p.endAt >= :now)')
+            ->setParameter('active', true)
+            ->setParameter('autoApply', true)
+            ->setParameter('now', $now)
+            ->orderBy('p.priority', \SortDirection::Descending)
+            ->addOrderBy('p.id', \SortDirection::Ascending)
+            ->getQuery()
+            ->getResult();
     }
 
     public function incrementUsageIfAvailable(int $promoId, \DateTimeInterface $updatedAt): int

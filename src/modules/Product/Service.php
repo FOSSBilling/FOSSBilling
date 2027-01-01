@@ -29,10 +29,11 @@ use Box\Mod\Product\Repository\PromoRepository;
 use Box\Mod\Servicedomain\Entity\Tld;
 use Box\Mod\Staff\Entity\Admin;
 use Doctrine\ORM\QueryBuilder;
-use FOSSBilling\InjectionAwareInterface;
-use FOSSBilling\PaginationOptions;
-use FOSSBilling\Period;
-use FOSSBilling\Validation\NonNegativeIntegerValidator;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Container\InjectionAwareInterface;
+use FOSSBilling\Core\Pagination\Options;
+use FOSSBilling\Core\Period;
+use FOSSBilling\Core\Validation\NonNegativeIntegerValidator;
 
 class Service implements InjectionAwareInterface
 {
@@ -48,6 +49,20 @@ class Service implements InjectionAwareInterface
     final public const string SETUP_AFTER_ORDER = 'after_order';
     final public const string SETUP_AFTER_PAYMENT = 'after_payment';
     final public const string SETUP_MANUAL = 'manual';
+
+    final public const string STACKING_BEST_SINGLE = 'best_single';
+    final public const string STACKING_STACK_ALL = 'stack_all_eligible';
+    final public const string STACKING_PRIORITY_FIRST = 'priority_first';
+
+    /**
+     * Internal cart-item config key carrying a staff-set unit price override.
+     * Stamped server-side after prepareCartProductConfig() (like the cart
+     * family token) so it can never be smuggled in through a client request;
+     * addItem() strips any incoming value first. Honored for every product
+     * type except domains, which are always re-priced from the TLD table -
+     * matching the admin single-order flow.
+     */
+    final public const string PRICE_OVERRIDE_KEY = '__price_override';
 
     protected ?\Pimple\Container $di = null;
     protected ?ProductRepository $productRepository = null;
@@ -70,7 +85,7 @@ class Service implements InjectionAwareInterface
     {
         if ($this->promoRedemptionRepository === null) {
             if ($this->di === null) {
-                throw new \FOSSBilling\Exception('The dependency injection container has not been set.');
+                throw new \FOSSBilling\Core\Exception\BaseException('The dependency injection container has not been set.');
             }
 
             $this->promoRedemptionRepository = $this->di['em']->getRepository(PromoRedemption::class);
@@ -83,7 +98,7 @@ class Service implements InjectionAwareInterface
     {
         if ($this->promoRepository === null) {
             if ($this->di === null) {
-                throw new \FOSSBilling\Exception('The dependency injection container has not been set.');
+                throw new \FOSSBilling\Core\Exception\BaseException('The dependency injection container has not been set.');
             }
 
             $this->promoRepository = $this->di['em']->getRepository(Promo::class);
@@ -96,7 +111,7 @@ class Service implements InjectionAwareInterface
     {
         if ($this->productRepository === null) {
             if ($this->di === null) {
-                throw new \FOSSBilling\Exception('The dependency injection container has not been set.');
+                throw new \FOSSBilling\Core\Exception\BaseException('The dependency injection container has not been set.');
             }
 
             $this->productRepository = $this->di['em']->getRepository(Product::class);
@@ -109,7 +124,7 @@ class Service implements InjectionAwareInterface
     {
         if ($this->productCategoryRepository === null) {
             if ($this->di === null) {
-                throw new \FOSSBilling\Exception('The dependency injection container has not been set.');
+                throw new \FOSSBilling\Core\Exception\BaseException('The dependency injection container has not been set.');
             }
 
             $this->productCategoryRepository = $this->di['em']->getRepository(ProductCategory::class);
@@ -122,7 +137,7 @@ class Service implements InjectionAwareInterface
     {
         if ($this->productPaymentRepository === null) {
             if ($this->di === null) {
-                throw new \FOSSBilling\Exception('The dependency injection container has not been set.');
+                throw new \FOSSBilling\Core\Exception\BaseException('The dependency injection container has not been set.');
             }
 
             $this->productPaymentRepository = $this->di['em']->getRepository(ProductPayment::class);
@@ -164,7 +179,7 @@ class Service implements InjectionAwareInterface
 
     public function toApiArray(Product $model, $deep = true, $identity = null): array
     {
-        $config = json_decode($model->getConfig() ?? '', true) ?? [];
+        $config = $model->getConfig() ?? [];
         $pricing = $this->getProductPricingArray($model);
         $starting_from = $this->getStartingFromPrice($model);
         $isAdmin = $identity instanceof Admin;
@@ -180,7 +195,7 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'priority' => $model->getPriority(),
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
             'addons' => $addons,
 
             'price_starting_from' => $starting_from,
@@ -191,11 +206,14 @@ class Service implements InjectionAwareInterface
 
             // Exposed publicly so the order form can be fetched during guest checkout.
             'form_id' => $model->getFormId(),
+
+            // Exposed publicly so the XML sitemap can render accurate <lastmod>
+            // values without falling back to the current date.
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
         ];
 
         if ($isAdmin) {
-            $result['created_at'] = $this->formatDateTimeValue($model->getCreatedAt());
-            $result['updated_at'] = $this->formatDateTimeValue($model->getUpdatedAt());
             $result['suspension_grace_days'] = $model->getSuspensionGraceDays();
             $result['addons'] = $addons;
             $result['quantity_in_stock'] = $model->getQuantityInStock();
@@ -227,6 +245,15 @@ class Service implements InjectionAwareInterface
         ];
 
         return array_intersect_key($config, array_flip($publicConfigKeys));
+    }
+
+    /**
+     * Serializes a product config for API output, encoding an empty config
+     * as a JSON object (`{}`) instead of an array (`[]`).
+     */
+    private function formatConfigForApi(array $config): array|object
+    {
+        return $config === [] ? (object) $config : $config;
     }
 
     private function getPublicPricing(array $pricing): array
@@ -286,7 +313,7 @@ class Service implements InjectionAwareInterface
 
     public function validateSelectedAddonsForProduct(Product $product, array $addons): void
     {
-        $validAddons = json_decode($product->getAddons() ?? '', true);
+        $validAddons = $product->getAddons();
         if (empty($validAddons)) {
             $validAddons = [];
         }
@@ -298,7 +325,12 @@ class Service implements InjectionAwareInterface
 
             $addon = $this->getAddonById((int) $addonId);
             if (!$addon instanceof Product || $addon->getStatus() !== 'enabled' || !in_array((int) $addonId, $validAddons)) {
-                throw new \FOSSBilling\InformationException('One or more of your selected add-ons are invalid for the associated product.');
+                throw new \FOSSBilling\Core\Exception\InformationException('One or more of your selected add-ons are invalid for the associated product.');
+            }
+
+            $requestedQuantity = max(1, (int) ($properties['quantity'] ?? 1));
+            if ($requestedQuantity > 1 && !$addon->isAllowQuantitySelect()) {
+                throw new \FOSSBilling\Core\Exception\InformationException('One or more of your selected add-ons are invalid for the associated product.');
             }
         }
     }
@@ -307,11 +339,18 @@ class Service implements InjectionAwareInterface
     {
         $service = $this->getProductModuleService($product);
 
-        // Strip client-supplied keys the product-type service hasn't declared
-        // as client-settable, preventing mass-assignment of admin-controlled
-        // fields (e.g. hosting_plan_id, server_id) via the cart/add_item endpoint.
+        // Strip client-supplied keys the product-type service hasn't declared as
+        // client-settable and that aren't order-form fields, preventing
+        // mass-assignment of admin-controlled fields (e.g. hosting_plan_id,
+        // server_id) via the cart/add_item endpoint. Order-form fields also
+        // cannot reopen admin-controlled product config keys, including
+        // service-read keys that are absent from the stored product config.
         if (method_exists($service, 'clientSettableConfigKeys')) {
-            $config = $this->stripUnauthorizedConfigKeys($config, $service->clientSettableConfigKeys());
+            $allowedKeys = array_merge(
+                $service->clientSettableConfigKeys(),
+                array_diff($this->getOrderFormFieldNames($product), $this->getAdminControlledConfigKeys($product, $service))
+            );
+            $config = $this->stripUnauthorizedConfigKeys($config, $allowedKeys);
         }
 
         if (method_exists($service, 'attachOrderConfig')) {
@@ -327,6 +366,113 @@ class Service implements InjectionAwareInterface
         }
 
         return $config;
+    }
+
+    /**
+     * Names of the fields of the order form attached to the product. Clients fill
+     * these in when ordering, so they are client-settable for any product type.
+     *
+     * @return list<string>
+     */
+    private function getOrderFormFieldNames(Product $product): array
+    {
+        return $this->getFormFieldNames($product->getFormId());
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getFormFieldNames(?int $formId): array
+    {
+        if (!$formId) {
+            return [];
+        }
+
+        try {
+            $form = $this->di['mod_service']('formbuilder')->getForm($formId);
+        } catch (\FOSSBilling\Core\Exception\InformationException) {
+            return [];
+        }
+
+        return array_values(array_filter(array_map(
+            fn (array $field): mixed => $field['name'] ?? null,
+            $form['fields'] ?? []
+        ), is_string(...)));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getAdminControlledConfigKeys(Product $product, object $service): array
+    {
+        $keys = array_map(strval(...), array_keys($product->getConfig() ?? []));
+        if (method_exists($service, 'adminControlledConfigKeys')) {
+            $keys = array_merge($keys, $service->adminControlledConfigKeys());
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * Reject an attached order form whose fields collide with admin-controlled
+     * product config keys, since those answers would be stripped at cart time.
+     *
+     * @throws \FOSSBilling\Core\Exception\InformationException
+     */
+    public function assertOrderFormFieldsCompatible(Product $product): void
+    {
+        $formId = $product->getFormId();
+        if (!$formId) {
+            return;
+        }
+
+        $conflicts = $this->findConflictingFormFieldNames($product, $this->getFormFieldNames((int) $formId));
+        if ($conflicts !== []) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Order form fields conflict with product configuration keys: :fields', [':fields' => implode(', ', $conflicts)]);
+        }
+    }
+
+    /**
+     * Reject a form field name that collides with an admin-controlled config
+     * key of any product currently using the form.
+     *
+     * @throws \FOSSBilling\Core\Exception\InformationException
+     */
+    public function assertFormFieldNameCompatible(int $formId, string $fieldName): void
+    {
+        $products = $this->getProductRepository()->findBy(['formId' => $formId]);
+
+        foreach ($products as $product) {
+            if (!$product instanceof Product) {
+                continue;
+            }
+
+            if ($this->findConflictingFormFieldNames($product, [$fieldName]) === []) {
+                continue;
+            }
+
+            throw new \FOSSBilling\Core\Exception\InformationException('Field name ":field" conflicts with a configuration key of product ":product".', [':field' => $fieldName, ':product' => (string) $product->getTitle()]);
+        }
+    }
+
+    /**
+     * @param list<string> $fieldNames
+     *
+     * @return list<string>
+     */
+    private function findConflictingFormFieldNames(Product $product, array $fieldNames, ?object $service = null): array
+    {
+        $type = $product->getType();
+        if ($type === null || $type === '') {
+            return [];
+        }
+
+        $service ??= $this->getProductModuleService($product);
+        if (!method_exists($service, 'clientSettableConfigKeys')) {
+            return [];
+        }
+
+        return array_values(array_intersect($fieldNames, $this->getAdminControlledConfigKeys($product, $service)));
     }
 
     /**
@@ -370,7 +516,7 @@ class Service implements InjectionAwareInterface
             return $this->toProductPaymentApiArray($productPayment);
         }
 
-        throw new \FOSSBilling\Exception('Product pricing could not be determined.');
+        throw new \FOSSBilling\Core\Exception\BaseException('Product pricing could not be determined.');
     }
 
     public function getProductUnit(Product $product): string
@@ -446,6 +592,8 @@ class Service implements InjectionAwareInterface
 
     public function updateProduct(Product $model, $data): bool
     {
+        $this->validateIconUrl($data['icon_url'] ?? $model->getIconUrl());
+
         if (array_key_exists('suspension_grace_days', $data)) {
             $graceDays = NonNegativeIntegerValidator::validate(
                 $data['suspension_grace_days'],
@@ -459,7 +607,7 @@ class Service implements InjectionAwareInterface
             $types = $this->getPaymentTypes();
 
             if (!isset($data['pricing']['type']) || !array_key_exists($data['pricing']['type'], $types)) {
-                throw new \FOSSBilling\InformationException('Pricing type is required');
+                throw new \FOSSBilling\Core\Exception\InformationException('Pricing type is required');
             }
             $productPayment = $this->requireProductPayment($model->getProductPayment());
             $this->applyPricingToProductPayment($productPayment, $data['pricing']);
@@ -467,9 +615,9 @@ class Service implements InjectionAwareInterface
         }
 
         if (isset($data['config']) && is_array($data['config'])) {
-            $current = json_decode($model->getConfig() ?? '', true) ?? [];
+            $current = $model->getConfig() ?? [];
             $c = array_merge($current, $data['config']);
-            $model->setConfig(json_encode($c));
+            $model->setConfig($c);
         }
 
         $form_id = $data['form_id'] ?? $model->getFormId();
@@ -491,7 +639,7 @@ class Service implements InjectionAwareInterface
             if (empty($upgrades)) {
                 $model->setUpgrades(null);
             } else {
-                $model->setUpgrades(json_encode($upgrades));
+                $model->setUpgrades($upgrades);
             }
         }
         if (is_array($data['addons'] ?? null)) {
@@ -499,7 +647,7 @@ class Service implements InjectionAwareInterface
             if (empty($addons)) {
                 $model->setAddons(null);
             } else {
-                $model->setAddons(json_encode($addons));
+                $model->setAddons($addons);
             }
         }
 
@@ -509,7 +657,9 @@ class Service implements InjectionAwareInterface
         $model->setQuantityInStock((int) ($data['quantity_in_stock'] ?? $model->getQuantityInStock()));
         $model->setDescription($data['description'] ?? $model->getDescription());
         $model->setPlugin($data['plugin'] ?? $model->getPlugin());
-        $model->setUpdatedAt(new \DateTime());
+        $model->setUpdatedAt(new \DateTimeImmutable());
+
+        $this->assertOrderFormFieldsCompatible($model);
 
         $this->di['em']->flush();
 
@@ -524,7 +674,7 @@ class Service implements InjectionAwareInterface
             $model = $this->getProductRepository()->find((int) $id);
             if ($model instanceof Product) {
                 $model->setPriority((int) $p);
-                $model->setUpdatedAt(new \DateTime());
+                $model->setUpdatedAt(new \DateTimeImmutable());
             }
         }
 
@@ -538,10 +688,10 @@ class Service implements InjectionAwareInterface
     public function updateConfig(Product $model, $data): bool
     {
         /* add new config value */
-        $config = json_decode($model->getConfig() ?? '', true) ?? [];
+        $config = $model->getConfig() ?? [];
 
         if (isset($data['config']) && is_array($data['config'])) {
-            $config = array_intersect_key((array) $config, $data['config']);
+            $config = array_intersect_key($config, $data['config']);
             foreach ($data['config'] as $key => $val) {
                 $config[$key] = $val;
                 if (isset($config[$key]) && empty($val) && !is_numeric($val)) {
@@ -559,8 +709,9 @@ class Service implements InjectionAwareInterface
             $config[$data['new_config_name']] = $data['new_config_value'];
         }
 
-        $model->setConfig(json_encode($config));
-        $model->setUpdatedAt(new \DateTime());
+        $model->setConfig($config);
+        $model->setUpdatedAt(new \DateTimeImmutable());
+        $this->assertOrderFormFieldsCompatible($model);
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated product #{model_id} configuration', ['model_id' => $model->getId()]);
@@ -578,6 +729,8 @@ class Service implements InjectionAwareInterface
 
     public function createAddon($title, $description = null, $setup = null, $status = null, $iconUrl = null): ?int
     {
+        $this->validateIconUrl($iconUrl);
+
         $productPayment = $this->createDefaultProductPayment();
 
         $slug = $this->generateUniqueProductSlug($title);
@@ -608,7 +761,7 @@ class Service implements InjectionAwareInterface
     {
         $orderService = $this->di['mod_service']('order');
         if ($orderService->productHasOrders($product)) {
-            throw new \FOSSBilling\InformationException('Cannot remove product which has active orders.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove product which has active orders.');
         }
         $id = $product->getId();
         $this->di['em']->remove($product);
@@ -622,7 +775,7 @@ class Service implements InjectionAwareInterface
     {
         return $this->di['pager']->paginateMappedQuery(
             $this->getProductSearchQueryBuilder($data),
-            PaginationOptions::fromArray($data),
+            Options::fromArray($data),
             fn (Product $product): array => $this->toApiArray($product, false, $identity),
         );
     }
@@ -635,12 +788,38 @@ class Service implements InjectionAwareInterface
         return $this->getProductCategoryRepository()->getPairs();
     }
 
-    public function updateCategory(ProductCategory $productCategory, $title = null, $description = null, $icon_url = null): bool
+    /**
+     * Category pairs for the public catalog: only categories that contain at
+     * least one enabled, visible, non-addon product.
+     *
+     * @return array<int, string|null>
+     */
+    public function getEnabledVisibleProductCategoryPairs(): array
     {
-        $productCategory
-            ->setTitle($title)
-            ->setIconUrl($icon_url)
-            ->setDescription($description);
+        return $this->getProductCategoryRepository()->getEnabledVisiblePairs();
+    }
+
+    public function updateCategory(ProductCategory $productCategory, $title = null, $description = null, $icon_url = null, $priority = null): bool
+    {
+        $this->validateIconUrl($icon_url);
+
+        // Only touch supplied fields so a priority-only update (or any partial
+        // API call) never erases the rest - matches updateProduct(), which
+        // falls back to current values for omitted fields. The admin form
+        // always submits every field, so clearing one still works via ''.
+        if ($title !== null) {
+            $productCategory->setTitle($title);
+        }
+        if ($icon_url !== null) {
+            $productCategory->setIconUrl($icon_url);
+        }
+        if ($description !== null) {
+            $productCategory->setDescription($description);
+        }
+        if ($priority !== null && $priority !== '') {
+            $productCategory->setPriority((int) $priority);
+        }
+        $productCategory->setUpdatedAt(new \DateTimeImmutable());
         $this->di['em']->flush();
 
         $this->di['logger']->info('Updated product category #{category_id}', ['category_id' => $productCategory->getId()]);
@@ -648,12 +827,48 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    public function createCategory($title, $description = null, $icon_url = null): ?int
+    public function updateCategoryPriority($data): bool
     {
+        // Validate everything up front so one bad value can't half-apply a
+        // reorder: non-integer input is rejected instead of casting to 0.
+        // The is_int/is_string guards come first because filter_var() would
+        // otherwise coerce booleans and floats (true and 1.0 both validate as 1).
+        $priorities = [];
+        foreach ($data['priority'] as $id => $p) {
+            if (!is_int($p) && (!is_string($p) || filter_var($p, FILTER_VALIDATE_INT) === false)) {
+                throw new \FOSSBilling\Core\Exception\InformationException('Priority must be an integer.');
+            }
+            $priorities[(int) $id] = (int) $p;
+        }
+
+        foreach ($priorities as $id => $p) {
+            $model = $this->getProductCategoryRepository()->find($id);
+            if ($model instanceof ProductCategory) {
+                $model->setPriority($p);
+                $model->setUpdatedAt(new \DateTimeImmutable());
+            }
+        }
+
+        $this->di['em']->flush();
+
+        $this->di['logger']->info('Changed product category priorities');
+
+        return true;
+    }
+
+    public function createCategory($title, $description = null, $icon_url = null, $priority = null): ?int
+    {
+        $this->validateIconUrl($icon_url);
+
+        if ($priority === null || $priority === '') {
+            $priority = $this->getProductCategoryRepository()->getMaxPriority() + 10;
+        }
+
         $model = (new ProductCategory())
             ->setTitle($title)
             ->setDescription($description)
-            ->setIconUrl($icon_url);
+            ->setIconUrl($icon_url)
+            ->setPriority((int) $priority);
         $this->di['em']->persist($model);
         $this->di['em']->flush();
         $id = $model->getId();
@@ -666,7 +881,7 @@ class Service implements InjectionAwareInterface
     public function removeProductCategory(ProductCategory $category): bool
     {
         if ($this->getProductRepository()->hasProductsInCategory((int) $category->getId())) {
-            throw new \FOSSBilling\InformationException('Cannot remove product category with products');
+            throw new \FOSSBilling\Core\Exception\InformationException('Cannot remove product category with products');
         }
         $id = $category->getId();
         $this->di['em']->remove($category);
@@ -709,8 +924,9 @@ class Service implements InjectionAwareInterface
             'title' => $model->getTitle(),
             'description' => $model->getDescription(),
             'icon_url' => $model->getIconUrl(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'priority' => $model->getPriority(),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'price_starting_from' => $min_price,
             'type' => $type,
             'products' => $products,
@@ -737,9 +953,29 @@ class Service implements InjectionAwareInterface
     {
         return $this->di['pager']->paginateMappedQuery(
             $this->getProductCategorySearchQueryBuilder($data),
-            PaginationOptions::fromArray($data),
+            Options::fromArray($data),
             fn (ProductCategory $category): array => $this->toProductCategoryApiArray($category, true, $identity),
         );
+    }
+
+    /**
+     * Lean id/title/priority rows for the admin category table, ordered by
+     * priority. Deliberately not paginated and without product details - every
+     * category must be visible for bulk reordering, and the table only needs
+     * these three fields. Use toProductCategoryApiArray()/category_get for
+     * full category details.
+     *
+     * @return list<array{id: int|null, title: string|null, priority: int|null}>
+     */
+    public function getAdminCategoryList(array $data = []): array
+    {
+        $categories = $this->getProductCategoryRepository()->getAdminSearchQueryBuilder($data)->getQuery()->getResult();
+
+        return array_map(static fn (ProductCategory $category): array => [
+            'id' => $category->getId(),
+            'title' => $category->getTitle(),
+            'priority' => $category->getPriority(),
+        ], $categories);
     }
 
     public function getStartingFromPrice(Product $model)
@@ -761,7 +997,7 @@ class Service implements InjectionAwareInterface
      */
     public function getUpgradablePairs(Product $model): array
     {
-        $ids = json_decode($model->getUpgrades() ?? '', true);
+        $ids = $model->getUpgrades();
         $pids = $this->getProductTitlesByIds($ids);
         unset($pids[$model->getId()]);
 
@@ -795,7 +1031,7 @@ class Service implements InjectionAwareInterface
 
         $upgrade = $this->findProductById($upgradeProductId);
 
-        throw new \FOSSBilling\InformationException('Sorry, but ":product" is not allowed to be upgraded to ":upgrade"', [':product' => $product->getTitle() ?? 'unknown', ':upgrade' => $upgrade->getTitle() ?? 'unknown']);
+        throw new \FOSSBilling\Core\Exception\InformationException('Sorry, but ":product" is not allowed to be upgraded to ":upgrade"', [':product' => $product->getTitle() ?? 'unknown', ':upgrade' => $upgrade->getTitle() ?? 'unknown']);
     }
 
     /**
@@ -834,7 +1070,7 @@ class Service implements InjectionAwareInterface
     {
         $category = $this->getProductCategoryRepository()->findById($id);
         if (!$category instanceof ProductCategory) {
-            throw new \FOSSBilling\InformationException('Category not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Category not found');
         }
 
         return $category;
@@ -927,10 +1163,11 @@ class Service implements InjectionAwareInterface
                 $this->di['validator']->checkRequiredParamsForArray($required, $addonConfig);
 
                 if (!$this->isProductPeriodEnabled($addon, (string) $addonConfig['period'])) {
-                    throw new \FOSSBilling\InformationException('Selected billing period is invalid for the selected add-on');
+                    throw new \FOSSBilling\Core\Exception\InformationException('Selected billing period is invalid for the selected add-on');
                 }
             }
 
+            $addonConfig['quantity'] = $addon->isAllowQuantitySelect() ? max(1, (int) ($addonConfig['quantity'] ?? 1)) : 1;
             $addonConfig['parent_id'] = $parentProduct->getId();
             $selectedAddons[] = [
                 'product' => $addon,
@@ -969,11 +1206,11 @@ class Service implements InjectionAwareInterface
         $updated = $this->getProductRepository()->decrementStockIfAvailable(
             (int) $resolvedProduct->getId(),
             $quantity,
-            new \DateTime()
+            new \DateTimeImmutable()
         );
 
         if ($updated === 0) {
-            throw new \FOSSBilling\InformationException('Product :id is out of stock.', [':id' => $resolvedProduct->getId()], 831);
+            throw new \FOSSBilling\Core\Exception\InformationException('Product :id is out of stock.', [':id' => $resolvedProduct->getId()], 831);
         }
 
         // The statement above bypassed the entity, so bring the in-memory copy back in line.
@@ -1037,7 +1274,7 @@ class Service implements InjectionAwareInterface
                 return;
             }
 
-            $this->getProductRepository()->incrementStock($productId, $quantity, new \DateTime());
+            $this->getProductRepository()->incrementStock($productId, $quantity, new \DateTimeImmutable());
 
             $resolvedProduct = $this->getProductRepository()->find($productId);
             if ($resolvedProduct instanceof Product) {
@@ -1064,12 +1301,12 @@ class Service implements InjectionAwareInterface
 
     private function getPeriods(Promo $model): array
     {
-        return $this->decodePromoSelection($this->getPromoSourceArray($model)['periods'] ?? null);
+        return $this->getPromoSourceArray($model)['periods'] ?? [];
     }
 
     private function getProducts(Promo $model): array
     {
-        return $this->decodePromoSelection($this->getPromoSourceArray($model)['products'] ?? null);
+        return $this->getPromoSourceArray($model)['products'] ?? [];
     }
 
     /**
@@ -1091,7 +1328,7 @@ class Service implements InjectionAwareInterface
      */
     public function getProductAddons(Product $model, bool $includeUnavailable = false): array
     {
-        $ids = $this->normalizeProductIds(json_decode($model->getAddons() ?? '', true) ?? []);
+        $ids = $this->normalizeProductIds($model->getAddons() ?? []);
 
         if ($ids === []) {
             return [];
@@ -1135,9 +1372,9 @@ class Service implements InjectionAwareInterface
         return $this->getCartProductTitle($this->findProductById($productId), $config);
     }
 
-    public function getProductDiscountById(int $productId, Promo $promo, ?array $config = null)
+    public function getProductDiscountById(int $productId, Promo $promo, ?array $config = null, bool $allowPriceOverride = false)
     {
-        return $this->getProductDiscount($this->findProductById($productId), $promo, $config);
+        return $this->getProductDiscount($this->findProductById($productId), $promo, $config, $allowPriceOverride);
     }
 
     /**
@@ -1153,13 +1390,13 @@ class Service implements InjectionAwareInterface
      *   config: array
      * }
      */
-    public function getCartProductViewData(CartProduct $item): array
+    public function getCartProductViewData(CartProduct $item, bool $allowPriceOverride = false): array
     {
         $productId = $item->getProductId();
         $configValue = $item->getConfig();
         $product = $this->findProductById((int) $productId);
-        $config = json_decode($configValue ?? '', true) ?? [];
-        $line = $this->getProductOrderLineConfig($product, $config);
+        $config = $configValue ?? [];
+        $line = $this->getProductOrderLineConfig($product, $config, $allowPriceOverride);
 
         return [
             'product_id' => (int) $product->getId(),
@@ -1198,7 +1435,7 @@ class Service implements InjectionAwareInterface
     {
         $productPayment = $this->requireProductPayment($model->getProductPayment());
         $pricing = $this->toProductPaymentApiArray($productPayment);
-        $config = json_decode($model->getConfig() ?? '', true) ?? [];
+        $config = $model->getConfig() ?? [];
 
         $result = [
             'id' => $model->getId(),
@@ -1209,12 +1446,12 @@ class Service implements InjectionAwareInterface
             'unit' => $this->getProductUnit($model),
             'plugin' => $model->getPlugin(),
             'allow_quantity_select' => $model->isAllowQuantitySelect(),
-            'created_at' => $this->formatDateTimeValue($model->getCreatedAt()),
-            'updated_at' => $this->formatDateTimeValue($model->getUpdatedAt()),
+            'created_at' => DateTimeFormat::format($model->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($model->getUpdatedAt()),
             'icon_url' => $model->getIconUrl(),
 
             'pricing' => $isAdmin ? $pricing : $this->getPublicPricing($pricing),
-            'config' => $isAdmin ? $config : $this->getPublicConfig($config),
+            'config' => $this->formatConfigForApi($isAdmin ? $config : $this->getPublicConfig($config)),
         ];
 
         if (!$isAdmin) {
@@ -1232,10 +1469,10 @@ class Service implements InjectionAwareInterface
         return $this->getPromoRepository()->getSearchQueryBuilder($data);
     }
 
-    public function createPromo($code, $type, $value, $products, $periods, $clientGroups, $data): int
+    public function createPromo($code, $type, $value, $products, $periods, $clientGroups, $requiresProducts, $data): int
     {
         if ($this->getPromoRepository()->findOneBy(['code' => $code]) instanceof Promo) {
-            throw new \FOSSBilling\InformationException('This promotion code already exists.');
+            throw new \FOSSBilling\Core\Exception\InformationException('This promotion code already exists.');
         }
 
         $promo = new Promo();
@@ -1247,6 +1484,7 @@ class Service implements InjectionAwareInterface
             'products' => $products,
             'periods' => $periods,
             'client_groups' => $clientGroups,
+            'requires_products' => $requiresProducts,
         ]);
 
         $this->di['em']->persist($promo);
@@ -1272,9 +1510,13 @@ class Service implements InjectionAwareInterface
             ->setRecurring($model->isRecurring())
             ->setUsed(0)
             ->setMaxUses($model->getMaxUses())
+            ->setAutoApply($model->isAutoApply())
+            ->setPriority($model->getPriority())
+            ->setStackable($model->isStackable())
             ->setProducts($model->getProducts())
             ->setPeriods($model->getPeriods())
             ->setClientGroups($model->getClientGroups())
+            ->setRequiresProducts($model->getRequiresProducts())
             ->setStartAt($model->getStartAt() !== null ? clone $model->getStartAt() : null)
             ->setEndAt($model->getEndAt() !== null ? clone $model->getEndAt() : null);
 
@@ -1296,7 +1538,7 @@ class Service implements InjectionAwareInterface
     {
         $promo = $this->getPromoRepository()->find($id);
         if (!$promo instanceof Promo) {
-            throw new \FOSSBilling\InformationException('Promo not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Promo not found');
         }
 
         return $promo;
@@ -1330,7 +1572,7 @@ class Service implements InjectionAwareInterface
     public function isPromoAvailableForClientGroup(Promo $promo, ?Client $client = null): bool
     {
         $promoData = $this->getPromoSourceArray($promo);
-        $clientGroups = $this->decodePromoSelection($promoData['client_groups'] ?? null);
+        $clientGroups = ($promoData['client_groups'] ?? []);
 
         if (empty($clientGroups)) {
             return true;
@@ -1348,12 +1590,18 @@ class Service implements InjectionAwareInterface
             return false;
         }
 
-        $clientGroupId = $client->getClientGroup()?->getId();
-        if ($clientGroupId === null) {
+        $groupIds = $client->getGroupIds();
+        if ($groupIds === []) {
             return false;
         }
 
-        return in_array($clientGroupId, $clientGroups);
+        foreach ($groupIds as $groupId) {
+            if (in_array($groupId, $clientGroups)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function canClientUsePromo(Client $client, Promo $promo): bool
@@ -1375,7 +1623,7 @@ class Service implements InjectionAwareInterface
         $promoId = (int) ($this->getPromoSourceArray($promo)['id'] ?? 0);
         $affectedRows = $this->getPromoRepository()->incrementUsageIfAvailable($promoId, new \DateTimeImmutable());
         if ($affectedRows === 0) {
-            throw new \FOSSBilling\InformationException('This promo code has reached its maximum number of uses.');
+            throw new \FOSSBilling\Core\Exception\InformationException('This promo code has reached its maximum number of uses.');
         }
     }
 
@@ -1445,6 +1693,87 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Multi-promo variant of createCheckoutPromoRedemptions().
+     *
+     * @param list<Promo>                   $promos                   promos applied to every order in $orders
+     * @param list<Order>                   $orders
+     * @param array<int, array<int, float>> $discountsByOrderAndPromo optional per-order, per-promo discount
+     *                                                                amounts ([orderId => [promoId => amount]]).
+     *                                                                Falls back to the order total discount for
+     *                                                                single-promo calls, matching the legacy behavior.
+     */
+    public function createCheckoutPromoRedemptionsForPromos(
+        array $promos,
+        Client $client,
+        array $orders,
+        ?Invoice $invoice,
+        string $status,
+        array $discountsByOrderAndPromo = [],
+    ): void {
+        if ($promos === [] || $orders === []) {
+            return;
+        }
+
+        $singlePromo = count($promos) === 1;
+        foreach ($orders as $order) {
+            $orderId = (int) $order->getId();
+            $currency = $order->getCurrency();
+            $createdAt = $order->getCreatedAt()?->format('Y-m-d H:i:s');
+
+            foreach ($promos as $promo) {
+                $promoId = (int) $promo->getId();
+                $discount = $discountsByOrderAndPromo[$orderId][$promoId]
+                    ?? ($singlePromo && $order->getDiscount() !== null ? (float) $order->getDiscount() : 0.0);
+
+                $redemption = $this->newPromoRedemption(
+                    $promo,
+                    $client,
+                    $order,
+                    $invoice,
+                    PromoRedemption::PHASE_CHECKOUT,
+                    $discount,
+                    $currency,
+                    $createdAt,
+                    $status,
+                );
+
+                $this->di['em']->persist($redemption);
+            }
+        }
+
+        $this->di['em']->flush();
+    }
+
+    /**
+     * Reserve usage counters for several promos against one order.
+     *
+     * The order keeps the highest-value promo as its primary promo_id for
+     * backward compatibility (renewal lookups, reporting); every promo gets
+     * its own checkout redemption row. promo_recurring follows the primary
+     * promo only, so a one-time primary never renews just because a stacked
+     * promo is recurring - stacked recurring promos carry forward through
+     * their own checkout redemptions instead.
+     *
+     * @param list<Promo> $promos value-ordered, highest first
+     */
+    public function reservePromosForOrder(array $promos, Order $order): void
+    {
+        if ($promos === []) {
+            return;
+        }
+
+        foreach ($promos as $promo) {
+            $this->usePromo($promo);
+        }
+
+        $primary = $promos[0];
+        $order->setPromoId((int) $primary->getId());
+        $order->setPromoRecurring($primary->isRecurring());
+        $order->setPromoUsed(1);
+        $this->di['em']->persist($order);
+    }
+
+    /**
      * Release promo reservations left behind by a failed checkout.
      *
      * A normal checkout runs through the shared Doctrine transaction, so a
@@ -1492,6 +1821,246 @@ class Service implements InjectionAwareInterface
         });
     }
 
+    public function getPromoStackingMode(): string
+    {
+        try {
+            $mode = $this->di['mod_service']('system')->getParamValue('promo_stacking_mode', self::STACKING_BEST_SINGLE);
+        } catch (\Exception) {
+            return self::STACKING_BEST_SINGLE;
+        }
+
+        return match ($mode) {
+            self::STACKING_STACK_ALL,
+            self::STACKING_PRIORITY_FIRST => $mode,
+            default => self::STACKING_BEST_SINGLE,
+        };
+    }
+
+    /**
+     * Find automatic promotions eligible for the given client and product lines.
+     *
+     * @param list<array{product: Product, config?: array}> $lines product lines to test applicability against
+     *
+     * @return list<array{promo: Promo, discount: float}> eligible promos with their total discount
+     *                                                    across all applicable lines (base currency)
+     */
+    public function findEligibleAutoPromos(Client $client, array $lines, bool $allowPriceOverride = false): array
+    {
+        if ($lines === []) {
+            return [];
+        }
+
+        $eligible = [];
+        foreach ($this->getPromoRepository()->findAutoApplyPromos() as $promo) {
+            if (!$this->promoCanBeApplied($promo)) {
+                continue;
+            }
+
+            if (!$this->isPromoAvailableForClientGroup($promo, $client)) {
+                continue;
+            }
+
+            if (!$this->canClientUsePromo($client, $promo)) {
+                continue;
+            }
+
+            if (!$this->isPromoCartConditionMet($promo, $lines)) {
+                continue;
+            }
+
+            $discount = 0.0;
+            foreach ($lines as $line) {
+                $product = $line['product'];
+                $config = $line['config'] ?? [];
+                if (!$this->isPromoApplicableToProduct($promo, $product, $config)) {
+                    continue;
+                }
+
+                $discount += (float) $this->getProductDiscount($product, $promo, $config, $allowPriceOverride);
+            }
+
+            if ($discount <= 0) {
+                continue;
+            }
+
+            $eligible[] = ['promo' => $promo, 'discount' => $discount];
+        }
+
+        return $eligible;
+    }
+
+    /**
+     * Narrow eligible automatic promos down to the ones that actually apply,
+     * according to the configured stacking mode.
+     *
+     * @param list<array{promo: Promo, discount: float}> $eligible
+     *
+     * @return list<Promo>
+     */
+    public function resolvePromosToApply(array $eligible): array
+    {
+        if ($eligible === []) {
+            return [];
+        }
+
+        usort($eligible, static fn (array $a, array $b): int => $b['promo']->getPriority() <=> $a['promo']->getPriority()
+            ?: $b['discount'] <=> $a['discount']);
+
+        $mode = $this->getPromoStackingMode();
+
+        if ($mode === self::STACKING_PRIORITY_FIRST) {
+            return [$eligible[0]['promo']];
+        }
+
+        if ($mode === self::STACKING_BEST_SINGLE) {
+            $best = $eligible[0];
+            foreach ($eligible as $candidate) {
+                if ($candidate['discount'] > $best['discount']) {
+                    $best = $candidate;
+                }
+            }
+
+            return [$best['promo']];
+        }
+
+        // STACKING_STACK_ALL: every stackable promo applies, plus at most one
+        // non-stackable promo (the most valuable one).
+        $result = [];
+        $bestNonStackable = null;
+        foreach ($eligible as $candidate) {
+            if ($candidate['promo']->isStackable()) {
+                $result[] = $candidate['promo'];
+
+                continue;
+            }
+
+            if ($bestNonStackable === null || $candidate['discount'] > $bestNonStackable['discount']) {
+                $bestNonStackable = $candidate;
+            }
+        }
+
+        if ($bestNonStackable !== null) {
+            $result[] = $bestNonStackable['promo'];
+        }
+
+        // Highest-value promo first so it becomes the order's primary promo.
+        $discounts = [];
+        foreach ($eligible as $candidate) {
+            $discounts[(int) $candidate['promo']->getId()] = $candidate['discount'];
+        }
+
+        usort($result, static fn (Promo $a, Promo $b): int => ($discounts[(int) $b->getId()] ?? 0.0) <=> ($discounts[(int) $a->getId()] ?? 0.0));
+
+        return $result;
+    }
+
+    /**
+     * Convenience wrapper: eligible automatic promos narrowed by stacking mode.
+     *
+     * @param list<array{product: Product, config?: array}> $lines
+     *
+     * @return list<Promo>
+     */
+    public function resolveAutoPromosForLines(Client $client, array $lines, bool $allowPriceOverride = false): array
+    {
+        return $this->resolvePromosToApply($this->findEligibleAutoPromos($client, $lines, $allowPriceOverride));
+    }
+
+    /**
+     * Resolve an admin-supplied promo reference (code wins over id).
+     *
+     * Returns null when neither is given. Throws when a given reference does
+     * not resolve to a usable promo.
+     */
+    public function resolvePromoReference(?string $code, ?int $id): ?Promo
+    {
+        if ($code !== null && trim($code) !== '') {
+            $promo = $this->findActivePromoByCode(trim($code));
+            if (!$promo instanceof Promo) {
+                throw new \FOSSBilling\Core\Exception\InformationException('The promo code has expired or does not exist');
+            }
+
+            return $promo;
+        }
+
+        if ($id !== null && $id > 0) {
+            $promo = $this->findPromoById($id);
+            if (!$this->promoCanBeApplied($promo)) {
+                throw new \FOSSBilling\Core\Exception\InformationException('The promo code has expired or does not exist');
+            }
+
+            return $promo;
+        }
+
+        return null;
+    }
+
+    /**
+     * Release reserved checkout redemptions for one promo on one order (used
+     * when an admin removes a promo from an unpaid invoice). Only reserved
+     * rows are eligible; usage counters are decremented accordingly.
+     *
+     * @return int number of released redemptions
+     */
+    public function releaseCheckoutPromoRedemptions(Order $order, Promo $promo, string $reason, ?Invoice $invoice = null): int
+    {
+        $criteria = [
+            'clientOrderId' => (int) $order->getId(),
+            'promo' => $promo,
+            'phase' => PromoRedemption::PHASE_CHECKOUT,
+            'status' => PromoRedemption::STATUS_RESERVED,
+        ];
+        if ($invoice instanceof Invoice) {
+            $criteria['invoiceId'] = (int) $invoice->getId();
+        }
+
+        $redemptions = $this->getPromoRedemptionRepository()->findBy($criteria);
+        if ($redemptions === []) {
+            return 0;
+        }
+
+        $count = count($redemptions);
+        $this->releasePromoRedemptions($redemptions, $reason);
+
+        return $count;
+    }
+
+    /**
+     * Recurring promos previously applied to an order at checkout, excluding
+     * the order's primary promo.
+     *
+     * @return list<Promo>
+     */
+    public function findCommittedCheckoutPromosForOrder(Order $order, ?int $excludePromoId = null): array
+    {
+        $redemptions = $this->getPromoRedemptionRepository()->findBy([
+            'clientOrderId' => (int) $order->getId(),
+            'phase' => PromoRedemption::PHASE_CHECKOUT,
+            'status' => PromoRedemption::STATUS_COMMITTED,
+        ]);
+
+        $promos = [];
+        foreach ($redemptions as $redemption) {
+            $promo = $redemption->getPromo();
+            if (!$promo instanceof Promo) {
+                continue;
+            }
+
+            $promoId = (int) $promo->getId();
+            if ($excludePromoId !== null && $promoId === $excludePromoId) {
+                continue;
+            }
+
+            if (!$promo->isRecurring()) {
+                continue;
+            }
+
+            $promos[$promoId] = $promo;
+        }
+
+        return array_values($promos);
+    }
+
     /**
      * @return array{
      *     promo: Promo,
@@ -1502,6 +2071,86 @@ class Service implements InjectionAwareInterface
      */
     public function getRenewalPromoAdjustment(Order $order, float $price, float $quantity): ?array
     {
+        return $this->getRenewalPromoAdjustments($order, $price, $quantity)[0] ?? null;
+    }
+
+    /**
+     * Renewal adjustments for the order's primary promo plus any additional
+     * recurring promos stacked onto it at checkout. The total is capped at the
+     * order total.
+     *
+     * @return list<array{
+     *     promo: Promo,
+     *     discount_amount: float,
+     *     title: string,
+     *     currency: string
+     * }>
+     */
+    public function getRenewalPromoAdjustments(Order $order, float $price, float $quantity): array
+    {
+        $orderTotal = $price * $quantity;
+        if ($orderTotal <= 0) {
+            return [];
+        }
+
+        // Additional stacked promos are valued first so the primary promo can
+        // be charged with the remainder of the historical order discount.
+        // Gated on the primary promo id alone (not promo_recurring): a
+        // one-time primary must not renew itself, but recurring promos
+        // stacked beside it still carry forward through their own checkout
+        // redemptions. Orders without a primary promo cannot have stacked
+        // promos (applying promos always records a primary), so skip the
+        // lookup entirely then.
+        $additionalAmounts = [];
+        $additionalPromos = $order->getPromoId() !== null
+            ? $this->findCommittedCheckoutPromosForOrder($order, $order->getPromoId())
+            : [];
+        foreach ($additionalPromos as $promo) {
+            $discountAmount = $this->getRecurringPromoDiscountForOrder($order, $promo);
+            if ($discountAmount !== null && $discountAmount > 0) {
+                $additionalAmounts[(int) $promo->getId()] = ['promo' => $promo, 'discount' => $discountAmount];
+            }
+        }
+
+        $adjustments = [];
+        $allocated = 0.0;
+
+        $primary = $this->getPrimaryRenewalPromoAdjustment($order, $price, $quantity, array_sum(array_column($additionalAmounts, 'discount')));
+        if ($primary !== null) {
+            $adjustments[] = $primary;
+            $allocated += $primary['discount_amount'];
+        }
+
+        foreach ($additionalAmounts as $entry) {
+            $remaining = $orderTotal - $allocated;
+            if ($remaining <= 0) {
+                break;
+            }
+
+            $discountAmount = min($entry['discount'], $remaining);
+            $allocated += $discountAmount;
+
+            $adjustments[] = [
+                'promo' => $entry['promo'],
+                'discount_amount' => $discountAmount,
+                'title' => $this->getPromoDiscountTitle($entry['promo'], $order->getCurrency() ?? ''),
+                'currency' => $order->getCurrency() ?? '',
+            ];
+        }
+
+        return $adjustments;
+    }
+
+    /**
+     * @return array{
+     *     promo: Promo,
+     *     discount_amount: float,
+     *     title: string,
+     *     currency: string
+     * }|null
+     */
+    private function getPrimaryRenewalPromoAdjustment(Order $order, float $price, float $quantity, float $stackedDiscount): ?array
+    {
         $promoRecurring = $order->isPromoRecurring();
         $promoId = $order->getPromoId();
         if (!$promoRecurring || !$promoId) {
@@ -1509,30 +2158,35 @@ class Service implements InjectionAwareInterface
         }
 
         $productId = $order->getProductId();
-        $discountAmount = (float) ($order->getDiscount() ?? 0);
         $currency = $order->getCurrency() ?? '';
         $product = $this->findProductById((int) $productId);
 
         if ($product->getType() !== self::DOMAIN) {
             try {
                 $promo = $this->findPromoById((int) $promoId);
-            } catch (\FOSSBilling\Exception) {
+            } catch (\FOSSBilling\Core\Exception\BaseException) {
                 return null;
             }
         } else {
             $promo = $this->findPromoById((int) $promoId);
         }
 
-        if ($product->getType() === self::DOMAIN) {
-            $configValue = $order->getConfig();
-            $config = json_decode($configValue ?? '', true) ?? [];
+        if ($product->getType() !== self::DOMAIN) {
+            // Stacked orders store their combined discount on the order, but
+            // each promo's own checkout share is recorded separately.
+            $discountAmount = $this->getRecurringPromoDiscountForOrder($order, $promo);
+            // Preserve renewal behavior for orders created before
+            // per-promo redemption amounts were recorded.
+            $discountAmount ??= max(0.0, (float) ($order->getDiscount() ?? 0) - $stackedDiscount);
+        } else {
+            $config = $this->getDomainRenewalConfig($order);
             $discountAmount = $this->getRenewalProductDiscount($product, $promo, $config);
 
             $currencyService = $this->di['mod_service']('Currency');
             $currencyRepository = $currencyService->getCurrencyRepository();
             $rate = $currencyRepository->getRateByCode($currency);
             if ($rate === null) {
-                throw new \FOSSBilling\Exception("Currency conversion rate cannot be determined for code {$currency}");
+                throw new \FOSSBilling\Core\Exception\BaseException("Currency conversion rate cannot be determined for code {$currency}");
             }
 
             $discountAmount *= $rate;
@@ -1552,6 +2206,47 @@ class Service implements InjectionAwareInterface
         ];
     }
 
+    /**
+     * Renewal discount for one specific recurring promo on an order.
+     *
+     * Non-domain products reuse the promo's recorded checkout amount so
+     * admin price overrides are respected; domain products are repriced from
+     * current registrar data, matching the primary-promo behavior.
+     */
+    private function getRecurringPromoDiscountForOrder(Order $order, Promo $promo): ?float
+    {
+        $product = $this->findProductById((int) $order->getProductId());
+        $currency = $order->getCurrency() ?? '';
+
+        if ($product->getType() === self::DOMAIN) {
+            $config = $this->getDomainRenewalConfig($order);
+            $discountAmount = $this->getRenewalProductDiscount($product, $promo, $config);
+
+            $currencyService = $this->di['mod_service']('Currency');
+            $currencyRepository = $currencyService->getCurrencyRepository();
+            $rate = $currencyRepository->getRateByCode($currency);
+            if ($rate === null) {
+                throw new \FOSSBilling\Core\Exception\BaseException("Currency conversion rate cannot be determined for code {$currency}");
+            }
+
+            return $discountAmount * $rate;
+        }
+
+        $redemptions = $this->getPromoRedemptionRepository()->findBy([
+            'clientOrderId' => (int) $order->getId(),
+            'promo' => $promo,
+            'phase' => PromoRedemption::PHASE_CHECKOUT,
+            'status' => PromoRedemption::STATUS_COMMITTED,
+        ]);
+
+        $discountAmount = 0.0;
+        foreach ($redemptions as $redemption) {
+            $discountAmount += (float) ($redemption->getDiscountAmount() ?? 0);
+        }
+
+        return $redemptions === [] ? null : $discountAmount;
+    }
+
     public function toPromoApiArray(Promo $model, $deep = false, $identity = null)
     {
         return $this->enrichPromoApiArray($this->getPromoApiSourceArray($model), $deep, $identity);
@@ -1559,16 +2254,27 @@ class Service implements InjectionAwareInterface
 
     public function enrichPromoApiArray(array $result, $deep = false, $identity = null): array
     {
-        $products = !empty($result['products']) ? $this->getProductTitlesByIds($this->decodePromoSelection($result['products'])) : null;
-        $clientGroups = !empty($result['client_groups']) ? $this->di['tools']->getPairsForTableByIds('client_group', $this->decodePromoSelection($result['client_groups'])) : null;
+        $products = !empty($result['products']) ? $this->getProductTitlesByIds($result['products']) : null;
+        $requiredProducts = !empty($result['requires_products']) ? $this->getProductTitlesByIds($result['requires_products']) : null;
+        $clientGroups = null;
+        if (!empty($result['client_groups'])) {
+            if ($this->di === null) {
+                throw new \FOSSBilling\Core\Exception\BaseException('The dependency injection container has not been set.');
+            }
+            $arr = new \FOSSBilling\Core\Utils\Arr();
+            $arr->setDi($this->di);
+            $clientGroups = $arr->getPairsForTableByIds('client_group', $result['client_groups']);
+        }
         $usageStats = $deep ? $this->getPromoUsageStatsByValues((int) $result['id'], (int) ($result['used'] ?? 0), isset($result['maxuses']) ? (int) $result['maxuses'] : null) : null;
         $redemptionCount = $usageStats['recorded_applications'] ?? $this->getPromoRedemptionCountById((int) $result['id']);
 
         $result['applies_to'] = $products;
+        $result['requires'] = $requiredProducts;
         $result['cgroups'] = $clientGroups;
-        $result['products'] = $this->decodePromoSelection($result['products'] ?? null);
-        $result['periods'] = $this->decodePromoSelection($result['periods'] ?? null);
-        $result['client_groups'] = $this->decodePromoSelection($result['client_groups'] ?? null);
+        $result['products'] ??= [];
+        $result['requires_products'] ??= [];
+        $result['periods'] ??= [];
+        $result['client_groups'] ??= [];
         $result['redemption_count'] = $redemptionCount;
         $result['can_be_deleted'] = !$this->hasPromoRedemptionHistoryById((int) $result['id'], $redemptionCount);
         if ($usageStats !== null) {
@@ -1609,9 +2315,19 @@ class Service implements InjectionAwareInterface
         if (!empty($result['invoice_id'])) {
             $invoice = $this->getPromoRedemptionRepository()->findInvoiceSummary((int) $result['invoice_id']);
 
+            // serie_nr is not a stored column; it is the invoice serie followed
+            // by the zero-padded number, matching how the Invoice module builds it.
+            $serieNr = null;
+            if ($invoice !== null && isset($invoice['serie'])) {
+                $padding = $this->di['mod_service']('system')->getParamValue('invoice_number_padding');
+                $padding = ($padding !== null && $padding !== '') ? (int) $padding : 5;
+                $nr = is_numeric($invoice['nr'] ?? null) ? (int) $invoice['nr'] : (int) ($invoice['id'] ?? $result['invoice_id']);
+                $serieNr = $invoice['serie'] . sprintf('%0' . $padding . 's', $nr);
+            }
+
             $result['invoice'] = [
                 'id' => (int) $result['invoice_id'],
-                'serie_nr' => $invoice['serie_nr'] ?? null,
+                'serie_nr' => $serieNr,
                 'status' => $invoice['status'] ?? null,
                 'created_at' => $invoice['created_at'] ?? null,
             ];
@@ -1632,6 +2348,9 @@ class Service implements InjectionAwareInterface
         string $status = PromoRedemption::STATUS_COMMITTED,
     ): int {
         $redemption = $this->newPromoRedemption($promo, $client, $order, $invoice, $phase, $discountAmount, $currency, $createdAt, $status);
+        // Callers of this method add a price discount only; they never
+        // waive a setup fee, so the snapshot must not claim one.
+        $redemption->setFreeSetup(false);
         $this->di['em']->persist($redemption);
         $this->di['em']->flush();
 
@@ -1647,6 +2366,24 @@ class Service implements InjectionAwareInterface
         return $this->getPromoRedemptionRepository()->clientHasActiveCheckoutApplication($promoId, $clientId);
     }
 
+    /**
+     * Locking variant of clientHasActivePromoApplication(), for the checkout transaction.
+     * Promos without the once-per-client flag never lock: there is nothing to serialize.
+     */
+    public function clientHasActivePromoApplicationForUpdate(Client $client, Promo $promo): bool
+    {
+        $promoData = $this->getPromoSourceArray($promo);
+        if (empty($promoData['once_per_client'])) {
+            return false;
+        }
+
+        $promoId = (int) ($promoData['id'] ?? 0);
+
+        $clientId = (int) $client->getId();
+
+        return $this->getPromoRedemptionRepository()->clientHasActiveCheckoutApplicationForUpdate($promoId, $clientId);
+    }
+
     public function commitReservedPromoRedemptionsForInvoice(Invoice $invoice): void
     {
         $redemptions = $this->getPromoRedemptionRepository()->findBy([
@@ -1658,7 +2395,7 @@ class Service implements InjectionAwareInterface
             return;
         }
 
-        $committedAt = $invoice->getPaidAt() ?? new \DateTime();
+        $committedAt = $invoice->getPaidAt() ?? new \DateTimeImmutable();
         foreach ($redemptions as $redemption) {
             if (!$redemption instanceof PromoRedemption) {
                 continue;
@@ -1684,15 +2421,57 @@ class Service implements InjectionAwareInterface
         $this->releasePromoRedemptions($redemptions, $reason);
     }
 
-    public function releaseReservedPromoRedemptionsForOrder(Order $order, string $reason): void
+    public function releaseReservedPromoRedemptionsForOrder(Order $order, string $reason, ?int $invoiceId = null): void
     {
         $orderId = $order->getId();
-        $redemptions = $this->getPromoRedemptionRepository()->findBy([
+        $criteria = [
             'clientOrderId' => (int) $orderId,
+            'status' => PromoRedemption::STATUS_RESERVED,
+        ];
+        if ($invoiceId !== null) {
+            $criteria['invoiceId'] = $invoiceId;
+        }
+        $redemptions = $this->getPromoRedemptionRepository()->findBy($criteria);
+
+        $this->releasePromoRedemptions($redemptions, $reason);
+    }
+
+    /**
+     * Move reserved promo redemptions to another invoice when their orders
+     * move with it (e.g. invoice reissue), so paying the new invoice commits
+     * them instead of leaving them stranded on a canceled one.
+     *
+     * @param int[] $orderIds
+     *
+     * @return int number of transferred redemptions
+     */
+    public function transferReservedPromoRedemptionsForOrders(array $orderIds, Invoice $invoice): int
+    {
+        $orderIds = array_values(array_unique(array_map(intval(...), $orderIds)));
+        if ($orderIds === []) {
+            return 0;
+        }
+
+        $redemptions = $this->getPromoRedemptionRepository()->findBy([
+            'clientOrderId' => $orderIds,
             'status' => PromoRedemption::STATUS_RESERVED,
         ]);
 
-        $this->releasePromoRedemptions($redemptions, $reason);
+        $transferred = 0;
+        foreach ($redemptions as $redemption) {
+            if (!$redemption instanceof PromoRedemption) {
+                continue;
+            }
+
+            $redemption->setInvoiceId((int) $invoice->getId());
+            ++$transferred;
+        }
+
+        if ($transferred > 0) {
+            $this->di['em']->flush();
+        }
+
+        return $transferred;
     }
 
     public function updatePromo(Promo $model, array $data = []): bool
@@ -1701,7 +2480,7 @@ class Service implements InjectionAwareInterface
         if (($data['code'] ?? null) !== null && $data['code'] !== $promo->getCode()) {
             $existing = $this->getPromoRepository()->findOneBy(['code' => $data['code']]);
             if ($existing instanceof Promo && $existing->getId() !== $promo->getId()) {
-                throw new \FOSSBilling\InformationException('This promotion code already exists.');
+                throw new \FOSSBilling\Core\Exception\InformationException('This promotion code already exists.');
             }
         }
 
@@ -1718,7 +2497,7 @@ class Service implements InjectionAwareInterface
         $promo = $model;
         $promoId = (int) $promo->getId();
         if ($this->hasPromoRedemptionHistoryById($promoId)) {
-            throw new \FOSSBilling\InformationException('Promotions with redemption history cannot be deleted. Disable the promotion instead.');
+            throw new \FOSSBilling\Core\Exception\InformationException('Promotions with redemption history cannot be deleted. Disable the promotion instead.');
         }
 
         $this->di['em']->remove($promo);
@@ -1729,7 +2508,7 @@ class Service implements InjectionAwareInterface
         return true;
     }
 
-    public function isPromoLinkedToProduct(Promo $promo, Product $product)
+    public function isPromoLinkedToProduct(Promo $promo, Product $product): bool
     {
         if ($product->isAddon()) {
             return false;
@@ -1748,16 +2527,22 @@ class Service implements InjectionAwareInterface
      *
      * @return array{price: float|int|string, quantity: int|float|string, setup_price?: float|int|string}
      */
-    public function getProductOrderLineConfig(Product $product, ?array $config = null): array
+    public function getProductOrderLineConfig(Product $product, ?array $config = null, bool $allowPriceOverride = false): array
     {
         if ($product->getType() === self::DOMAIN) {
             return $this->getDomainOrderLineConfig($config ?? []);
         }
 
         $quantity = max(1, (int) ($config['quantity'] ?? 1));
+        $price = (float) $this->getProductPrice($product, $config);
+
+        $override = ($config ?? [])[self::PRICE_OVERRIDE_KEY] ?? null;
+        if ($allowPriceOverride && is_numeric($override) && (float) $override >= 0) {
+            $price = (float) $override;
+        }
 
         return [
-            'price' => (float) $this->getProductPrice($product, $config),
+            'price' => $price,
             'quantity' => $quantity,
             'setup_price' => $this->getProductSetupPrice($product, $config),
         ];
@@ -1797,7 +2582,7 @@ class Service implements InjectionAwareInterface
             return $this->getEnabledProductPaymentPeriod($pp, (string) ($config['period'] ?? ''))->getSetupPrice();
         }
 
-        throw new \FOSSBilling\Exception('Unknown period selected for setup price');
+        throw new \FOSSBilling\Core\Exception\InformationException('Product :id has an invalid pricing type. Please contact the administrator.', [':id' => $product->getId()]);
     }
 
     public function getProductPrice(Product $product, ?array $config = null): float|int|string
@@ -1818,13 +2603,13 @@ class Service implements InjectionAwareInterface
 
         if ($pp->getType() == ProductPayment::RECURRENT) {
             if (!isset($config['period'])) {
-                throw new \FOSSBilling\Exception('Product :id payment type is recurrent, but period was not selected', [':id' => $product->getId()]);
+                throw new \FOSSBilling\Core\Exception\BaseException('Product :id payment type is recurrent, but period was not selected', [':id' => $product->getId()]);
             }
 
             return $this->getEnabledProductPaymentPeriod($pp, (string) $config['period'])->getPrice();
         }
 
-        throw new \FOSSBilling\Exception('Unknown Period selected for price');
+        throw new \FOSSBilling\Core\Exception\InformationException('Product :id has an invalid pricing type. Please contact the administrator.', [':id' => $product->getId()]);
     }
 
     private function getEnabledProductPaymentPeriod(ProductPayment $pp, string $code): ProductPaymentPeriod
@@ -1832,13 +2617,13 @@ class Service implements InjectionAwareInterface
         // Validate the code shape/range up front so a malformed period gives a clear error.
         try {
             $code = (new Period($code))->getCode();
-        } catch (\FOSSBilling\Exception) {
-            throw new \FOSSBilling\InformationException('Selected billing period is not available for this product');
+        } catch (\FOSSBilling\Core\Exception\BaseException) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Selected billing period is not available for this product');
         }
 
         $period = $pp->getPeriod($code);
         if (!$period instanceof ProductPaymentPeriod || !$period->isEnabled()) {
-            throw new \FOSSBilling\InformationException('Selected billing period is not available for this product');
+            throw new \FOSSBilling\Core\Exception\InformationException('Selected billing period is not available for this product');
         }
 
         return $period;
@@ -1847,10 +2632,17 @@ class Service implements InjectionAwareInterface
     private function requireProductPayment(?ProductPayment $productPayment): ProductPayment
     {
         if (!$productPayment instanceof ProductPayment) {
-            throw new \FOSSBilling\InformationException('Product payment not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Product payment not found');
         }
 
         return $productPayment;
+    }
+
+    private function validateIconUrl(?string $iconUrl): void
+    {
+        if ($iconUrl !== null && mb_strlen($iconUrl, 'UTF-8') > 255) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Icon URL must not exceed 255 characters.');
+        }
     }
 
     private function createDefaultProductPayment(): ProductPayment
@@ -1865,10 +2657,12 @@ class Service implements InjectionAwareInterface
 
     private function generateUniqueProductSlug(string $title): string
     {
-        $slug = $this->di['tools']->slug($title);
+        $baseSlug = \FOSSBilling\Core\Utils\Str::slug($title);
+        $slug = $baseSlug;
 
         while ($this->getProductRepository()->findOneBy(['slug' => $slug]) instanceof Product) {
-            $slug = $this->di['tools']->slug($title) . '-' . random_int(1, 9999);
+            $suffix = '-' . random_int(1, 9999);
+            $slug = rtrim(substr($baseSlug, 0, 255 - strlen($suffix)), '-') . $suffix;
         }
 
         return $slug;
@@ -1926,8 +2720,8 @@ class Service implements InjectionAwareInterface
 
                 try {
                     $code = (new Period((string) $rawCode))->getCode();
-                } catch (\FOSSBilling\Exception) {
-                    throw new \FOSSBilling\InformationException('Invalid billing period :period', [':period' => (string) $rawCode]);
+                } catch (\FOSSBilling\Core\Exception\BaseException) {
+                    throw new \FOSSBilling\Core\Exception\InformationException('Invalid billing period :period', [':period' => (string) $rawCode]);
                 }
 
                 $submittedCodes[$code] = true;
@@ -1947,7 +2741,7 @@ class Service implements InjectionAwareInterface
             }
 
             if ($submittedCodes === []) {
-                throw new \FOSSBilling\InformationException('At least one billing period must be configured for a recurring product');
+                throw new \FOSSBilling\Core\Exception\InformationException('At least one billing period must be configured for a recurring product');
             }
 
             foreach ($existingByCode as $code => $existingPeriod) {
@@ -1962,7 +2756,7 @@ class Service implements InjectionAwareInterface
     {
         $product = $this->getProductRepository()->find($id);
         if (!$product instanceof Product) {
-            throw new \FOSSBilling\InformationException('Product not found');
+            throw new \FOSSBilling\Core\Exception\InformationException('Product not found');
         }
 
         return $product;
@@ -1972,7 +2766,7 @@ class Service implements InjectionAwareInterface
     {
         $type = $product->getType();
         if ($type === null || $type === '') {
-            throw new \FOSSBilling\Exception('Product type could not be determined.');
+            throw new \FOSSBilling\Core\Exception\BaseException('Product type could not be determined.');
         }
 
         return $this->di['mod_service']('service' . $type);
@@ -1992,19 +2786,10 @@ class Service implements InjectionAwareInterface
             'description' => $product->getDescription(),
             'unit' => $this->getProductUnit($product),
             'status' => $product->getStatus(),
-            'config' => json_decode($product->getConfig() ?? '', true) ?? [],
+            'config' => $product->getConfig() ?? [],
             'plugin' => $product->getPlugin(),
             'type' => $product->getType(),
         ];
-    }
-
-    private function formatDateTimeValue(mixed $value): ?string
-    {
-        if ($value instanceof \DateTimeInterface) {
-            return $value->format('Y-m-d H:i:s');
-        }
-
-        return $value !== null ? (string) $value : null;
     }
 
     public function isPromoApplicableToProduct(Promo $promo, Product $product, ?array $config = null): bool
@@ -2028,13 +2813,62 @@ class Service implements InjectionAwareInterface
         return $this->isPromoApplicableToProduct($promo, $this->findProductById($productId), $config);
     }
 
-    public function getProductDiscount(Product $product, Promo $promo, ?array $config = null)
+    /**
+     * Product ids that must all be present in the cart for the promo's
+     * bundle condition to hold. Empty means no condition.
+     *
+     * @return list<int>
+     */
+    public function getPromoRequiredProducts(Promo $promo): array
+    {
+        return $this->normalizeProductIds($this->getPromoSourceArray($promo)['requires_products'] ?? []);
+    }
+
+    /**
+     * Required product ids missing from the given cart product ids.
+     *
+     * @param list<int> $productIds
+     *
+     * @return list<int>
+     */
+    public function findMissingRequiredProductIds(Promo $promo, array $productIds): array
+    {
+        $required = $this->getPromoRequiredProducts($promo);
+        if ($required === []) {
+            return [];
+        }
+
+        $present = array_map(intval(...), $productIds);
+
+        return array_values(array_diff($required, $present));
+    }
+
+    /**
+     * Whether the cart lines satisfy the promo's bundle condition.
+     *
+     * @param list<array{product?: Product, config?: array}> $lines
+     */
+    public function isPromoCartConditionMet(Promo $promo, array $lines): bool
+    {
+        $productIds = [];
+        foreach ($lines as $line) {
+            $product = $line['product'] ?? null;
+            $id = $product instanceof Product ? $product->getId() : null;
+            if ($id !== null) {
+                $productIds[] = $id;
+            }
+        }
+
+        return $this->findMissingRequiredProductIds($promo, $productIds) === [];
+    }
+
+    public function getProductDiscount(Product $product, Promo $promo, ?array $config = null, bool $allowPriceOverride = false)
     {
         if (!$this->isPromoApplicableToProduct($promo, $product, $config)) {
             return 0;
         }
 
-        $line = $this->getProductOrderLineConfig($product, $config);
+        $line = $this->getProductOrderLineConfig($product, $config, $allowPriceOverride);
         $price = $line['price'] * $line['quantity'];
 
         if ($price == 0) {
@@ -2110,15 +2944,17 @@ class Service implements InjectionAwareInterface
     }
 
     /**
+     * Release the selected reservations and decrement their checkout usage counts.
+     *
      * @param list<PromoRedemption> $redemptions
      */
-    private function releasePromoRedemptions(array $redemptions, string $reason): void
+    public function releasePromoRedemptions(array $redemptions, string $reason): void
     {
         if ($redemptions === []) {
             return;
         }
 
-        $releasedAt = new \DateTime();
+        $releasedAt = new \DateTimeImmutable();
         $checkoutReleaseCounts = [];
         foreach ($redemptions as $redemption) {
             if ($redemption->getStatus() !== PromoRedemption::STATUS_RESERVED) {
@@ -2144,6 +2980,26 @@ class Service implements InjectionAwareInterface
         $this->di['em']->flush();
     }
 
+    /**
+     * Whether the promotion's free-setup benefit applies to this order at
+     * checkout time, based on product and period applicability rather than
+     * the promotion's global flag alone.
+     */
+    private function isFreeSetupApplicableToOrder(Promo $promo, ?Order $order): bool
+    {
+        if (!$promo->isFreeSetup()) {
+            return false;
+        }
+
+        if ($order === null || $order->getProductId() === null) {
+            return $promo->isFreeSetup();
+        }
+
+        $product = $this->findProductById($order->getProductId());
+
+        return $this->isPromoApplicableToProduct($promo, $product, $order->getConfig() ?? []);
+    }
+
     private function newPromoRedemption(
         Promo $promo,
         Client $client,
@@ -2156,7 +3012,7 @@ class Service implements InjectionAwareInterface
         string $status,
     ): PromoRedemption {
         $timestamp = $createdAt ?? date('Y-m-d H:i:s');
-        $dateTime = new \DateTime($timestamp);
+        $dateTime = new \DateTimeImmutable($timestamp);
         $redemption = new PromoRedemption();
         $clientId = (int) $client->getId();
         $orderId = $order?->getId();
@@ -2168,7 +3024,9 @@ class Service implements InjectionAwareInterface
             ->setPhase($phase)
             ->setStatus($status)
             ->setDiscountAmount($discountAmount)
-            ->setCurrency($currency);
+            ->setCurrency($currency)
+            ->setRequiredProductIds($this->getPromoRequiredProducts($promo))
+            ->setFreeSetup($this->isFreeSetupApplicableToOrder($promo, $order));
         $redemption->setCreatedAt($dateTime);
         $redemption->setUpdatedAt(clone $dateTime);
         if ($status === PromoRedemption::STATUS_COMMITTED) {
@@ -2193,6 +3051,52 @@ class Service implements InjectionAwareInterface
         return $this->getPromoRedemptionRepository()->countByPromoId($promoId);
     }
 
+    /**
+     * Years a domain order renews for: the order's own period.
+     *
+     * The order's expiry moves by this period on renewal, so the renewal
+     * invoice and the registrar must use it too, not the period saved in the
+     * order config at checkout or on the domain service, which an admin
+     * editing the order's period leaves unchanged. Null when the order has
+     * no period or it is not a whole number of years.
+     */
+    public function getDomainRenewalYears(Order $order): ?int
+    {
+        $code = $order->getPeriod();
+        if ($code === null || $code === '') {
+            return null;
+        }
+
+        try {
+            $period = $this->di['period']($code);
+        } catch (\FOSSBilling\Core\Exception\BaseException) {
+            return null;
+        }
+
+        return match ($period->getUnit()) {
+            Period::UNIT_YEAR => $period->getQty(),
+            Period::UNIT_MONTH => $period->getQty() % 12 === 0 ? intdiv($period->getQty(), 12) : null,
+            default => null,
+        };
+    }
+
+    /**
+     * The order config used to price a domain renewal, set to the order's years.
+     *
+     * Shared with the invoice service so billing and promo discounts price the
+     * same period the registrar is asked for.
+     */
+    public function getDomainRenewalConfig(Order $order): array
+    {
+        $config = $order->getConfig() ?? [];
+        $years = $this->getDomainRenewalYears($order);
+        if ($years !== null) {
+            $config['period'] = $years . 'Y';
+        }
+
+        return $config;
+    }
+
     private function getDomainRegistrationYears(array $config): int
     {
         if (isset($config['period']) && is_string($config['period']) && $config['period'] !== '') {
@@ -2210,7 +3114,7 @@ class Service implements InjectionAwareInterface
         $tld = '';
 
         if (!isset($config['action'])) {
-            throw new \FOSSBilling\Exception('Could not determine domain price. Domain action is missing', null, 498);
+            throw new \FOSSBilling\Core\Exception\BaseException('Could not determine domain price. Domain action is missing', null, 498);
         }
 
         if ($config['action'] === 'register') {
@@ -2223,7 +3127,7 @@ class Service implements InjectionAwareInterface
 
         $tld = $tldService->findOneByTld($tld);
         if (!$tld instanceof Tld) {
-            throw new \FOSSBilling\Exception('Unknown TLD. Could not determine registration price');
+            throw new \FOSSBilling\Core\Exception\BaseException('Unknown TLD. Could not determine registration price');
         }
 
         return $tld;
@@ -2302,13 +3206,17 @@ class Service implements InjectionAwareInterface
     private function getDomainRelatedDiscount(array $items, array $config): float
     {
         foreach ($items as $addon) {
+            $offerConfig = $this->getFreeDomainOfferConfig($addon);
+            if ($offerConfig === null) {
+                continue;
+            }
             if (
                 $this->isDomainActionNameSet($addon, 'register')
-                && $this->isFreeDomainEnabled($addon)
+                && $this->isFreeDomainEnabled($addon, $offerConfig)
                 && $this->registerDomainMatches($addon, $config)
             ) {
-                if ($this->hasFreeDomainPeriod($addon)) {
-                    $discountYears = $this->getFreeDomainDiscountYears($addon, (string) ($config['period'] ?? ''));
+                if ($this->hasFreeDomainPeriod($addon, $offerConfig)) {
+                    $discountYears = $this->getFreeDomainDiscountYears($addon, (string) ($config['period'] ?? ''), $offerConfig);
                     $tld = $this->getDomainTldModel($config);
 
                     return $this->getDomainRegistrationTotal($tld, $discountYears);
@@ -2319,7 +3227,7 @@ class Service implements InjectionAwareInterface
 
             if (
                 $this->isDomainActionNameSet($addon, 'transfer')
-                && $this->isFreeTransferEnabled($addon)
+                && $this->isFreeTransferEnabled($offerConfig)
                 && $this->transferDomainMatches($addon, $config)
             ) {
                 return $this->getDomainProductPrice($config);
@@ -2329,15 +3237,37 @@ class Service implements InjectionAwareInterface
         return 0.0;
     }
 
-    private function hasFreeDomainPeriod(array $addon): bool
+    /**
+     * Free-domain offer for a cart item, read from the hosting product
+     * entity. Cart-item config carries client input and is never trusted
+     * for the offer itself.
+     *
+     * @return array<string, mixed>|null null when the item cannot offer a free domain
+     */
+    private function getFreeDomainOfferConfig(array $item): ?array
     {
-        $freeDomainPeriods = $addon['config']['free_domain_periods'] ?? [];
+        $productId = (int) ($item['product_id'] ?? 0);
+        if ($productId <= 0) {
+            return null;
+        }
+
+        $product = $this->getProductRepository()->find($productId);
+        if (!$product instanceof Product || $product->getType() !== self::HOSTING) {
+            return null;
+        }
+
+        return $product->getConfig() ?? [];
+    }
+
+    private function hasFreeDomainPeriod(array $addon, array $offerConfig): bool
+    {
+        $freeDomainPeriods = $offerConfig['free_domain_periods'] ?? [];
         $addonPeriod = $addon['config']['period'] ?? null;
 
         return $addonPeriod !== null && in_array($addonPeriod, $freeDomainPeriods, true);
     }
 
-    private function getFreeDomainDiscountYears(array $addon, string $period): int
+    private function getFreeDomainDiscountYears(array $addon, string $period, array $offerConfig): int
     {
         $referencePeriod = $this->di['period']($period);
         $referenceQty = $referencePeriod->getQty();
@@ -2345,8 +3275,8 @@ class Service implements InjectionAwareInterface
         $addonPeriod = $addon['config']['period'];
         $addonQty = $this->di['period']($addonPeriod)->getQty();
 
-        $freeDomainPeriods = $addon['config']['free_domain_periods'] ?? [];
-        if (\FOSSBilling\Tools::safeCount($freeDomainPeriods) > 0) {
+        $freeDomainPeriods = $offerConfig['free_domain_periods'] ?? [];
+        if (\FOSSBilling\Core\Utils\Arr::safeCount($freeDomainPeriods) > 0) {
             if ($addonPeriod === $period && in_array($addonPeriod, $freeDomainPeriods, true)) {
                 return $referenceQty;
             }
@@ -2373,20 +3303,306 @@ class Service implements InjectionAwareInterface
         return 0;
     }
 
+    /**
+     * Whether a domain order renews free: it was ordered with a hosting
+     * order (same order group) whose product offers it free with "Free
+     * Domain Renewals" on, by the same rules as at checkout, and that
+     * hosting is still active or suspended.
+     */
+    public function freeDomainRenewalUntil(int $orderId, bool $requirePaidTerm = true): ?int
+    {
+        return $this->resolveFreeDomainRenewal($orderId, $requirePaidTerm)['until'];
+    }
+
+    /** @return array{until: ?int, pending: bool} */
+    public function freeDomainRenewalState(int $orderId): array
+    {
+        return $this->resolveFreeDomainRenewal($orderId, true, true);
+    }
+
+    /** @return array{until: ?int, pending: bool} */
+    private function resolveFreeDomainRenewal(int $orderId, bool $requirePaidTerm, bool $observePending = false): array
+    {
+        $pending = false;
+        $orderRepository = $this->di['em']->getRepository(Order::class);
+        $order = $orderRepository->find($orderId);
+        if (!$order instanceof Order) {
+            return ['until' => null, 'pending' => $pending];
+        }
+        $config = $order->getConfig() ?? [];
+        $action = $config['action'] ?? null;
+        if (!in_array($action, ['register', 'transfer'], true)) {
+            return ['until' => null, 'pending' => $pending];
+        }
+        $groupId = $order->getGroupId();
+        if ($groupId === null || $groupId === '') {
+            return ['until' => null, 'pending' => $pending];
+        }
+        $sld = (string) ($config[$action . '_sld'] ?? '');
+        $tld = (string) ($config[$action . '_tld'] ?? '');
+        if ($sld === '' || $tld === '') {
+            return ['until' => null, 'pending' => $pending];
+        }
+
+        $expiresAt = $order->getExpiresAt();
+        $period = $order->getPeriod();
+        if (!$expiresAt instanceof \DateTimeInterface || !$period) {
+            return ['until' => null, 'pending' => $pending];
+        }
+        // A free renewal consumes a term even when the order renewal policy
+        // resets its visible expiration to today. Keep that entitlement
+        // independent of the order's display date.
+        $consumedUntil = (int) $this->di['em']->getConnection()->fetchOne(
+            'SELECT value FROM client_order_meta WHERE client_order_id = :order_id AND name = :name',
+            ['order_id' => $orderId, 'name' => 'free_domain_paid_through']
+        );
+        $from = max($expiresAt->getTimestamp(), $consumedUntil);
+        $logic = $this->di['mod_config']('order')['order_renewal_logic'] ?? '';
+        if ($logic === 'from_today' || $logic === 'from_greater') {
+            $from = max($from, time());
+        }
+        $renewedUntil = $this->di['period']($period)->getExpirationTime($from);
+
+        $hostingStatuses = [Order::STATUS_ACTIVE, Order::STATUS_SUSPENDED];
+        $candidates = $orderRepository->findBy([
+            'groupId' => $groupId,
+            'clientId' => $order->getClientId(),
+            'status' => $observePending ? [...$hostingStatuses, Order::STATUS_FAILED_RENEW] : $hostingStatuses,
+        ]);
+        $observed = [];
+        $pendingPeriods = [];
+        $connection = $this->di['em']->getConnection();
+        if ($observePending && $candidates !== []) {
+            $legacyReference = \Box\Mod\Invoice\Repository\InvoiceItemRepository::normalizedLegacyPaidOrderReference($connection, 'pending.rel_id');
+            $orderReference = \Box\Mod\Invoice\Repository\InvoiceItemRepository::orderIdAsReference($connection, 'o.id');
+            $outcomeName = $connection->getDatabasePlatform()->getConcatExpression(':outcome_prefix', 'pending.id');
+            $rows = $connection->fetchAllAssociative(
+                "SELECT o.id, o.expires_at, o.status, o.period, o.config, p.type AS product_type, p.config AS product_config,
+                    pending.period AS pending_period
+                FROM client_order o
+                INNER JOIN product p ON p.id = o.product_id
+                LEFT JOIN (
+                    SELECT ii.id, ii.order_id, ii.rel_id, ii.period, i.client_id
+                    FROM invoice_item ii INNER JOIN invoice i ON i.id = ii.invoice_id
+                    WHERE i.status = :paid AND ii.type = :item_type AND ii.task = :renew
+                    AND ii.status IN (:pending, :awaiting_charge)
+                ) pending ON pending.client_id = o.client_id
+                    AND (pending.order_id = o.id OR (pending.order_id IS NULL AND $legacyReference = $orderReference))
+                    AND NOT EXISTS (
+                        SELECT 1 FROM client_order_meta m
+                        WHERE m.client_order_id = o.id AND m.name = $outcomeName AND m.value IN (:completed, :outcome_pending)
+                    )
+                WHERE o.id IN (:hosting_ids) AND o.client_id = :client AND o.group_id = :order_group",
+                [
+                    'paid' => Invoice::STATUS_PAID,
+                    'item_type' => \Box\Mod\Invoice\Entity\InvoiceItem::TYPE_ORDER,
+                    'renew' => \Box\Mod\Invoice\Entity\InvoiceItem::TASK_RENEW,
+                    'pending' => \Box\Mod\Invoice\Entity\InvoiceItem::STATUS_PENDING_SETUP,
+                    'awaiting_charge' => \Box\Mod\Invoice\Entity\InvoiceItem::STATUS_PENDING_PAYMENT,
+                    'outcome_prefix' => \Box\Mod\Order\Service::META_PAID_RENEWAL_OUTCOME_PREFIX,
+                    'completed' => \Box\Mod\Order\Service::RENEWAL_OUTCOME_COMPLETED,
+                    'outcome_pending' => \Box\Mod\Order\Service::RENEWAL_OUTCOME_PENDING,
+                    'hosting_ids' => array_map(static fn (Order $hosting): int => (int) $hosting->getId(), $candidates),
+                    'client' => $order->getClientId(), 'order_group' => $groupId,
+                ],
+                ['hosting_ids' => \Doctrine\DBAL\ArrayParameterType::INTEGER],
+            );
+            foreach ($rows as $row) {
+                $observed[(int) $row['id']] = $row;
+                if ($row['pending_period'] !== null) {
+                    $pendingPeriods[(int) $row['id']][] = $row['pending_period'];
+                }
+            }
+        }
+        foreach ($candidates as $hosting) {
+            $hostingId = (int) $hosting->getId();
+            if ($hostingId === $orderId) {
+                continue;
+            }
+            if ($observePending) {
+                $current = $observed[$hostingId] ?? null;
+                if ($current === null || $current['product_type'] !== self::HOSTING) {
+                    continue;
+                }
+                $hostingExpiry = $current['expires_at'] === null ? null : new \DateTimeImmutable($current['expires_at']);
+                $hostingStatus = $current['status'];
+                $hostingPeriod = $current['period'];
+                $hostingConfig = $connection->convertToPHPValue($current['config'], \Doctrine\DBAL\Types\Types::JSON);
+                $settings = $connection->convertToPHPValue($current['product_config'], \Doctrine\DBAL\Types\Types::JSON) ?? [];
+            } else {
+                if ($requirePaidTerm && $this->di['em']->contains($hosting)) {
+                    $this->di['em']->refresh($hosting);
+                }
+                $hostingExpiry = $hosting->getExpiresAt();
+                $hostingStatus = $hosting->getStatus();
+                $hostingPeriod = $hosting->getPeriod();
+                $hostingConfig = $hosting->getConfig() ?? [];
+                $product = $this->getProductRepository()->find((int) $hosting->getProductId());
+                if (!$product instanceof Product || $product->getType() !== self::HOSTING) {
+                    continue;
+                }
+                $settings = $product->getConfig() ?? [];
+            }
+            if (empty($settings['free_domain_renewals'])) {
+                continue;
+            }
+            $domain = $hostingConfig['domain'] ?? null;
+            if (!is_array($domain) || ($domain['action'] ?? null) !== $action) {
+                continue;
+            }
+            if (($domain[$action . '_sld'] ?? null) !== $sld || ($domain[$action . '_tld'] ?? null) !== $tld) {
+                continue;
+            }
+            $offered = $action === 'transfer'
+                ? !empty($settings['free_transfer'])
+                : !empty($settings['free_domain'])
+                    && (($settings['free_tlds'] ?? []) === [] || in_array($tld, (array) $settings['free_tlds'], true))
+                    && in_array($hostingPeriod, (array) ($settings['free_domain_periods'] ?? []), true);
+            if (!$offered) {
+                continue;
+            }
+
+            // Compare billing dates rather than the wall-clock seconds.
+            $coversTerm = !$requirePaidTerm || (in_array($hostingStatus, $hostingStatuses, true)
+                && $hostingExpiry instanceof \DateTimeInterface && $hostingExpiry->format('Y-m-d') >= date('Y-m-d', $renewedUntil));
+            if ($coversTerm) {
+                $until = $requirePaidTerm && $hostingExpiry !== null ? min($renewedUntil, $hostingExpiry->getTimestamp()) : $renewedUntil;
+
+                return ['until' => $until, 'pending' => false];
+            }
+            if (!$pending && in_array($hostingStatus, [...$hostingStatuses, Order::STATUS_FAILED_RENEW], true)) {
+                $pending = $this->pendingHostingCoversTerm($hostingExpiry, $hostingPeriod, $pendingPeriods[$hostingId] ?? [], $logic, $renewedUntil);
+            }
+        }
+
+        return ['until' => null, 'pending' => $pending];
+    }
+
+    private function pendingHostingCoversTerm(?\DateTimeImmutable $expiresAt, ?string $hostingPeriod, array $paidPeriods, string $logic, int $renewedUntil): bool
+    {
+        if ($paidPeriods === [] || empty($hostingPeriod)) {
+            return false;
+        }
+
+        $now = time();
+        $expires = $expiresAt?->getTimestamp() ?? $now;
+        $from = match ($logic) {
+            'from_today' => $now,
+            'from_greater' => max($expires, $now),
+            default => $expires,
+        };
+        $requiredDate = date('Y-m-d', $renewedUntil);
+
+        // The executor uses the order's current period. The paid line also
+        // has to cover the term, in case the order changed since checkout.
+        try {
+            $projectedExpiry = $this->di['period']($hostingPeriod)->getExpirationTime($from);
+        } catch (\FOSSBilling\Core\Exception\BaseException) {
+            return false;
+        }
+        if (date('Y-m-d', $projectedExpiry) < $requiredDate) {
+            return false;
+        }
+        foreach ($paidPeriods as $period) {
+            try {
+                if (date('Y-m-d', $this->di['period']($period)->getExpirationTime($from)) >= $requiredDate) {
+                    return true;
+                }
+            } catch (\FOSSBilling\Core\Exception\BaseException) {
+                // An invalid historical period does not prove coverage.
+            }
+        }
+
+        return false;
+    }
+
+    public function isFreeDomainRenewalOffered(int $orderId): bool
+    {
+        return $this->freeDomainRenewalUntil($orderId, false) !== null;
+    }
+
+    public function hasFreeDomainRenewal(int $orderId): bool
+    {
+        return $this->freeDomainRenewalUntil($orderId) !== null;
+    }
+
+    /**
+     * Whether the hosting order supplied the free-domain offer behind the
+     * domain order's initial discount: same checkout group and matching
+     * domain config. Offer settings are deliberately not re-checked,
+     * because the discount was granted under the settings in effect at
+     * checkout; later edits to the offer must not orphan it. Unlike the
+     * renewal check this also does not require a paid hosting term,
+     * because at checkout both orders are still pending on their invoice.
+     */
+    public function isFreeDomainDiscountSource(Order $domainOrder, Order $hostingOrder): bool
+    {
+        $domainConfig = $domainOrder->getConfig() ?? [];
+        $action = $domainConfig['action'] ?? null;
+        if (!in_array($action, ['register', 'transfer'], true)) {
+            return false;
+        }
+
+        $groupId = $domainOrder->getGroupId();
+        $hostingGroupId = $hostingOrder->getGroupId();
+        if ($groupId === null || $groupId === '' || $hostingGroupId === null || $hostingGroupId === '') {
+            return false;
+        }
+
+        if ($groupId !== $hostingGroupId) {
+            // Pre-stamping carts gave bundled rows separate groups (see
+            // Cart's resolveFamilyGroupId); they still share the cart id
+            // prefix, unlike unrelated families from different carts.
+            // Per-order creation seconds are not compared: checkout
+            // persists each order separately, so a valid pair can cross
+            // a second boundary.
+            if ((int) $domainOrder->getClientId() !== (int) $hostingOrder->getClientId()) {
+                return false;
+            }
+
+            if (!preg_match('/^(\d+)_\d+$/', $groupId, $domainMatch) || !preg_match('/^(\d+)_\d+$/', $hostingGroupId, $hostingMatch) || $domainMatch[1] !== $hostingMatch[1]) {
+                return false;
+            }
+        }
+
+        $sld = (string) ($domainConfig[$action . '_sld'] ?? '');
+        $tld = (string) ($domainConfig[$action . '_tld'] ?? '');
+        if ($sld === '' || $tld === '') {
+            return false;
+        }
+
+        $domainProduct = $domainOrder->getProductId() !== null ? $this->getProductRepository()->find($domainOrder->getProductId()) : null;
+        if (!$domainProduct instanceof Product || $domainProduct->getType() !== self::DOMAIN) {
+            return false;
+        }
+
+        $hostingProduct = $hostingOrder->getProductId() !== null ? $this->getProductRepository()->find($hostingOrder->getProductId()) : null;
+        if (!$hostingProduct instanceof Product || $hostingProduct->getType() !== self::HOSTING) {
+            return false;
+        }
+
+        $hostingConfig = $hostingOrder->getConfig() ?? [];
+        $domain = $hostingConfig['domain'] ?? null;
+
+        return is_array($domain) && ($domain['action'] ?? null) === $action
+            && (string) ($domain[$action . '_sld'] ?? '') === $sld
+            && (string) ($domain[$action . '_tld'] ?? '') === $tld;
+    }
+
     private function isDomainActionNameSet(array $item, string $actionName): bool
     {
         return isset($item['config']['domain']['action']) && $item['config']['domain']['action'] === $actionName;
     }
 
-    private function isFreeDomainEnabled(array $item): bool
+    private function isFreeDomainEnabled(array $item, array $offerConfig): bool
     {
-        $freeDomain = $item['config']['free_domain'] ?? false;
+        $freeDomain = $offerConfig['free_domain'] ?? false;
         if (!$freeDomain) {
             return false;
         }
 
         $tld = $item['config']['tld'] ?? null;
-        $freeTlds = $item['config']['free_tlds'] ?? [];
+        $freeTlds = $offerConfig['free_tlds'] ?? [];
         if ($freeTlds === []) {
             return true;
         }
@@ -2414,9 +3630,9 @@ class Service implements InjectionAwareInterface
             && ($item['config']['domain']['transfer_tld'] ?? null) === ($config['transfer_tld'] ?? null);
     }
 
-    private function isFreeTransferEnabled(array $item): bool
+    private function isFreeTransferEnabled(array $offerConfig): bool
     {
-        return !empty($item['config']['free_transfer']);
+        return !empty($offerConfig['free_transfer']);
     }
 
     /**
@@ -2480,9 +3696,13 @@ class Service implements InjectionAwareInterface
             ->setRecurring((bool) ($data['recurring'] ?? $promo->isRecurring()))
             ->setUsed(isset($data['used']) ? (int) $data['used'] : $promo->getUsed())
             ->setMaxUses(isset($data['maxuses']) ? (int) $data['maxuses'] : $promo->getMaxUses())
-            ->setProducts($this->encodePromoSelection($data['products'] ?? $this->decodePromoSelection($promo->getProducts())))
-            ->setPeriods($this->encodePromoSelection($data['periods'] ?? $this->decodePromoSelection($promo->getPeriods())))
-            ->setClientGroups($this->encodePromoSelection($data['client_groups'] ?? $this->decodePromoSelection($promo->getClientGroups())))
+            ->setAutoApply((bool) ($data['auto_apply'] ?? $promo->isAutoApply()))
+            ->setPriority(isset($data['priority']) ? (int) $data['priority'] : $promo->getPriority())
+            ->setStackable((bool) ($data['stackable'] ?? $promo->isStackable()))
+            ->setProducts($this->normalizePromoSelection($data['products'] ?? ($promo->getProducts() ?? [])))
+            ->setPeriods($this->normalizePromoSelection($data['periods'] ?? ($promo->getPeriods() ?? [])))
+            ->setClientGroups($this->normalizePromoSelection($data['client_groups'] ?? ($promo->getClientGroups() ?? [])))
+            ->setRequiresProducts($this->normalizePromoSelection($this->normalizeProductIds((array) ($data['requires_products'] ?? ($promo->getRequiresProducts() ?? [])))))
             ->setStartAt($this->normalizePromoDateTimeObject($data['start_at'] ?? $promo->getStartAt()))
             ->setEndAt($this->normalizePromoDateTimeObject($data['end_at'] ?? $promo->getEndAt()));
     }
@@ -2490,7 +3710,7 @@ class Service implements InjectionAwareInterface
     /**
      * @param array<mixed>|null $selection
      */
-    private function encodePromoSelection(mixed $selection): ?string
+    private function normalizePromoSelection(mixed $selection): ?array
     {
         if (!is_array($selection)) {
             return null;
@@ -2498,15 +3718,7 @@ class Service implements InjectionAwareInterface
 
         $selection = array_values(array_filter($selection));
 
-        return $selection === [] ? null : json_encode($selection);
-    }
-
-    /**
-     * @return array<mixed>
-     */
-    private function decodePromoSelection(?string $selection): array
-    {
-        return json_decode($selection ?? '', true) ?? [];
+        return $selection === [] ? null : $selection;
     }
 
     private function generateUniquePromoCode(?string $code): string
@@ -2528,14 +3740,18 @@ class Service implements InjectionAwareInterface
         return !empty($value) ? date('Y-m-d H:i:s', strtotime((string) $value)) : null;
     }
 
-    private function normalizePromoDateTimeObject(mixed $value): ?\DateTime
+    private function normalizePromoDateTimeObject(mixed $value): ?\DateTimeImmutable
     {
-        if ($value instanceof \DateTime) {
-            return clone $value;
+        if ($value instanceof \DateTimeImmutable) {
+            return $value;
+        }
+
+        if ($value instanceof \DateTimeInterface) {
+            return \DateTimeImmutable::createFromInterface($value);
         }
 
         $normalized = $this->normalizePromoDateTime($value);
 
-        return $normalized !== null ? new \DateTime($normalized) : null;
+        return $normalized !== null ? new \DateTimeImmutable($normalized) : null;
     }
 }

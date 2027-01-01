@@ -131,7 +131,7 @@ abstract class Payment_AdapterAbstract
      *                    'http_raw_post_data'=>$HTTP_RAW_POST_DATA
      *                    );
      *
-     * @return int - invoice id
+     * @return int|null - invoice id, or null when the IPN names none
      */
     public function getInvoiceId($data)
     {
@@ -147,7 +147,7 @@ abstract class Payment_AdapterAbstract
     {
         $log = $this->_log;
         if (!$log instanceof Psr\Log\LoggerInterface) {
-            $log = new FOSSBilling\Logger();
+            $log = new FOSSBilling\Core\Logging\Logger();
         }
 
         return $log;

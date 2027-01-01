@@ -80,21 +80,34 @@ Technical root-cause walkthrough:
 - Contrast with sibling code that handles the same concern correctly.
   FOSSBilling's own advisories consistently point out when "the fix pattern
   already exists elsewhere in the codebase"; it reads as more convincing
-  than describing the bug in isolation.
+  than describing the bug in isolation. Name the sibling by file and method
+  only, never by another advisory's GHSA tag (short tags like "GHSA-xxxx"
+  are not valid references). If another advisory truly must be named, use
+  its full ID, but prefer leaving the cross-reference out entirely.
 - History where relevant: which PR/commit introduced the gap, or which
   later hardening pass should have covered this path but missed it. This
   turns "here's a bug" into "here's why it slipped through," which reads as
   far more credible and helps prevent recurrence.
+- Keep it tight: one code quote is usually enough, and skip the response-code
+  path unless it is load-bearing for the verdict. Compress history to a
+  single closing paragraph and don't re-explain what Summary or Impact
+  already stated. A first draft through this process was cut roughly in half
+  on review for exactly these reasons.
 
 ### Workarounds
 Practical steps an operator can take before a patch ships. If there is no
 real workaround, say so plainly ("There is no complete workaround without
 patching") and then list partial mitigations (WAF/reverse-proxy rate
 limiting, disabling the affected feature, config hardening).
+Keep it to two or three sentences: the plain statement, the incident
+response steps, then partial mitigations. Fold side effects (such as logging
+out the legitimate user too) into a single clause rather than a separate
+explanation.
 
 ### Acknowledgements
-`Thanks to <reporter> for responsibly reporting this vulnerability.`
+`Thanks to @<reporter> for responsibly reporting this vulnerability.`
 Exact phrasing used in every sample checked; keep it consistent.
+Always include the `@` so GitHub links the reporter's account.
 
 ## Voice
 
@@ -153,6 +166,17 @@ before computing, rather than guessing the vector wholesale:
 - `SC`/`SI`/`SA` (impact to a **Subsequent** System): only non-`N` when the
   impact genuinely extends to a separate downstream system, not just
   "an attacker could theoretically use this to attack something else later."
+- Control-weakening bugs (rate-limit bypasses, guard bypasses) tempt
+  all-`N` impact scoring, and an all-`N` vector collapses to base score
+  0.0/"None" regardless of the exploitability metrics (confirmed by
+  computation during a real triage). Give the vulnerability its direct
+  effect instead: a credential-guessing enabler gets `VC:L` (valid
+  credentials for weak-password accounts become obtainable at scale),
+  leaving `VI`/`VA` at `N` because takeover is a downstream possibility,
+  not an effect the bug delivers.
+- The PATCH response itself reports `cvss_vector_string: null` at the
+  top level regardless of success; confirm a write landed via a fresh
+  GET of `cvss_severities.cvss_v4`.
 
 ## CWEs
 
@@ -268,3 +292,20 @@ if you need the specifics):
   it as `[]`). Following the v1.8 guidance literally would have wiped
   `vulnerable_functions` on any advisory where it's populated. Added it to
   the field list.
+- v1.10: Acknowledgements now require the `@` mention prefix
+  (`Thanks to @<reporter> ...`) per user correction and GitHub
+  user-linking conventions.
+- v1.11: Details and Workarounds now carry brevity rules after review
+  feedback cut a first draft roughly in half (one code quote, no
+  non-load-bearing response path, history in one closing paragraph;
+  Workarounds in two or three sentences with side effects in a clause).
+- v1.12: Details must contrast sibling code by file and method, never by
+  another advisory's short GHSA tag (not a valid reference); full ID only
+  if a cross-reference is unavoidable, preferably omitted. Caught during
+  review of a draft that cited "GHSA-xxxx" for the sibling global-counter
+  fix.
+- v1.13: added the control-weakening/all-N CVSS collapse lesson (score
+  0.0 empirically confirmed) with the `VC:L` convention for
+  credential-guessing enablers, plus the note that the PATCH response
+  always shows `cvss_vector_string: null` so verification requires a
+  fresh GET (from the mixed-case rate-limit-bypass advisory triage).

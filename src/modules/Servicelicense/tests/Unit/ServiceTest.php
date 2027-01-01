@@ -14,6 +14,8 @@ use Box\Mod\Order\Entity\Order;
 use Box\Mod\Order\Service as OrderService;
 use Box\Mod\Product\Entity\Product;
 use Box\Mod\Servicelicense\Entity\ServiceLicense;
+use Box\Mod\Servicelicense\Event\AfterServiceLicenseResetEvent;
+use Box\Mod\Servicelicense\Event\BeforeServiceLicenseResetEvent;
 use Box\Mod\Servicelicense\Repository\ServiceLicenseRepository;
 use Box\Mod\Servicelicense\Server;
 use Box\Mod\Servicelicense\Service;
@@ -21,8 +23,9 @@ use Doctrine\ORM\EntityManagerInterface;
 
 use function Tests\Helpers\container;
 use function Tests\Helpers\createEntity;
+use function Tests\Helpers\setEntityId;
 
-function serviceLicenseCreateProductEntity(string $config): Product
+function serviceLicenseCreateProductEntity(array $config): Product
 {
     $product = new Product();
     $product->setConfig($config);
@@ -32,7 +35,7 @@ function serviceLicenseCreateProductEntity(string $config): Product
 
 test('attach order config empty product config', function (): void {
     $service = new Service();
-    $productModel = serviceLicenseCreateProductEntity('{}');
+    $productModel = serviceLicenseCreateProductEntity([]);
     $data = [];
 
     $result = $service->attachOrderConfig($productModel, $data);
@@ -42,9 +45,9 @@ test('attach order config empty product config', function (): void {
 
 test('attach order config', function (): void {
     $service = new Service();
-    $productModel = serviceLicenseCreateProductEntity('["hello", "world"]');
+    $productModel = serviceLicenseCreateProductEntity(['hello', 'world']);
     $data = ['testing' => 'phase'];
-    $expected = array_merge(json_decode($productModel->getConfig() ?? '', true) ?? [], $data);
+    $expected = array_merge($productModel->getConfig() ?? [], $data);
 
     $result = $service->attachOrderConfig($productModel, $data);
     expect($result)->toBeArray();
@@ -161,7 +164,7 @@ test('action activate license collision max iterations exception', function (): 
     $service->setDi($di);
 
     expect(fn (): bool => $service->action_activate($clientOrderModel))
-        ->toThrow(FOSSBilling\Exception::class);
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class);
 });
 
 test('action activate plugin not found', function (): void {
@@ -176,13 +179,13 @@ test('action activate plugin not found', function (): void {
     $orderServiceMock->shouldReceive('getOrderService')->atLeast()->once()->andReturn($serviceLicenseModel);
 
     $di = container();
-    $di['logger'] = new FOSSBilling\Logger();
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
     $di['mod_service'] = $di->protect(fn (): Mockery\MockInterface => $orderServiceMock);
 
     $service->setDi($di);
 
     expect(fn (): bool => $service->action_activate($clientOrderModel))
-        ->toThrow(FOSSBilling\Exception::class, 'License plugin TestPlugin was not found.');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'License plugin TestPlugin was not found.');
 });
 
 test('action activate order activation exception', function (): void {
@@ -199,7 +202,7 @@ test('action activate order activation exception', function (): void {
     $service->setDi($di);
 
     expect(fn (): bool => $service->action_activate($clientOrderModel))
-        ->toThrow(FOSSBilling\Exception::class, 'Could not find associated service license');
+        ->toThrow(FOSSBilling\Core\Exception\BaseException::class, 'Could not find associated service license');
 });
 
 test('action delete', function (): void {
@@ -225,22 +228,39 @@ test('action delete', function (): void {
 
 test('reset', function (): void {
     $service = new Service();
-    $serviceLicenseModel = new ServiceLicense();
+    $serviceLicenseModel = (new ServiceLicense())->setClientId(17)->setIps(['192.0.2.4']);
+    setEntityId($serviceLicenseModel, 42);
 
-    $eventMock = Mockery::mock(Box_EventManager::class);
-    $eventMock->shouldReceive('fire')->atLeast()->once();
+    $timeline = [];
+    $flushed = false;
+    $eventDispatcher = new Symfony\Component\EventDispatcher\EventDispatcher();
+    $eventDispatcher->addListener(BeforeServiceLicenseResetEvent::class, static function (BeforeServiceLicenseResetEvent $event) use (&$timeline, &$flushed, $serviceLicenseModel): void {
+        expect($flushed)->toBeFalse();
+        expect($serviceLicenseModel->getIps())->toBe(['192.0.2.4']);
+        expect(get_object_vars($event))->toBe(['licenseId' => 42, 'clientId' => 17]);
+        $timeline[] = 'before';
+    });
+    $eventDispatcher->addListener(AfterServiceLicenseResetEvent::class, static function (AfterServiceLicenseResetEvent $event) use (&$timeline, &$flushed): void {
+        expect($flushed)->toBeTrue();
+        expect(get_object_vars($event))->toBe(['licenseId' => 42, 'clientId' => 17]);
+        $timeline[] = 'after';
+    });
 
     $em = Mockery::mock(EntityManagerInterface::class);
-    $em->shouldReceive('flush')->atLeast()->once();
+    $em->shouldReceive('flush')->once()->andReturnUsing(function () use (&$flushed): void {
+        $flushed = true;
+    });
 
     $di = container();
     $di['em'] = $em;
-    $di['logger'] = new FOSSBilling\Logger();
-    $di['events_manager'] = $eventMock;
+    $di['logger'] = new FOSSBilling\Core\Logging\Logger();
+    $di['event_dispatcher'] = $eventDispatcher;
 
     $service->setDi($di);
     $result = $service->reset($serviceLicenseModel);
     expect($result)->toBeTrue();
+    expect($serviceLicenseModel->getIps())->toBe([]);
+    expect($timeline)->toBe(['before', 'after']);
 });
 
 test('is license active', function (): void {
@@ -282,7 +302,7 @@ test('is license inactive when order has expired', function (): void {
 
     $expiredOrder = new Order();
     $expiredOrder->setStatus(Order::STATUS_ACTIVE);
-    $expiredOrder->setExpiresAt(new DateTime(date('Y-m-d H:i:s', time() - 3600)));
+    $expiredOrder->setExpiresAt(new DateTimeImmutable(date('Y-m-d H:i:s', time() - 3600)));
 
     $serviceLicenseModel = new ServiceLicense();
 
@@ -302,7 +322,7 @@ test('is license inactive when order has expired', function (): void {
 test('is valid ip', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setIps('{}');
+    $serviceLicenseModel->setIps([]);
     $value = '1.1.1.1';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -320,7 +340,7 @@ test('is valid ip', function (): void {
 test('is valid ip when ip is not in allowed list and validation is not enforced returns true', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setIps('["2.2.2.2"]');
+    $serviceLicenseModel->setIps(['2.2.2.2']);
     $value = '1.1.1.1';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -338,7 +358,7 @@ test('is valid ip when ip is not in allowed list and validation is not enforced 
 test('is valid ip when validate_ip is set and ip does not match returns false', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setIps('["2.2.2.2"]');
+    $serviceLicenseModel->setIps(['2.2.2.2']);
     $serviceLicenseModel->setValidateIp(true);
     $value = '1.1.1.1';
 
@@ -349,7 +369,7 @@ test('is valid ip when validate_ip is set and ip does not match returns false', 
 test('is valid version', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setVersions('{}');
+    $serviceLicenseModel->setVersions([]);
     $value = '1.0';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -367,7 +387,7 @@ test('is valid version', function (): void {
 test('is valid version test2', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setVersions('["2.0"]');
+    $serviceLicenseModel->setVersions(['2.0']);
     $value = '1.0';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -385,7 +405,7 @@ test('is valid version test2', function (): void {
 test('is valid version test3', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setVersions('["2.0"]');
+    $serviceLicenseModel->setVersions(['2.0']);
     $serviceLicenseModel->setValidateVersion(true);
     $value = '1.0';
 
@@ -396,7 +416,7 @@ test('is valid version test3', function (): void {
 test('is valid path', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setPaths('{}');
+    $serviceLicenseModel->setPaths([]);
     $value = '/var';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -414,7 +434,7 @@ test('is valid path', function (): void {
 test('is valid path test2', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setPaths('["/"]');
+    $serviceLicenseModel->setPaths(['/']);
     $value = '/var';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -432,7 +452,7 @@ test('is valid path test2', function (): void {
 test('is valid path test3', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setPaths('["/"]');
+    $serviceLicenseModel->setPaths(['/']);
     $serviceLicenseModel->setValidatePath(true);
     $value = '/var';
 
@@ -443,7 +463,7 @@ test('is valid path test3', function (): void {
 test('is valid host', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setHosts('{}');
+    $serviceLicenseModel->setHosts([]);
     $value = 'site.com';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -461,7 +481,7 @@ test('is valid host', function (): void {
 test('is valid host test2', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setHosts('["fossbilling.org"]');
+    $serviceLicenseModel->setHosts(['fossbilling.org']);
     $value = 'site.com';
 
     $em = Mockery::mock(EntityManagerInterface::class);
@@ -479,7 +499,7 @@ test('is valid host test2', function (): void {
 test('is valid host test3', function (): void {
     $service = new Service();
     $serviceLicenseModel = new ServiceLicense();
-    $serviceLicenseModel->setHosts('["fossbilling.org"]');
+    $serviceLicenseModel->setHosts(['fossbilling.org']);
     $serviceLicenseModel->setValidateHost(true);
     $value = 'site.com';
 
@@ -529,7 +549,7 @@ test('get expiration date', function (): void {
     $expected = '2004-02-12 15:19:21';
 
     $order = new Order();
-    $order->setExpiresAt(new DateTime($expected));
+    $order->setExpiresAt(new DateTimeImmutable($expected));
 
     $serviceLicenseModel = new ServiceLicense();
 
@@ -649,7 +669,7 @@ test('server process rejects expired license', function (): void {
     $em->shouldReceive('getRepository')->with(ServiceLicense::class)->andReturn($repo);
     $em->shouldReceive('flush')->once();
 
-    $requestMock = Mockery::mock(FOSSBilling\Request::class);
+    $requestMock = Mockery::mock(FOSSBilling\Core\Request::class);
     $requestMock->shouldReceive('getClientIp')->once()->andReturn('127.0.0.1');
 
     $di = container();
@@ -687,4 +707,19 @@ test('clientSettableConfigKeys returns the license allowlist', function (): void
     expect($allowed)->not->toContain('validate_host');
     expect($allowed)->not->toContain('validate_path');
     expect($allowed)->not->toContain('validate_version');
+});
+
+test('adminControlledConfigKeys returns the license admin keys', function (): void {
+    $service = new Service();
+
+    expect($service->adminControlledConfigKeys())->toContain(
+        'plugin',
+        'validate_ip',
+        'validate_host',
+        'validate_path',
+        'validate_version',
+        'length',
+        'prefix',
+        'iterations',
+    );
 });

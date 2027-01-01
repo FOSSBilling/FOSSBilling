@@ -15,7 +15,7 @@ declare(strict_types=1);
 
 namespace Box\Mod\Stats\Api;
 
-class Admin extends \FOSSBilling\Api\AbstractApi
+class Admin extends \FOSSBilling\Core\Api\AbstractApi
 {
     /**
      * Return summary of your system.
@@ -93,8 +93,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      * Return refunds by day. If no timespan is selected method returns
      * previous month statistics.
      *
-     * @optional string $date_from - day since refunds are counted
-     * @optional string $date_to - day until refunds are counted
+     * @optional string $date_from - first day, included in the results
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -109,8 +109,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      * Return income by day. If no timespan is selected method returns
      * previous month statistics.
      *
-     * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_from - first day, included in the results
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -124,8 +124,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     /**
      * Return statistics for orders.
      *
-     * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_from - first day, included in the results
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -140,8 +140,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      * Return clients signups by day. If no timespan is selected method returns
      * previous month statistics.
      *
-     * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_from - first day, included in the results
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -180,8 +180,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      * Return invoices by day. If no timespan is selected method returns
      * previous month statistics.
      *
-     * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_from - first day, included in the results
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */
@@ -196,8 +196,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      * Return support tickets by day. If no timespan is selected method returns
      * previous month statistics.
      *
-     * @optional string $date_from - day since income are counted
-     * @optional string $date_to - day until income are counted
+     * @optional string $date_from - first day, included in the results
+     * @optional string $date_to - last day, included in the results
      *
      * @return array
      */

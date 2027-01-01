@@ -65,13 +65,18 @@
                                                     <input class="form-check-input" name="require_email_confirmation" type="checkbox" {% if params.require_email_confirmation|default(false) %}checked="checked"{% endif %}>
                                                     <span class="form-check-label">{{ 'Require Email Confirmation'|trans }}</span>
                                                 </label>
-                                                <small class="form-hint">{{ 'After enabling this feature, existing users who have not yet confirmed their email addresses will also need to do so.'|trans }}</small>
+                                                <small class="form-text">{{ 'After enabling this feature, existing users who have not yet confirmed their email addresses will also need to do so.'|trans }}</small>
                                                 <input type="hidden" name="auto_login_after_signup" value="0">
                                                 <label class="form-check form-switch form-switch-2">
                                                     <input class="form-check-input" name="auto_login_after_signup" value="1" type="checkbox" {% if auto_login_after_signup %}checked="checked"{% endif %}>
                                                     <span class="form-check-label">{{ 'Auto Login After Signup'|trans }}</span>
                                                 </label>
-                                                <small class="form-hint">{{ 'Automatically log clients in after successful registration.'|trans }}</small>
+                                                <small class="form-text">{{ 'Automatically log clients in after successful registration.'|trans }}</small>
+                                                <div>
+                                                    <label class="form-label" for="password-reset-lifetime">{{ 'Password Reset Link Lifetime (minutes)'|trans }}</label>
+                                                    <input class="form-control" id="password-reset-lifetime" name="password_reset_lifetime_minutes" type="number" min="1" max="1440" step="1" value="{{ params.password_reset_lifetime_minutes|default(15) }}" required>
+                                                    <small class="form-text">{{ 'Applies to password setup and reset links. Default: 15 minutes.'|trans }}</small>
+                                                </div>
                                                 <label class="form-check form-switch form-switch-2">
                                                     <input class="form-check-input" name="disable_change_email" type="checkbox" {% if params.disable_change_email|default(false) %}checked="checked"{% endif %}>
                                                     <span class="form-check-label">{{ 'Disable Email Change'|trans }}</span>

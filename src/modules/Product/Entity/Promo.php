@@ -12,9 +12,10 @@ declare(strict_types=1);
 namespace Box\Mod\Product\Entity;
 
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\ApiArrayInterface;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Api\ArrayInterface;
+use FOSSBilling\Core\Api\DateTimeFormat;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Product\Repository\PromoRepository::class)]
 #[ORM\Table(name: 'promo')]
@@ -22,8 +23,9 @@ use FOSSBilling\Interfaces\TimestampInterface;
 #[ORM\Index(name: 'start_index_idx', columns: ['start_at'])]
 #[ORM\Index(name: 'end_index_idx', columns: ['end_at'])]
 #[ORM\Index(name: 'active_index_idx', columns: ['active'])]
+#[ORM\Index(name: 'auto_apply_index_idx', columns: ['auto_apply'])]
 #[ORM\HasLifecycleCallbacks]
-class Promo implements ApiArrayInterface, TimestampInterface
+class Promo implements ArrayInterface, TimestampInterface
 {
     use TimestampTrait;
 
@@ -72,20 +74,35 @@ class Promo implements ApiArrayInterface, TimestampInterface
     /** @phpstan-ignore property.unusedType (column is nullable in the DB) */
     private ?bool $active = false;
 
-    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::TEXT, nullable: true)]
-    private ?string $products = null;
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::JSON, nullable: true)]
+    private ?array $products = null;
 
-    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::TEXT, nullable: true)]
-    private ?string $periods = null;
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::JSON, nullable: true)]
+    private ?array $periods = null;
 
-    #[ORM\Column(name: 'client_groups', type: \Doctrine\DBAL\Types\Types::TEXT, nullable: true)]
-    private ?string $clientGroups = null;
+    #[ORM\Column(name: 'client_groups', type: \Doctrine\DBAL\Types\Types::JSON, nullable: true)]
+    private ?array $clientGroups = null;
 
-    #[ORM\Column(name: 'start_at', type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $startAt = null;
+    #[ORM\Column(name: 'requires_products', type: \Doctrine\DBAL\Types\Types::JSON, nullable: true)]
+    private ?array $requiresProducts = null;
 
-    #[ORM\Column(name: 'end_at', type: \Doctrine\DBAL\Types\Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $endAt = null;
+    #[ORM\Column(name: 'start_at', type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $startAt = null;
+
+    #[ORM\Column(name: 'end_at', type: \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $endAt = null;
+
+    #[ORM\Column(name: 'auto_apply', type: \Doctrine\DBAL\Types\Types::BOOLEAN, nullable: true, options: ['default' => false])]
+    /** @phpstan-ignore property.unusedType (column is nullable in the DB) */
+    private ?bool $autoApply = false;
+
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::INTEGER, nullable: true, options: ['default' => 0])]
+    /** @phpstan-ignore property.unusedType (column is nullable in the DB) */
+    private ?int $priority = 0;
+
+    #[ORM\Column(type: \Doctrine\DBAL\Types\Types::BOOLEAN, nullable: true, options: ['default' => false])]
+    /** @phpstan-ignore property.unusedType (column is nullable in the DB) */
+    private ?bool $stackable = false;
 
     public function toApiArray(): array
     {
@@ -101,13 +118,17 @@ class Promo implements ApiArrayInterface, TimestampInterface
             'once_per_client' => $this->oncePerClient ?? false,
             'recurring' => $this->recurring ?? false,
             'active' => $this->active ?? false,
-            'products' => $this->products,
-            'periods' => $this->periods,
-            'client_groups' => $this->clientGroups,
-            'start_at' => $this->startAt?->format('Y-m-d H:i:s'),
-            'end_at' => $this->endAt?->format('Y-m-d H:i:s'),
-            'created_at' => $this->getCreatedAt()?->format('Y-m-d H:i:s'),
-            'updated_at' => $this->getUpdatedAt()?->format('Y-m-d H:i:s'),
+            'products' => $this->getProducts(),
+            'periods' => $this->getPeriods(),
+            'client_groups' => $this->getClientGroups(),
+            'requires_products' => $this->getRequiresProducts(),
+            'start_at' => DateTimeFormat::format($this->startAt),
+            'end_at' => DateTimeFormat::format($this->endAt),
+            'auto_apply' => $this->autoApply ?? false,
+            'priority' => $this->priority ?? 0,
+            'stackable' => $this->stackable ?? false,
+            'created_at' => DateTimeFormat::format($this->getCreatedAt()),
+            'updated_at' => DateTimeFormat::format($this->getUpdatedAt()),
         ];
     }
 
@@ -236,62 +257,110 @@ class Promo implements ApiArrayInterface, TimestampInterface
         return $this;
     }
 
-    public function getProducts(): ?string
+    public function getProducts(): ?array
     {
         return $this->products;
     }
 
-    public function setProducts(?string $products): self
+    public function setProducts(?array $products): self
     {
         $this->products = $products;
 
         return $this;
     }
 
-    public function getPeriods(): ?string
+    public function getPeriods(): ?array
     {
         return $this->periods;
     }
 
-    public function setPeriods(?string $periods): self
+    public function setPeriods(?array $periods): self
     {
         $this->periods = $periods;
 
         return $this;
     }
 
-    public function getClientGroups(): ?string
+    public function getClientGroups(): ?array
     {
         return $this->clientGroups;
     }
 
-    public function setClientGroups(?string $clientGroups): self
+    public function setClientGroups(?array $clientGroups): self
     {
         $this->clientGroups = $clientGroups;
 
         return $this;
     }
 
-    public function getStartAt(): ?\DateTime
+    public function getRequiresProducts(): ?array
+    {
+        return $this->requiresProducts;
+    }
+
+    public function setRequiresProducts(?array $requiresProducts): self
+    {
+        $this->requiresProducts = $requiresProducts;
+
+        return $this;
+    }
+
+    public function getStartAt(): ?\DateTimeImmutable
     {
         return $this->startAt;
     }
 
-    public function setStartAt(?\DateTime $startAt): self
+    public function setStartAt(?\DateTimeImmutable $startAt): self
     {
         $this->startAt = $startAt;
 
         return $this;
     }
 
-    public function getEndAt(): ?\DateTime
+    public function getEndAt(): ?\DateTimeImmutable
     {
         return $this->endAt;
     }
 
-    public function setEndAt(?\DateTime $endAt): self
+    public function setEndAt(?\DateTimeImmutable $endAt): self
     {
         $this->endAt = $endAt;
+
+        return $this;
+    }
+
+    public function isAutoApply(): bool
+    {
+        return $this->autoApply ?? false;
+    }
+
+    public function setAutoApply(bool $autoApply): self
+    {
+        $this->autoApply = $autoApply;
+
+        return $this;
+    }
+
+    public function getPriority(): int
+    {
+        return $this->priority ?? 0;
+    }
+
+    public function setPriority(?int $priority): self
+    {
+        $this->priority = max(0, $priority ?? 0);
+
+        return $this;
+    }
+
+    public function isStackable(): bool
+    {
+        return $this->stackable ?? false;
+    }
+
+    public function setStackable(bool $stackable): self
+    {
+        $this->stackable = $stackable;
 
         return $this;
     }

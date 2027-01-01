@@ -162,13 +162,39 @@
 
                     {% block summary_actions %}
                         {% set order_actions %}
-                    {% if order.status == 'pending_setup' or order.status == 'failed_setup' %}
+                    {% set addon_activation_attempt = order.addon_activation_attempt|default(null) %}
+                    {% set provisioning_retry_token = order.provisioning_retry_token|default(null) %}
+                    {% if addon_activation_attempt and order.status in ['pending_setup', 'failed_setup', 'active'] %}
+                    <a class="btn btn-outline-primary"
+                        {{ fb_api_link({href: 'order/confirm_addon_activation'|api_url(query: {id: order.id, addon_activation_attempt: addon_activation_attempt}), modal: {type: 'confirm', title: 'Have you verified that the provider already activated this add-on?'|trans}, reload: true}) }}>
+                        {{ 'Confirm already active'|trans }}
+                    </a>
+                    {% endif %}
+                    {% if provisioning_retry_token and order.provisioning_retry_invoice_status == 'failed' %}
+                    <a class="btn btn-outline-primary" href="{{ 'invoice/failed-items'|url }}">{{ 'Review failed invoice items'|trans }}</a>
+                    {% elseif provisioning_retry_token and order.provisioning_retry_invoice_status %}
+                    <span class="text-secondary">{{ 'Wait for the invoice activation item to finish before approving a retry.'|trans }}</span>
+                    {% elseif provisioning_retry_token %}
+                    {% set confirm_provisioning = order.provisioning_review_action|default('retry') == 'confirm' %}
+                    {% set provisioning_action = order.status == 'canceled' ? 'order/uncancel' : 'order/activate' %}
+                    <a class="btn btn-warning"
+                        {{ fb_api_link({href: provisioning_action|api_url(query: {id: order.id, provisioning_retry_token: provisioning_retry_token}), modal: {type: 'confirm', title: confirm_provisioning ? 'Have you verified that the hosting account and its domain are fully set up in the control panel?'|trans : 'Have you verified that the previous hosting request settled and that the resource is absent?'|trans}, reload: true}) }}>
+                        {{ confirm_provisioning ? 'Confirm setup complete'|trans : 'Approve one retry'|trans }}
+                    </a>
+                    {% elseif order.status == 'pending_setup' or order.status == 'failed_setup' %}
                     <a class="btn btn-primary"
-                        {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id}), modal: {type: 'confirm', title: 'Are you sure?'|trans}, reload: true}) }}>
+                        {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id, addon_activation_attempt: addon_activation_attempt}), modal: {type: 'confirm', title: addon_activation_attempt ? 'Have you confirmed that the provider did not activate this add-on?'|trans : 'Are you sure?'|trans}, reload: true}) }}>
                         <svg class="icon" width="24" height="24">
                             <use href="#player-play" />
                         </svg>
                         <span>{{ 'Activate'|trans }}</span>
+                    </a>
+                    {% endif %}
+
+                    {% if order.status == 'active' and order.meta.deferred_hosting_addons|default(false) %}
+                    <a class="btn btn-outline-primary"
+                        {{ fb_api_link({href: 'order/activate'|api_url(query: {id: order.id}), modal: {type: 'confirm'}, reload: true}) }}>
+                        {{ 'Queue pending add-ons'|trans }}
                     </a>
                     {% endif %}
 
@@ -216,7 +242,7 @@
                     </a>
                     {% endif %}
 
-                    {% if order.status == 'canceled' %}
+                    {% if order.status == 'canceled' and not provisioning_retry_token %}
                     <a class="btn btn-primary"
                         {{ fb_api_link({href: 'order/uncancel'|api_url(query: {id: order.id}), modal: {type: 'confirm', title: 'Are you sure?'|trans}, reload: true}) }}>
                         <svg class="icon" width="24" height="24">
@@ -381,7 +407,7 @@
                                 <div class="col-lg-6">
                                     <label class="form-label" for="expires_at">{{ 'Date Expires'|trans }}</label>
                                     <div class="input-icon">
-                                        <input class="form-control datepicker"
+                                        <input class="form-control datepicker" data-clear-label="{{ 'Clear date'|trans }}" data-invalid-date-label="{{ 'Enter a valid date in YYYY-MM-DD format.'|trans }}"
                                                id="expires_at"
                                                value="{% if order.expires_at %}{{ order.expires_at|date('Y-m-d') }}{% endif %}"
                                                name="expires_at"
@@ -409,6 +435,24 @@
                                     <div class="form-text">{{ 'Leave empty to inherit the product setting (%days% days).'|trans({ '%days%': order.product_suspension_grace_days|default(0) }) }}</div>
                                 </div>
                                 <div class="col-lg-6">
+                                    <label class="form-label d-block">{{ 'Merge Renewal Invoices'|trans }}</label>
+                                    <div class="d-flex flex-wrap gap-3">
+                                        <label class="form-check">
+                                            <input class="form-check-input" type="radio" name="merge_renewals" value=""{% if order.meta.merge_renewals|default('') == '' %} checked{% endif %}>
+                                            <span class="form-check-label">{{ 'Inherit'|trans }}</span>
+                                        </label>
+                                        <label class="form-check">
+                                            <input class="form-check-input" type="radio" name="merge_renewals" value="1"{% if order.meta.merge_renewals|default('') == '1' %} checked{% endif %}>
+                                            <span class="form-check-label">{{ 'Yes'|trans }}</span>
+                                        </label>
+                                        <label class="form-check">
+                                            <input class="form-check-input" type="radio" name="merge_renewals" value="0"{% if order.meta.merge_renewals|default('') == '0' %} checked{% endif %}>
+                                            <span class="form-check-label">{{ 'No'|trans }}</span>
+                                        </label>
+                                    </div>
+                                    <div class="form-text">{{ 'Combine this order’s renewals with other orders from the same client, currency, due date, and billing period. Inherits the client preference, then the global setting.'|trans }}</div>
+                                </div>
+                                <div class="col-lg-6">
                                     <label class="form-label" for="order_reason">{{ 'Reason'|trans }}</label>
                                     <input class="form-control" id="order_reason" type="text" name="reason" value="{{ order.reason }}">
                                 </div>
@@ -430,7 +474,7 @@
                                 </div>
                                 <div class="col-12">
                                     <label class="form-label" for="order_notes">{{ 'Notes'|trans }}</label>
-                                    <textarea class="form-control" id="order_notes" name="notes" rows="3">{{ order.notes }}</textarea>
+                                    <textarea data-bs-toggle="autosize" class="form-control" id="order_notes" name="notes" rows="3">{{ order.notes }}</textarea>
                                 </div>
                             </div>
                         {% endblock %}
@@ -447,6 +491,48 @@
 
         <div class="tab-pane fade" id="tab-config" role="tabpanel">
             <div class="card-body">
+                {% if order.service_type == 'hosting' and order.status in ['pending_setup', 'failed_setup'] and has_permission('servicehosting', 'manage_accounts') %}
+                    {% set refresh_preview = admin.servicehosting_refresh_product_config_preview({order_id: order.id}) %}
+                    <details class="mb-3">
+                        <summary>{{ 'Refresh hosting configuration'|trans }}</summary>
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th>{{ 'Setting'|trans }}</th>
+                                    <th>{{ 'Current'|trans }}</th>
+                                    <th>{{ 'From product'|trans }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <th>{{ 'Server'|trans }}</th>
+                                    <td>{{ refresh_preview.current.server_name|default('Missing server'|trans) }} (#{{ refresh_preview.current.server_id }})</td>
+                                    <td>{{ refresh_preview.proposed.server_name|default('Missing server'|trans) }} (#{{ refresh_preview.proposed.server_id }})</td>
+                                </tr>
+                                <tr>
+                                    <th>{{ 'Hosting plan'|trans }}</th>
+                                    <td>{{ refresh_preview.current.hosting_plan_name|default('Missing hosting plan'|trans) }} (#{{ refresh_preview.current.hosting_plan_id }})</td>
+                                    <td>{{ refresh_preview.proposed.hosting_plan_name|default('Missing hosting plan'|trans) }} (#{{ refresh_preview.proposed.hosting_plan_id }})</td>
+                                </tr>
+                                <tr>
+                                    <th>{{ 'Reseller'|trans }}</th>
+                                    <td>{{ refresh_preview.current.reseller ? 'Yes'|trans : 'No'|trans }}</td>
+                                    <td>{{ refresh_preview.proposed.reseller ? 'Yes'|trans : 'No'|trans }}</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        {% if refresh_preview.has_saved_username %}
+                            <p class="alert alert-warning">{{ 'Refresh is blocked because this account has a saved username. Provisioning may have succeeded or failed; check the hosting server before changing its settings.'|trans }}</p>
+                        {% elseif not refresh_preview.proposed.valid %}
+                            <p class="alert alert-warning">{{ 'Configure a valid server and hosting plan for the product before refreshing.'|trans }}</p>
+                        {% endif %}
+                        <form method="post" action="{{ 'servicehosting/refresh_product_config'|api_url }}" {{ fb_api_form({reload: true, message: 'Hosting configuration refreshed'|trans}) }}>
+                            <p>{{ 'Apply these product settings to this order. The domain, credentials and billing terms will stay the same.'|trans }}</p>
+                            <input type="hidden" name="order_id" value="{{ order.id }}">
+                            <button class="btn btn-secondary mb-3" type="submit" {% if not refresh_preview.can_refresh %}disabled{% endif %}>{{ 'Refresh hosting configuration from product'|trans }}</button>
+                        </form>
+                    </details>
+                {% endif %}
                 <form method="post" action="{{ 'order/update_config'|api_url }}" {{ fb_api_form({ reload: true}) }}>
                     {% embed 'partial_admin_form_card.html.twig' with {
                         title: 'Order Configuration'|trans,
@@ -556,7 +642,7 @@
                         </div>
                     </div>
                 {% endif %}
-            {% elseif order.form_id and guest.extension_is_on({ 'mod': 'formbuilder' }) %}
+            {% elseif order.form_id and guest.extension_is_on({"module": 'formbuilder' }) %}
                 {{ include('mod_formbuilder_manage.html.twig', order) }}
             {% else %}
                 {# trans 'Order form was not found' #}

@@ -13,14 +13,18 @@ namespace Box\Mod\Invoice\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
-use FOSSBilling\Doctrine\TimestampTrait;
-use FOSSBilling\Interfaces\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampInterface;
+use FOSSBilling\Core\Doctrine\TimestampTrait;
 
 #[ORM\Entity(repositoryClass: \Box\Mod\Invoice\Repository\InvoiceRepository::class)]
 #[ORM\Table(name: 'invoice')]
 #[ORM\Index(name: 'invoice_client_id_idx', columns: ['client_id'])]
-#[ORM\Index(name: 'invoice_status_approved_due_at_idx', columns: ['status', 'approved', 'due_at'])]
+#[ORM\Index(name: 'invoice_status_issued_due_at_idx', columns: ['status', 'issued', 'due_at'])]
 #[ORM\UniqueConstraint(name: 'hash', columns: ['hash'])]
+#[ORM\Index(name: 'invoice_credit_note_for_idx', columns: ['credit_note_for_invoice_id'])]
+#[ORM\Index(name: 'invoice_debit_note_for_idx', columns: ['debit_note_for_invoice_id'])]
+#[ORM\Index(name: 'invoice_replaces_invoice_idx', columns: ['replaces_invoice_id'])]
+#[ORM\Index(name: 'invoice_replaced_by_invoice_idx', columns: ['replaced_by_invoice_id'])]
 #[ORM\HasLifecycleCallbacks]
 class Invoice implements TimestampInterface
 {
@@ -64,6 +68,9 @@ class Invoice implements TimestampInterface
     #[ORM\Column(name: 'base_refund', type: Types::DECIMAL, precision: 18, scale: 2, nullable: true)]
     private ?string $baseRefund = null;
 
+    #[ORM\Column(name: 'base_refund_tax', type: Types::DECIMAL, precision: 18, scale: 2, nullable: true)]
+    private ?string $baseRefundTax = null;
+
     #[ORM\Column(type: Types::DECIMAL, precision: 18, scale: 2, nullable: true)]
     private ?string $refund = null;
 
@@ -78,6 +85,18 @@ class Invoice implements TimestampInterface
 
     #[ORM\Column(type: Types::STRING, length: 50, options: ['default' => self::STATUS_UNPAID])]
     private string $status = self::STATUS_UNPAID;
+
+    #[ORM\Column(name: 'credit_note_for_invoice_id', type: Types::BIGINT, nullable: true)]
+    private ?int $creditNoteForInvoiceId = null;
+
+    #[ORM\Column(name: 'debit_note_for_invoice_id', type: Types::BIGINT, nullable: true)]
+    private ?int $debitNoteForInvoiceId = null;
+
+    #[ORM\Column(name: 'replaces_invoice_id', type: Types::BIGINT, nullable: true)]
+    private ?int $replacesInvoiceId = null;
+
+    #[ORM\Column(name: 'replaced_by_invoice_id', type: Types::BIGINT, nullable: true)]
+    private ?int $replacedByInvoiceId = null;
 
     #[ORM\Column(name: 'seller_company', type: Types::STRING, length: 255, nullable: true)]
     private ?string $sellerCompany = null;
@@ -130,9 +149,6 @@ class Invoice implements TimestampInterface
     #[ORM\Column(name: 'buyer_phone', type: Types::STRING, length: 255, nullable: true)]
     private ?string $buyerPhone = null;
 
-    #[ORM\Column(name: 'buyer_phone_cc', type: Types::STRING, length: 255, nullable: true)]
-    private ?string $buyerPhoneCc = null;
-
     #[ORM\Column(name: 'buyer_email', type: Types::STRING, length: 255, nullable: true)]
     private ?string $buyerEmail = null;
 
@@ -141,7 +157,44 @@ class Invoice implements TimestampInterface
     private ?PayGateway $gateway = null;
 
     #[ORM\Column(type: Types::BOOLEAN, options: ['default' => false])]
-    private bool $approved = false;
+    private bool $issued = false;
+
+    #[ORM\Column(name: 'subscription_payment_draft', type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $subscriptionPaymentDraft = false;
+
+    public function isSubscriptionPaymentDraft(): bool
+    {
+        return $this->subscriptionPaymentDraft;
+    }
+
+    public function setSubscriptionPaymentDraft(): void
+    {
+        $this->subscriptionPaymentDraft = true;
+    }
+
+    /** @var array<int, string|null>|null Expiry quoted for each order in a cron draft. */
+    #[ORM\Column(name: 'cron_renewal_expiries', type: Types::JSON, nullable: true)]
+    private ?array $cronRenewalExpiries = null;
+
+    /** @return array<int, string|null>|null */
+    public function getCronRenewalExpiries(): ?array
+    {
+        return $this->cronRenewalExpiries;
+    }
+
+    /** @param array<int, string|null> $expiries */
+    public function setCronRenewalExpiries(array $expiries): void
+    {
+        $this->cronRenewalExpiries = $expiries;
+    }
+
+    // 0: no pending event; 1: retry credit first; 2: event only; bit 4: email queued; bit 8: issuance event dispatched; bit 16: renewal deadline policy unresolved.
+    #[ORM\Column(name: 'issue_notification_state', type: Types::SMALLINT, options: ['default' => 0])]
+    private int $issueNotificationState = 0;
+
+    /** Automatic issue notification waits until this time; null sends immediately. */
+    #[ORM\Column(name: 'issue_notification_not_before', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $issueNotificationNotBefore = null;
 
     #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
     private ?string $taxname = null;
@@ -149,17 +202,17 @@ class Invoice implements TimestampInterface
     #[ORM\Column(type: Types::STRING, length: 35, nullable: true)]
     private ?string $taxrate = null;
 
-    #[ORM\Column(name: 'due_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $dueAt = null;
+    #[ORM\Column(name: 'due_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $dueAt = null;
 
-    #[ORM\Column(name: 'reminded_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $remindedAt = null;
+    #[ORM\Column(name: 'reminded_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $remindedAt = null;
 
-    #[ORM\Column(name: 'paid_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $paidAt = null;
+    #[ORM\Column(name: 'paid_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $paidAt = null;
 
-    #[ORM\Column(name: 'hash_expires_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    private ?\DateTime $hashExpiresAt = null;
+    #[ORM\Column(name: 'hash_expires_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $hashExpiresAt = null;
 
     public function getId(): ?int
     {
@@ -274,6 +327,18 @@ class Invoice implements TimestampInterface
         return $this;
     }
 
+    public function getBaseRefundTax(): ?string
+    {
+        return $this->baseRefundTax;
+    }
+
+    public function setBaseRefundTax(string|int|float|null $baseRefundTax): self
+    {
+        $this->baseRefundTax = $baseRefundTax === null ? null : (string) $baseRefundTax;
+
+        return $this;
+    }
+
     public function getRefund(): ?string
     {
         return $this->refund;
@@ -330,6 +395,54 @@ class Invoice implements TimestampInterface
     public function setStatus(string $status): self
     {
         $this->status = $status;
+
+        return $this;
+    }
+
+    public function getCreditNoteForInvoiceId(): ?int
+    {
+        return $this->creditNoteForInvoiceId;
+    }
+
+    public function setCreditNoteForInvoiceId(?int $creditNoteForInvoiceId): self
+    {
+        $this->creditNoteForInvoiceId = $creditNoteForInvoiceId;
+
+        return $this;
+    }
+
+    public function getDebitNoteForInvoiceId(): ?int
+    {
+        return $this->debitNoteForInvoiceId;
+    }
+
+    public function setDebitNoteForInvoiceId(?int $debitNoteForInvoiceId): self
+    {
+        $this->debitNoteForInvoiceId = $debitNoteForInvoiceId;
+
+        return $this;
+    }
+
+    public function getReplacesInvoiceId(): ?int
+    {
+        return $this->replacesInvoiceId;
+    }
+
+    public function setReplacesInvoiceId(?int $replacesInvoiceId): self
+    {
+        $this->replacesInvoiceId = $replacesInvoiceId;
+
+        return $this;
+    }
+
+    public function getReplacedByInvoiceId(): ?int
+    {
+        return $this->replacedByInvoiceId;
+    }
+
+    public function setReplacedByInvoiceId(?int $replacedByInvoiceId): self
+    {
+        $this->replacedByInvoiceId = $replacedByInvoiceId;
 
         return $this;
     }
@@ -538,18 +651,6 @@ class Invoice implements TimestampInterface
         return $this;
     }
 
-    public function getBuyerPhoneCc(): ?string
-    {
-        return $this->buyerPhoneCc;
-    }
-
-    public function setBuyerPhoneCc(?string $buyerPhoneCc): self
-    {
-        $this->buyerPhoneCc = $buyerPhoneCc;
-
-        return $this;
-    }
-
     public function getBuyerEmail(): ?string
     {
         return $this->buyerEmail;
@@ -574,14 +675,38 @@ class Invoice implements TimestampInterface
         return $this;
     }
 
-    public function isApproved(): bool
+    public function isIssued(): bool
     {
-        return $this->approved;
+        return $this->issued;
     }
 
-    public function setApproved(bool $approved): self
+    public function setIssued(bool $issued): self
     {
-        $this->approved = $approved;
+        $this->issued = $issued;
+
+        return $this;
+    }
+
+    public function getIssueNotificationState(): int
+    {
+        return $this->issueNotificationState;
+    }
+
+    public function setIssueNotificationState(int $state): self
+    {
+        $this->issueNotificationState = $state;
+
+        return $this;
+    }
+
+    public function getIssueNotificationNotBefore(): ?\DateTimeImmutable
+    {
+        return $this->issueNotificationNotBefore;
+    }
+
+    public function setIssueNotificationNotBefore(?\DateTimeImmutable $notBefore): self
+    {
+        $this->issueNotificationNotBefore = $notBefore;
 
         return $this;
     }
@@ -610,48 +735,48 @@ class Invoice implements TimestampInterface
         return $this;
     }
 
-    public function getDueAt(): ?\DateTime
+    public function getDueAt(): ?\DateTimeImmutable
     {
         return $this->dueAt;
     }
 
-    public function setDueAt(?\DateTime $dueAt): self
+    public function setDueAt(?\DateTimeImmutable $dueAt): self
     {
         $this->dueAt = $dueAt;
 
         return $this;
     }
 
-    public function getRemindedAt(): ?\DateTime
+    public function getRemindedAt(): ?\DateTimeImmutable
     {
         return $this->remindedAt;
     }
 
-    public function setRemindedAt(?\DateTime $remindedAt): self
+    public function setRemindedAt(?\DateTimeImmutable $remindedAt): self
     {
         $this->remindedAt = $remindedAt;
 
         return $this;
     }
 
-    public function getPaidAt(): ?\DateTime
+    public function getPaidAt(): ?\DateTimeImmutable
     {
         return $this->paidAt;
     }
 
-    public function setPaidAt(?\DateTime $paidAt): self
+    public function setPaidAt(?\DateTimeImmutable $paidAt): self
     {
         $this->paidAt = $paidAt;
 
         return $this;
     }
 
-    public function getHashExpiresAt(): ?\DateTime
+    public function getHashExpiresAt(): ?\DateTimeImmutable
     {
         return $this->hashExpiresAt;
     }
 
-    public function setHashExpiresAt(?\DateTime $hashExpiresAt): self
+    public function setHashExpiresAt(?\DateTimeImmutable $hashExpiresAt): self
     {
         $this->hashExpiresAt = $hashExpiresAt;
 

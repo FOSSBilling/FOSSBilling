@@ -14,18 +14,36 @@ namespace Box\Mod\Support\Repository;
 use Box\Mod\Support\Entity\Helpdesk;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\QueryBuilder;
+use FOSSBilling\Core\Doctrine\SearchQueryHelper;
+use FOSSBilling\Core\SortOptions;
 
 class HelpdeskRepository extends EntityRepository
 {
     public function getSearchQueryBuilder(array $data): QueryBuilder
     {
-        $qb = $this->createQueryBuilder('h')
-            ->orderBy('h.id', 'DESC');
+        $qb = $this->createQueryBuilder('h');
 
-        if (isset($data['search']) && trim((string) $data['search']) !== '') {
-            $search = '%' . mb_strtolower(trim((string) $data['search'])) . '%';
-            $qb->andWhere('(LOWER(h.name) LIKE :search OR LOWER(h.email) LIKE :search OR LOWER(h.signature) LIKE :search)')
+        $search = is_string($data['search'] ?? null) ? trim($data['search']) : '';
+        if ($search !== '') {
+            $search = '%' . mb_strtolower(SearchQueryHelper::escapeLike($search)) . '%';
+            $qb->andWhere('(LOWER(h.name) LIKE :search ESCAPE \'!\' OR LOWER(h.email) LIKE :search ESCAPE \'!\' OR LOWER(h.signature) LIKE :search ESCAPE \'!\')')
                 ->setParameter('search', $search);
+        }
+
+        $sort = SortOptions::fromArray($data, [
+            'id' => 'h.id',
+            'name' => 'h.name',
+            'email' => 'h.email',
+            'created_at' => 'h.createdAt',
+            'updated_at' => 'h.updatedAt',
+        ]);
+        if ($sort->isSorted()) {
+            $qb->orderBy($sort->expression, $sort->direction);
+            if ($sort->expression !== 'h.id') {
+                $qb->addOrderBy('h.id', $sort->direction);
+            }
+        } else {
+            $qb->orderBy('h.id', \SortDirection::Descending);
         }
 
         return $qb;
@@ -38,7 +56,7 @@ class HelpdeskRepository extends EntityRepository
     {
         $rows = $this->createQueryBuilder('h')
             ->select('h.id, h.name')
-            ->orderBy('h.id', 'ASC')
+            ->orderBy('h.id', \SortDirection::Ascending)
             ->getQuery()
             ->getArrayResult();
 
