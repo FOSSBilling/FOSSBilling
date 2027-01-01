@@ -10,7 +10,7 @@
 
 declare(strict_types=1);
 
-// cspell:ignore Crème Straße strasse Όροι Χρήσης oroi chreses Привет мир privet
+// cspell:ignore Crème Straße strasse ß Όροι Χρήσης oroi chreses Привет мир privet ０
 
 use FOSSBilling\Core\Utils\Str;
 
@@ -22,4 +22,16 @@ test('slugs transliterate letters outside ASCII', function (string $title, strin
     'German sharp s' => ['Straße', 'strasse'],
     'Greek' => ['Όροι Χρήσης', 'oroi-chreses'],
     'Cyrillic' => ['Привет мир', 'privet-mir'],
+]);
+
+test('slugs preserve a transliterated zero', function (): void {
+    expect(Str::slug('０'))->toBe('0');
+});
+
+test('slugs are capped at 255 characters', function (string $title, string $expected): void {
+    expect(Str::slug($title))->toBe($expected);
+})->with([
+    'long ASCII' => [str_repeat('a', 300), str_repeat('a', 255)],
+    'transliteration expansion' => [str_repeat('ß', 200), str_repeat('s', 255)],
+    'trailing hyphen' => [str_repeat('a', 254) . ' b', str_repeat('a', 254)],
 ]);
