@@ -83,6 +83,30 @@ test('a stale expected email skips issuance without revoking the latest token', 
         ->and($this->service->approveClientEmailByHash($current))->toBeTrue();
 });
 
+test('signup confirmation sender skips a stale client email', function (): void {
+    $this->connection->update('client', ['email' => 'latest@example.com'], ['id' => 1]);
+    $emailService = Mockery::mock(Box\Mod\Email\Service::class);
+    $emailService->shouldNotReceive('sendTemplate');
+    $this->di['mod_config'] = $this->di->protect(fn (): array => ['require_email_confirmation' => true]);
+    $this->di['mod_service'] = $this->di->protect(fn (string $name) => $name === 'email' ? $emailService : $this->service);
+
+    $this->service->sendSignupEmail(new Box\Mod\Client\Event\AfterClientSignUpEvent(1));
+
+    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0);
+});
+
+test('admin welcome confirmation sender skips a stale client email', function (): void {
+    $this->connection->update('client', ['email' => 'latest@example.com'], ['id' => 1]);
+    $emailService = Mockery::mock(Box\Mod\Email\Service::class);
+    $emailService->shouldNotReceive('sendTemplate');
+    $this->di['mod_config'] = $this->di->protect(fn (): array => ['require_email_confirmation' => true]);
+    $this->di['mod_service'] = $this->di->protect(fn (string $name) => $name === 'email' ? $emailService : $this->service);
+
+    $this->service->sendAdminCreatedWelcomeEmailForClient($this->client);
+
+    expect((int) $this->connection->fetchOne('SELECT COUNT(*) FROM extension_meta WHERE client_id = 1'))->toBe(0);
+});
+
 test('revocation prevents restoring an old address from reviving its link', function (): void {
     $hash = ($this->issue)();
     $this->service->revokeEmailConfirmations(1);

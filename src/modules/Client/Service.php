@@ -278,8 +278,19 @@ class Service implements InjectionAwareInterface
             $email['require_email_confirmation'] = false;
             if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
                 $clientService = $di['mod_service']('client');
+                $client = $clientService->get(['id' => $event->clientId]);
+                $expectedEmail = $client->getEmail();
+                if ($expectedEmail === null) {
+                    return;
+                }
+
+                $link = $clientService->generateEmailConfirmationLink($event->clientId, $expectedEmail);
+                if ($link === null) {
+                    return;
+                }
+
                 $email['require_email_confirmation'] = true;
-                $email['email_confirmation_link'] = $clientService->generateEmailConfirmationLink($event->clientId);
+                $email['email_confirmation_link'] = $link;
             }
 
             $emailService->sendTemplate($email);
@@ -840,6 +851,19 @@ class Service implements InjectionAwareInterface
     {
         try {
             $clientId = (int) $client->getId();
+            $config = $this->di['mod_config']('client');
+            $confirmationLink = null;
+            if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
+                $expectedEmail = $client->getEmail();
+                if ($expectedEmail === null) {
+                    return;
+                }
+
+                $confirmationLink = $this->generateEmailConfirmationLink($clientId, $expectedEmail);
+                if ($confirmationLink === null) {
+                    return;
+                }
+            }
 
             $email = [];
             $email['to_client'] = $clientId;
@@ -848,11 +872,9 @@ class Service implements InjectionAwareInterface
             $email['password_reset_lifetime_minutes'] = PasswordResetLifetime::minutesFromDi($this->di);
             $email['send_now'] = true;
             $email['require_email_confirmation'] = false;
-
-            $config = $this->di['mod_config']('client');
-            if (isset($config['require_email_confirmation']) && $config['require_email_confirmation']) {
+            if ($confirmationLink !== null) {
                 $email['require_email_confirmation'] = true;
-                $email['email_confirmation_link'] = $this->generateEmailConfirmationLink($clientId);
+                $email['email_confirmation_link'] = $confirmationLink;
             }
 
             $emailService = $this->di['mod_service']('email');

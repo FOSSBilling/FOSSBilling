@@ -82,8 +82,10 @@ test('sendSignupEmail sends the client signup email', function (): void {
 });
 
 test('sendSignupEmail includes a confirmation link when required', function (): void {
+    $client = createEntity(Box\Mod\Client\Entity\Client::class, ['id' => 1, 'email' => 'owner@example.com']);
     $service = Mockery::mock(Box\Mod\Client\Service::class)->makePartial();
-    $service->shouldReceive('generateEmailConfirmationLink')->once()->with(1)->andReturn('Link_string');
+    $service->shouldReceive('get')->once()->with(['id' => 1])->andReturn($client);
+    $service->shouldReceive('generateEmailConfirmationLink')->once()->with(1, 'owner@example.com')->andReturn('Link_string');
 
     $emailService = Mockery::mock(Box\Mod\Email\Service::class);
     $emailService->shouldReceive('sendTemplate')
