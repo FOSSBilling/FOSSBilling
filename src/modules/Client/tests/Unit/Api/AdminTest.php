@@ -581,12 +581,15 @@ test('update applies an authorized email change and ignores the submitted approv
     $clientRepository = Mockery::mock(Box\Mod\Client\Repository\ClientRepository::class);
     $clientRepository->shouldReceive('find')->once()->with(1)->andReturn($client);
 
+    $inTransaction = false;
+
     $clientService = Mockery::mock(Box\Mod\Client\Service::class);
     $clientService->shouldReceive('emailAlreadyRegistered')->once()->with('new@example.com', $client)->andReturn(false);
     $clientService->shouldReceive('applyEmailChange')
         ->once()
         ->with($client, 'new@example.com')
-        ->andReturnUsing(static function (Box\Mod\Client\Entity\Client $changedClient, string $email): void {
+        ->andReturnUsing(static function (Box\Mod\Client\Entity\Client $changedClient, string $email) use (&$inTransaction): void {
+            expect($inTransaction)->toBeTrue();
             $changedClient->setEmail($email);
             $changedClient->setEmailApproved(false);
         });
@@ -600,8 +603,19 @@ test('update applies an authorized email change and ignores the submitted approv
     $di = container();
     $em = $di['em'];
     $em->shouldReceive('getRepository')->with(Box\Mod\Client\Entity\Client::class)->andReturn($clientRepository);
+    $em->shouldReceive('wrapInTransaction')->once()->andReturnUsing(static function (callable $callback) use (&$inTransaction): mixed {
+        $inTransaction = true;
+
+        try {
+            return $callback();
+        } finally {
+            $inTransaction = false;
+        }
+    });
     $em->shouldReceive('persist')->once()->with($client);
-    $em->shouldReceive('flush')->once();
+    $em->shouldReceive('flush')->once()->andReturnUsing(static function () use (&$inTransaction): void {
+        expect($inTransaction)->toBeTrue();
+    });
     $di['mod_service'] = $di->protect(moduleService(['staff' => $staffService, 'client' => $clientService]));
     $di['logger'] = new Tests\Helpers\TestLogger();
 

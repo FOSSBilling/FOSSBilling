@@ -473,16 +473,19 @@ class Admin extends \FOSSBilling\Core\Api\AbstractApi
             $client->setBillingEmail($data['billing_email']);
         }
 
-        if ($emailChanged) {
-            $service->applyEmailChange($client, $data['email']);
-        }
+        $em = $this->getDi()['em'];
+        $em->wrapInTransaction(function () use ($client, $data, $emailChanged, $em, $service): void {
+            if ($emailChanged) {
+                $service->applyEmailChange($client, $data['email']);
+            }
 
-        if ($client->getStatus() !== Client::ACTIVE) {
-            $client->setApiToken(null);
-        }
+            if ($client->getStatus() !== Client::ACTIVE) {
+                $client->setApiToken(null);
+            }
 
-        $this->getDi()['em']->persist($client);
-        $this->getDi()['em']->flush();
+            $em->persist($client);
+            $em->flush();
+        });
 
         if ($client->getStatus() !== Client::ACTIVE && $previousStatus === Client::ACTIVE) {
             $profileService = $this->getDi()['mod_service']('profile');
