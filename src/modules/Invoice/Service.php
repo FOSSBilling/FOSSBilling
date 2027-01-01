@@ -2832,8 +2832,8 @@ class Service implements InjectionAwareInterface
             $em = $this->di['em'];
             $connection = $em->getConnection();
             $em->refresh($transaction);
-            $linkedPayPalCredit = !$offline && $transaction->hasReconciledPayPalAutoPayCredit();
-            $finishOlderReconciliation = $linkedPayPalCredit && $transaction->getStatus() === Transaction::STATUS_PROCESSING;
+            $reconciledReceiptType = $offline ? null : ServicePayGateway::getReconciledPaymentReceiptType($transaction);
+            $finishOlderReconciliation = $reconciledReceiptType !== null && $transaction->getStatus() === Transaction::STATUS_PROCESSING;
             if (!$finishOlderReconciliation && $transaction->getStatus() !== Transaction::STATUS_PROCESSED) {
                 throw new InformationException('Gateway payment has not been committed.');
             }
@@ -2852,7 +2852,7 @@ class Service implements InjectionAwareInterface
                 }
             } else {
                 $receipt = $em->getRepository(ClientBalance::class)->findOneBy(['gatewayTransactionId' => $transaction->getId()]);
-                if ($linkedPayPalCredit && $receipt instanceof ClientBalance) {
+                if ($reconciledReceiptType !== null && $receipt instanceof ClientBalance) {
                     $em->refresh($receipt);
                 }
                 $client = $receipt?->getClient();
@@ -2865,9 +2865,10 @@ class Service implements InjectionAwareInterface
                         || strcasecmp($currency, (string) $invoice->getCurrency()) !== 0))) {
                     throw new InformationException('Gateway payment completion does not match its committed receipt.');
                 }
-                if ($linkedPayPalCredit) {
-                    $reference = (string) $transaction->getTxnId();
-                    if ($reference === '' || $receipt->getType() !== 'PayPal' || $receipt->getGatewayTransactionId() !== $transaction->getId()
+                if ($reconciledReceiptType !== null) {
+                    $reference = PaymentCredit::reference($transaction, []);
+                    if ($reference === '' || str_starts_with($reference, 'transaction:') || $receipt->getType() !== $reconciledReceiptType
+                        || $receipt->getGatewayTransactionId() !== $transaction->getId()
                         || !hash_equals($receipt->getGatewayReceiptKey(), hash('sha256', $transaction->getGateway()?->getId() . ':' . $reference))) {
                         throw new InformationException('Gateway payment completion does not match its committed receipt.');
                     }

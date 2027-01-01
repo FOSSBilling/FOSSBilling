@@ -129,13 +129,6 @@ class Transaction implements TimestampInterface
         return $this;
     }
 
-    public function hasReconciledPayPalAutoPayCredit(): bool
-    {
-        return $this->creditRecoveryState === self::WALLET_CREDIT_LINKED
-            && $this->gateway?->getGateway() === 'PayPalAutoPay'
-            && $this->txnStatus === 'Completed';
-    }
-
     public function getProcessingToken(): ?string
     {
         return $this->processingToken;

@@ -904,7 +904,7 @@ class ServiceTransaction implements InjectionAwareInterface
                 $db->update('client_balance', $receiptFields, ['id' => $creditId]);
             }
             $model->setProcessingToken(null)->setCreditRecoveryState($noCredit ? 1 : Transaction::WALLET_CREDIT_LINKED);
-            if ($model->hasReconciledPayPalAutoPayCredit()) {
+            if (ServicePayGateway::getReconciledPaymentReceiptType($model) !== null) {
                 $invoice = $model->getInvoice();
                 $client = $em->find(Client::class, (int) $invoice?->getClientId());
                 $currency = (string) $model->getCurrency();
@@ -1037,7 +1037,7 @@ class ServiceTransaction implements InjectionAwareInterface
                 return true;
             }
 
-            if ($tx->getStatus() === Transaction::STATUS_PROCESSING && $tx->hasReconciledPayPalAutoPayCredit()) {
+            if ($tx->getStatus() === Transaction::STATUS_PROCESSING && ServicePayGateway::getReconciledPaymentReceiptType($tx) !== null) {
                 // Older reconciliations linked the credit but left the row unprocessed.
                 $this->di['mod_service']('Invoice')->completeGatewayPayment($tx);
 

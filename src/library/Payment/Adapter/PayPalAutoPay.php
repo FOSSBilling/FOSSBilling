@@ -82,6 +82,11 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
         ];
     }
 
+    public static function getReconciledPaymentReceiptType(?string $providerStatus): ?string
+    {
+        return $providerStatus === 'Completed' ? 'PayPal' : null;
+    }
+
     public function gatewayId(): int
     {
         return (int) ($this->config['gateway_id'] ?? 0);
