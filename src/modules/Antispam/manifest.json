@@ -4,7 +4,7 @@
   "id": "antispam",
   "name": "Anti-Spam",
   "version": "0.8.9",
-  "description": "Used to prevent spam using reCAPTCHA, StopForumSpam.com, AbuseIPDB, disposable email domain blocking, honeypot fields, and IP blocking.",
+  "description": "Used to prevent spam using reCAPTCHA, StopForumSpam.com, AbuseIPDB, VPNDetection, disposable email domain blocking, honeypot fields, and IP blocking.",
   "author": {
     "name": "FOSSBilling",
     "url": "https://fossbilling.org/"

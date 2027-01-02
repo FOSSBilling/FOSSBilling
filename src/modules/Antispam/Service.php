@@ -27,6 +27,8 @@ use Symfony\Contracts\Cache\ItemInterface;
 
 class Service implements InjectionAwareInterface
 {
+    private const array PROXY_FLAGS = ['is_resproxy', 'is_dcproxy', 'is_mobproxy', 'is_ispproxy', 'is_pubproxy'];
+
     protected ?\Pimple\Container $di = null;
     private Filesystem $filesystem;
 
@@ -151,6 +153,11 @@ class Service implements InjectionAwareInterface
         if (isset($config['abuseipdb_enabled']) && $config['abuseipdb_enabled']) {
             $antispamService = $di['mod_service']('Antispam');
             $antispamService->isInAbuseIPDBDatabase((string) ($data['ip'] ?? ''));
+        }
+
+        if (isset($config['vpndetection_enabled']) && $config['vpndetection_enabled']) {
+            $antispamService = $di['mod_service']('Antispam');
+            $antispamService->isAnonymousIp((string) ($data['ip'] ?? ''));
         }
     }
 
@@ -415,6 +422,88 @@ class Service implements InjectionAwareInterface
             } catch (\Throwable $e) {
                 $item->expiresAfter(3600);
                 $this->di['logger']->warning('AbuseIPDB check failed for IP :ip: :error', [':ip' => $ip, ':error' => $e->getMessage()]);
+
+                return null;
+            }
+        });
+    }
+
+    /**
+     * Checks with VPNDetection whether an IP address hides its user's own.
+     *
+     * Throws for the kinds selected in the settings. Privacy relays such as
+     * iCloud Private Relay are allowed, since people use them without knowing.
+     * Missing configuration, private/reserved IPs, API failures and flags the
+     * answer leaves out fail open (return false).
+     */
+    public function isAnonymousIp(string $ip): bool
+    {
+        $config = $this->di['mod_config']('Antispam');
+
+        if (empty($config['vpndetection_enabled'])) {
+            return false;
+        }
+
+        $apiKey = trim((string) ($config['vpndetection_api_key'] ?? ''));
+        $ip = trim($ip);
+        // Private and reserved ranges (local dev, CI, internal networks) are skipped.
+        if ($apiKey === '' || filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return false;
+        }
+
+        $flags = $this->getVpnDetectionFlags($ip, $apiKey);
+        if ($flags === null || in_array('is_relay', $flags, true)) {
+            return false;
+        }
+
+        $blocked = match ($config['vpndetection_block'] ?? 'vpn') {
+            'tor' => ['is_tor'],
+            'proxy' => ['is_tor', 'is_vpn', ...self::PROXY_FLAGS],
+            default => ['is_tor', 'is_vpn'],
+        };
+
+        if (array_intersect($blocked, $flags) !== []) {
+            throw new \FOSSBilling\Core\Exception\InformationException('Connections through a VPN, proxy or Tor are not allowed. Please turn yours off and try again.');
+        }
+
+        return true;
+    }
+
+    /**
+     * @return list<string>|null the flags that are true for the IP address, null if the lookup failed
+     */
+    private function getVpnDetectionFlags(string $ip, string $apiKey): ?array
+    {
+        return $this->di['cache']->get('vpndetection_' . hash('xxh3', $ip), function (ItemInterface $item) use ($ip, $apiKey) {
+            $item->expiresAfter(86400);
+
+            try {
+                $response = $this->di['http_client']->request('GET', 'https://api.vpndetection.io/' . $ip, [
+                    'headers' => [
+                        'X-Api-Key' => $apiKey,
+                        'Accept' => 'application/json',
+                    ],
+                    // Bound the user-facing wait, as for AbuseIPDB above.
+                    'timeout' => 5,
+                    'max_duration' => 10,
+                ]);
+
+                if ($response->getStatusCode() !== 200) {
+                    $item->expiresAfter(3600);
+                    $this->di['logger']->warning('VPNDetection check failed for IP :ip with status :status', [':ip' => $ip, ':status' => $response->getStatusCode()]);
+
+                    return null;
+                }
+
+                $content = $response->toArray(false);
+
+                return array_values(array_filter(
+                    ['is_tor', 'is_vpn', 'is_relay', ...self::PROXY_FLAGS],
+                    fn (string $flag): bool => ($content[$flag] ?? null) === true,
+                ));
+            } catch (\Throwable $e) {
+                $item->expiresAfter(3600);
+                $this->di['logger']->warning('VPNDetection check failed for IP :ip: :error', [':ip' => $ip, ':error' => $e->getMessage()]);
 
                 return null;
             }

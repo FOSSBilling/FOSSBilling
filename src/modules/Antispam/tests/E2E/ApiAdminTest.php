@@ -66,6 +66,9 @@ test('saves antispam config', function () use (&$originalAntispamConfig): void {
         'abuseipdb_api_key' => 'test-key',
         'abuseipdb_threshold' => 80,
         'abuseipdb_max_age' => 30,
+        'vpndetection_enabled' => true,
+        'vpndetection_api_key' => 'test-key',
+        'vpndetection_block' => 'proxy',
     ]);
     expect($result->wasSuccessful())->toBeTrue();
 
@@ -84,7 +87,10 @@ test('saves antispam config', function () use (&$originalAntispamConfig): void {
         ->and((bool) $config['abuseipdb_enabled'])->toBeTrue()
         ->and($config['abuseipdb_api_key'])->toBe('test-key')
         ->and((int) $config['abuseipdb_threshold'])->toBe(80)
-        ->and((int) $config['abuseipdb_max_age'])->toBe(30);
+        ->and((int) $config['abuseipdb_max_age'])->toBe(30)
+        ->and((bool) $config['vpndetection_enabled'])->toBeTrue()
+        ->and($config['vpndetection_api_key'])->toBe('test-key')
+        ->and($config['vpndetection_block'])->toBe('proxy');
 });
 
 test('gets recaptcha config', function () use (&$originalAntispamConfig): void {

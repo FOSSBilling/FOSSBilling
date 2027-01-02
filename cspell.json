@@ -341,6 +341,7 @@
         "mcrypt",
         "stopforumspam",
         "abuseipdb",
+        "vpndetection",
         "AbuseIPDB",
         "yopmail",
         "Internetbs",

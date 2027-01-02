@@ -194,6 +194,36 @@
                             <div class="card-body">
                                 <div class="d-flex flex-column gap-3 h-100">
                                     <div>
+                                        <h4 class="card-title mb-2">{{ 'VPNDetection'|trans }}</h4>
+                                        <p class="text-secondary mb-0">{{ 'Check client IP addresses for VPNs and Tor with <a href="https://vpndetection.io/?utm_source=github&utm_medium=referral&utm_campaign=integration-fossbilling" target="_blank">VPNDetection</a>. Requires a free API key. Privacy relays such as iCloud Private Relay are allowed.'|trans|raw }}</p>
+                                    </div>
+                                    <label class="form-check form-switch form-switch-2 mt-auto">
+                                        <input id="vpndetection_enabled" class="form-check-input" name="vpndetection_enabled" type="checkbox" {% if params.vpndetection_enabled|default(false) %}checked="checked"{% endif %}>
+                                        <span class="form-check-label">{{ 'Enable VPNDetection'|trans }}</span>
+                                    </label>
+                                    <div>
+                                        <label class="form-label" for="vpndetection_api_key">{{ 'VPNDetection API Key'|trans }}</label>
+                                        <input class="form-control" type="text" id="vpndetection_api_key" name="vpndetection_api_key" value="{{ params.vpndetection_api_key|default('') }}" autocomplete="off">
+                                    </div>
+                                    <div>
+                                        <label class="form-label" for="vpndetection_block">{{ 'Block'|trans }}</label>
+                                        <select name="vpndetection_block" class="form-select" id="vpndetection_block">
+                                            <option value="tor" {% if params.vpndetection_block|default('vpn') == 'tor' %}selected{% endif %}>{{ 'Tor'|trans }}</option>
+                                            <option value="vpn" {% if params.vpndetection_block|default('vpn') == 'vpn' %}selected{% endif %}>{{ 'Tor and VPNs'|trans }}</option>
+                                            <option value="proxy" {% if params.vpndetection_block|default('vpn') == 'proxy' %}selected{% endif %}>{{ 'Tor, VPNs and proxies'|trans }}</option>
+                                        </select>
+                                        <small class="form-text">{{ 'Proxies need a key on a paid plan. Many ordinary clients use a VPN.'|trans }}</small>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+                    </div>
+
+                    <div class="col-xl-4 col-md-6">
+                        <section class="card card-sm h-100">
+                            <div class="card-body">
+                                <div class="d-flex flex-column gap-3 h-100">
+                                    <div>
                                         <h4 class="card-title mb-2">{{ 'Disposable Email Protection'|trans }}</h4>
                                         <p class="text-secondary mb-2">{{ 'Check email addresses against a database of temporary and disposable email domains.'|trans }}</p>
                                         <p class="text-secondary mb-0">{{ 'This database is updated daily and provided free of charge by the FakeFilter project under the BSD 3-Clause License.'|trans }}</p>
