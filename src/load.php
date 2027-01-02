@@ -288,7 +288,7 @@ function blockWhileCoreUpdateIsRunning(bool $runtimeBusy = false): void
         . ($recovery !== '' ? '<p>' . $recovery . '</p>' : '')
         . '<script>setTimeout(function () { location.reload(); }, 5000);</script>'
         . '</body></html>';
-    exit;
+    exit();
 }
 
 function reportCoreUpdateLockUnavailable(string $lockFilename, bool $rootLockSelected): never
@@ -323,7 +323,7 @@ function reportCoreUpdateLockUnavailable(string $lockFilename, bool $rootLockSel
     header('Content-Type: text/plain; charset=utf-8');
     header('Cache-Control: no-store');
     echo $message . PHP_EOL;
-    exit;
+    exit();
 }
 
 /*

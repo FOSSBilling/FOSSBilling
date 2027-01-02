@@ -140,7 +140,9 @@
         "chargeback",
         "gatewayfees",
         "savedcards",
-        "sepa"
+        "sepa",
+        "sslmode",
+        "sslrootcert"
     ],
 
     "ignoreWords": [
