@@ -1,0 +1,5 @@
+{
+  "require": {
+    "stripe/stripe-php": "^24.0.0"
+  }
+}

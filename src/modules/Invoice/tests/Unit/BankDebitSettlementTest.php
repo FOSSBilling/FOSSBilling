@@ -58,13 +58,9 @@ test('cleared bank payments atomically record their receipt and pending marker',
 
             return;
         }
-        $adapter = new Payment_Adapter_Stripe(['test_mode' => true, 'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy', 'gateway_id' => $gateway->getId()]);
-        $adapter->setDi($service->getDi());
-        $intent = Stripe\PaymentIntent::constructFrom([
-            'id' => 'pi_test', 'status' => 'succeeded', 'amount' => 1500, 'currency' => 'usd',
-            'metadata' => ['invoice_id' => (string) $invoice->getId()],
-        ]);
-        (new ReflectionMethod($adapter, 'handlePaymentIntentSucceededWebhook'))->invoke($adapter, null, $payment, (object) ['data' => (object) ['object' => $intent]], (int) $gateway->getId());
+        // Settlement now lives in core; the bundle only classifies webhooks.
+        // Drive the same clearing path PayPal uses, with Stripe's naming.
+        $service->settleClearingPayment($invoice, $clearing, $payment, 'Stripe');
     };
 
     if ($failure !== 'none') {

@@ -24,7 +24,7 @@ use Box\Mod\Invoice\Entity\Transaction;
 use Box\Mod\Invoice\Exception\RetryableCallbackException;
 use FOSSBilling\Core\Doctrine\NamedLock;
 
-class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\InjectionAwareInterface
+class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\InjectionAwareInterface, FOSSBilling\Core\Extension\Contract\Payment\SupportsSavedCards
 {
     private const string VERSION = '119.0';
     // DoReferenceTransaction errors for an agreement the client cancelled or that is no longer valid.
@@ -62,7 +62,6 @@ class Payment_Adapter_PayPalAutoPay implements FOSSBilling\Core\Container\Inject
             'supports_one_time_payments' => true,
             'supports_subscriptions' => false,
             'description' => __trans('PayPal billing agreements: clients agree once and their invoices are then paid from their PayPal account automatically. Needs the NVP/SOAP API details of a PayPal business account with Reference Transactions turned on (ask PayPal to turn them on).'),
-            'logo' => ['logo' => 'paypal.png', 'height' => '25px', 'width' => '85px'],
             'form' => [
                 'api_username' => ['text', ['label' => __trans('Live API username:'), 'description' => __trans('PayPal: Account Settings, Website payments, API access, NVP/SOAP API integration (Classic), API signature.')]],
                 'api_password' => ['password', ['label' => __trans('Live API password:'), 'secret' => true]],

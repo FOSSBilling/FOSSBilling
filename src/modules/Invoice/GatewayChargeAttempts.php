@@ -16,7 +16,7 @@ final class GatewayChargeAttempts
     public static function referenceParameter(object $adapter): string
     {
         return match (true) {
-            $adapter instanceof \Payment_Adapter_PayPalEmail => 'paypal_capture',
+            $adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail => 'paypal_capture',
             $adapter instanceof \Payment_Adapter_PayPalAutoPay => 'paypal_txn',
             default => 'payment_intent',
         };

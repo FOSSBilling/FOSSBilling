@@ -24,6 +24,8 @@ use Box\Mod\Product\Entity\PromoRedemption;
 use FOSSBilling\Core\Api\DateTimeFormat;
 use FOSSBilling\Core\Container\InjectionAwareInterface;
 use FOSSBilling\Core\Doctrine\RowLock;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptions;
+use FOSSBilling\Core\Extension\Contract\Payment\CancelsSubscriptionsAtPeriodEnd;
 
 class ServiceSubscription implements InjectionAwareInterface
 {
@@ -225,7 +227,7 @@ class ServiceSubscription implements InjectionAwareInterface
         }
 
         $adapter = $this->getGatewayAdapter($model);
-        if (!method_exists($adapter, 'cancelSubscriptionAtPeriodEnd')) {
+        if (!$adapter instanceof CancelsSubscriptionsAtPeriodEnd) {
             throw new \FOSSBilling\Core\Exception\InformationException('The payment gateway does not support cancellation at the end of the billing period.');
         }
 
@@ -238,6 +240,15 @@ class ServiceSubscription implements InjectionAwareInterface
         }
     }
 
+    /**
+     * Cancel a subscription at the provider, immediately.
+     *
+     * Previously this silently no-opped when the adapter had no
+     * cancelSubscription method: the subscription was marked canceled
+     * locally while the provider kept billing the customer. Now it throws,
+     * the way scheduleCancellation() already did, so the admin is told the
+     * gateway cannot cancel remotely rather than being told it succeeded.
+     */
     private function cancelAtGateway(Subscription $model): void
     {
         $subscriptionId = trim((string) $model->getSid());
@@ -247,9 +258,11 @@ class ServiceSubscription implements InjectionAwareInterface
 
         $adapter = $this->getGatewayAdapter($model);
 
-        if (method_exists($adapter, 'cancelSubscription')) {
-            $adapter->cancelSubscription($subscriptionId);
+        if (!$adapter instanceof CancelsSubscriptions) {
+            throw new \FOSSBilling\Core\Exception\InformationException('The payment gateway does not support cancelling this subscription remotely. It must be cancelled directly with the provider, or the local record removed without notifying the provider.');
         }
+
+        $adapter->cancelSubscription($subscriptionId);
     }
 
     private function getGatewayAdapter(Subscription $model): object

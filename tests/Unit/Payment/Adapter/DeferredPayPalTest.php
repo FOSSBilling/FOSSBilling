@@ -183,7 +183,7 @@ test('deferred PayPal refund totals and identities cannot be changed by later ca
     [$first, $payload] = deferredPayPalRefund($c, 'REFUND-PARTIAL', '-1');
     $c['adapter']->processTransaction($c['api'], $first->getId(), $payload, $c['gateway']->getId());
     [$second, $payload] = deferredPayPalRefund($c, $sameRefundId ? 'REFUND-PARTIAL' : 'REFUND-EXCESS', '-3');
-    expect(fn () => $c['adapter']->processTransaction($c['api'], $second->getId(), $payload, $c['gateway']->getId()))->toThrow(Payment_Exception::class);
+    expect(fn () => $c['adapter']->processTransaction($c['api'], $second->getId(), $payload, $c['gateway']->getId()))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class);
     expect((float) $c['connection']->fetchOne('SELECT SUM(amount) FROM client_balance'))->toBe(2.0)
         ->and($c['connection']->fetchOne('SELECT COUNT(*) FROM client_balance'))->toBe(2)
         ->and($c['connection']->fetchOne('SELECT status FROM invoice'))->toBe(Invoice::STATUS_PAID);
@@ -385,7 +385,7 @@ test('conflicting settled parent invoices do not select an arbitrary refund targ
     $c['em']->flush();
     [$refund, $payload] = deferredPayPalRefund($c, 'REFUND-CONFLICT', '-3');
     $c['api']->allowInvoiceRefund = true;
-    expect(fn () => $c['adapter']->processTransaction($c['api'], $refund->getId(), $payload, $c['gateway']->getId()))->toThrow(Payment_Exception::class, 'conflicting');
+    expect(fn () => $c['adapter']->processTransaction($c['api'], $refund->getId(), $payload, $c['gateway']->getId()))->toThrow(FOSSBilling\Core\Extension\Contract\Payment\Exception::class, 'conflicting');
     expect($c['api']->refunds)->toBeEmpty();
 });
 
@@ -667,7 +667,7 @@ test('PayPal resumes financially processed receipts through the transaction work
     });
     $payload = ['get' => ['invoice_id' => $invoice->getId(), 'sig' => FOSSBilling\Core\Security\Credential::signCallbackParams($gateway->getId(), $invoice->getId())],
         'post' => ['txn_type' => 'web_accept', 'payment_status' => 'Completed', 'txn_id' => 'PAYPAL-COMPLETION', 'mc_gross' => '15', 'mc_currency' => 'USD']];
-    $adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+    $adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(['email' => 'merchant@example.com']);
     $adapterCalls = 0;
     $configure = function (EntityManager $manager) use ($dispatcher, $adapter, $payload, $client, $gateway, &$adapterCalls): array {
         $billing = gatewayDepositTestService($manager);
@@ -677,7 +677,7 @@ test('PayPal resumes financially processed receipts through the transaction work
         $adapter->setDi($di);
         $di['api_system'] = $api;
         $bridge = new class($adapter, $payload, $gateway->getId(), $adapterCalls) {
-            public function __construct(private readonly Payment_Adapter_PayPalEmail $adapter, private readonly array $payload, private readonly int $gatewayId, private int &$calls)
+            public function __construct(private readonly FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail $adapter, private readonly array $payload, private readonly int $gatewayId, private int &$calls)
             {
             }
 
@@ -782,7 +782,7 @@ test('PayPal retains a held invoice receipt for cron after duplicate delivery', 
     $billing = gatewayDepositTestService($em);
     $di = $billing->getDi();
     $di['api_system'] = deferredPayPalApi(compact('connection', 'client', 'em', 'di'));
-    $adapter = new Payment_Adapter_PayPalEmail(['email' => 'merchant@example.com']);
+    $adapter = new FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail(['email' => 'merchant@example.com']);
     $adapter->setDi($di);
     $gateways = Mockery::mock(Box\Mod\Invoice\ServicePayGateway::class);
     $gateways->shouldReceive('getPaymentAdapter')->twice()->andReturn($adapter);

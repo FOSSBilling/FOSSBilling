@@ -48,7 +48,7 @@ test('an interrupted charge is durably recorded and blocks even a staff retry', 
     $fees = Mockery::mock();
     $fees->shouldReceive('apply')->once();
     $di['mod_service'] = $di->protect(moduleService(['invoice:gatewayfees' => $fees]));
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('gatewayId')->andReturn(5);
     $adapter->shouldReceive('savedCard')->once()->andReturn(['card' => 'card']);
     $adapter->shouldReceive('chargeSavedCard')->once()->andReturnUsing(function ($invoice, $attempt) use ($db): never {
@@ -66,7 +66,7 @@ test('an interrupted charge is durably recorded and blocks even a staff retry', 
 
 test('saved payments refuse an outer transaction before sending anything', function (): void {
     [$di, $db, $invoice] = chargeRecoveryFixture();
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldNotReceive('chargeSavedCard');
     $service = new ServiceSavedCards();
     $service->setDi($di);
@@ -108,7 +108,7 @@ test('read-only lookup cannot replace a known reference and does not settle the 
     [$di, $db] = chargeRecoveryFixture();
     $id = GatewayChargeAttempts::begin($db, 21, 5);
     GatewayChargeAttempts::recordPayment($db, $id, 'pi_original');
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('inspectPayment')->once()->with('pi_original', 21)->andReturn(['state' => 'settled', 'reference' => 'pi_original', 'currency' => 'USD']);
     $gateways = Mockery::mock();
     $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);
@@ -142,14 +142,14 @@ test('saved PayPal charges persist the reference before routing the correct paym
     $service->setDi($di);
     expect($service->charge($invoice, $adapter, true)['paid'])->toBeTrue()
         ->and(GatewayChargeAttempts::pending($db, 21))->toBeNull();
-})->with([[Payment_Adapter_PayPalEmail::class, 'paypal_capture'], [Payment_Adapter_PayPalAutoPay::class, 'paypal_txn']]);
+})->with([[FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail::class, 'paypal_capture'], [Payment_Adapter_PayPalAutoPay::class, 'paypal_txn']]);
 
 test('reconciliation reuses a processed payment without settling it twice', function (): void {
     [$di, $db] = chargeRecoveryFixture();
     $id = GatewayChargeAttempts::begin($db, 21, 5);
     GatewayChargeAttempts::recordPayment($db, $id, 'pi_paid');
     $db->insert($db->quoteSingleIdentifier('transaction'), ['id' => 44, 'invoice_id' => 21, 'gateway_id' => 5, 'txn_id' => 'pi_paid', 'status' => 'processed']);
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('inspectPayment')->with('pi_paid', 21)->andReturn(['state' => 'settled', 'reference' => 'pi_paid', 'currency' => 'USD']);
     $gateways = Mockery::mock();
     $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);
@@ -201,7 +201,7 @@ test('recovering a pending payment rotates ownership while preserving its provid
     $owner = null;
     $id = GatewayChargeAttempts::begin($db, 21, 5, $owner);
     GatewayChargeAttempts::recordPayment($db, $id, 'pi_pending');
-    $adapter = Mockery::mock(Payment_Adapter_Stripe::class);
+    $adapter = Mockery::mock(FOSSBilling\Extension\Gateway\Stripe\Stripe::class);
     $adapter->shouldReceive('inspectPayment')->twice()->with('pi_pending', 21)->andReturn(['state' => 'pending', 'reference' => 'pi_pending', 'currency' => 'USD']);
     $gateways = Mockery::mock();
     $gateways->shouldReceive('getPaymentAdapter')->andReturn($adapter);

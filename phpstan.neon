@@ -11,8 +11,9 @@ parameters:
 	excludePaths:
 		analyse:
 		- src/vendor
-		- src/library/Server/Manager/Custom.php
-		- src/library/Server/Manager/Whm.php
+		- src/extensions/*/*/vendor/*
+		- src/extensions/managers/Custom/Custom.php
+		- src/extensions/managers/Whm/Whm.php
 		- src/data/cache (?)
 		- '*/tests/*'
 	ignoreErrors:

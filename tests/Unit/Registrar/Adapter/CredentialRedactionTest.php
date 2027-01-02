@@ -7,25 +7,25 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 
 dataset('registrar failures', [
     'ResellerClub network error' => [
-        Registrar_Adapter_Resellerclub::class,
+        FOSSBilling\Extension\Registrar\Resellerclub\Resellerclub::class,
         ['userid' => '12345', 'api-key' => 'topsecret'],
         'Failed to domains/available with the ResellerClub registrar, check the error logs for further details',
         ['error' => 'Could not connect to server'],
     ],
     'ResellerClub HTTP 500 JSON decoding failure' => [
-        Registrar_Adapter_Resellerclub::class,
+        FOSSBilling\Extension\Registrar\Resellerclub\Resellerclub::class,
         ['userid' => '12345', 'api-key' => 'topsecret'],
         'Failed to domains/available with the ResellerClub registrar, check the error logs for further details',
         ['http_code' => 500],
     ],
     'Namecheap network error' => [
-        Registrar_Adapter_Namecheap::class,
+        FOSSBilling\Extension\Registrar\Namecheap\Namecheap::class,
         ['username' => 'user', 'api-key' => 'topsecret', 'ip' => '127.0.0.1'],
         'Failed to namecheap.domains.check with the Namecheap registrar, check the error logs for further details',
         ['error' => 'Could not connect to server'],
     ],
     'Namecheap HTTP 500 exception' => [
-        Registrar_Adapter_Namecheap::class,
+        FOSSBilling\Extension\Registrar\Namecheap\Namecheap::class,
         ['username' => 'user', 'api-key' => 'topsecret', 'ip' => '127.0.0.1'],
         'Failed to namecheap.domains.check with the Namecheap registrar, check the error logs for further details',
         ['http_code' => 500],
@@ -62,12 +62,12 @@ test('failed registrar requests never log or surface the API key', function (str
     };
     $adapter->setLog($logger);
 
-    $domain = (new Registrar_Domain())->setSld('example')->setTld('.com');
+    $domain = (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com');
 
     try {
         $adapter->isDomainAvailable($domain);
-        $this->fail('Expected a Registrar_Exception');
-    } catch (Registrar_Exception $e) {
+        $this->fail('Expected a registrar exception');
+    } catch (FOSSBilling\Core\Extension\Contract\Registrar\Exception $e) {
         expect($e->getMessage())->toBe($expectedMessage);
     }
 

@@ -36,7 +36,7 @@ function stripeCardDiscoveryContext(bool $testMode): array
     $stripeV1->customers = $customers;
     $stripeV1->paymentMethods = $methods;
     $stripeV1->paymentIntents = $intents;
-    $adapter = new Payment_Adapter_Stripe([
+    $adapter = new FOSSBilling\Extension\Gateway\Stripe\Stripe([
         'gateway_id' => $gateway->getId(), 'test_mode' => $testMode,
         'api_key' => 'sk_live_dummy', 'pub_key' => 'pk_live_dummy',
         'test_api_key' => 'sk_test_dummy', 'test_pub_key' => 'pk_test_dummy',

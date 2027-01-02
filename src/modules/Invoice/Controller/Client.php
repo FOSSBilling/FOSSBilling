@@ -258,7 +258,7 @@ class Client implements \FOSSBilling\Core\Container\InjectionAwareInterface
     }
 
     /** Capture and settle under one lock, with a durable barrier before external I/O. */
-    private function capturePaypalReturn(Invoice $invoice, \Payment_Adapter_PayPalAutoPay|\Payment_Adapter_PayPalEmail $adapter, string $token): ?string
+    private function capturePaypalReturn(Invoice $invoice, \Payment_Adapter_PayPalAutoPay|\FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail $adapter, string $token): ?string
     {
         $connection = $this->di['em']->getConnection();
         if ($connection->isTransactionActive()) {
@@ -285,7 +285,7 @@ class Client implements \FOSSBilling\Core\Container\InjectionAwareInterface
             // All errors, including an uncertain provider timeout, retain this
             // attempt for reconciliation. Never retry capture on another order.
             return \FOSSBilling\Core\Payment\ProcessingFence::charge($connection, $attemptId, $ownerToken, function () use ($connection, $invoice, $invoiceId, $adapter, $token, $attemptId): string {
-                if ($adapter instanceof \Payment_Adapter_PayPalEmail) {
+                if ($adapter instanceof \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail) {
                     $paymentId = $adapter->vaultCapture($invoice, $token);
                     $source = 'paypal_return';
                 } else {
@@ -317,7 +317,7 @@ class Client implements \FOSSBilling\Core\Container\InjectionAwareInterface
         }
     }
 
-    private function paypalForClient(): \Payment_Adapter_PayPalEmail
+    private function paypalForClient(): \FOSSBilling\Extension\Gateway\PayPalEmail\PayPalEmail
     {
         $this->clientId();
 

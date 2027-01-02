@@ -8,9 +8,9 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
-function createInternetbsAdapter(HttpClientInterface $httpClient): Registrar_Adapter_Internetbs
+function createInternetbsAdapter(HttpClientInterface $httpClient): FOSSBilling\Extension\Registrar\Internetbs\Internetbs
 {
-    return new class($httpClient) extends Registrar_Adapter_Internetbs {
+    return new class($httpClient) extends FOSSBilling\Extension\Registrar\Internetbs\Internetbs {
         public function __construct(private readonly HttpClientInterface $httpClient)
         {
             parent::__construct(['apikey' => 'test-key', 'password' => 'test-password']);
@@ -23,7 +23,7 @@ function createInternetbsAdapter(HttpClientInterface $httpClient): Registrar_Ada
     };
 }
 
-test('Internetbs wraps client failures in a Registrar_Exception without logging credentials', function (array $responseInfo): void {
+test('Internetbs wraps client failures in a registrar exception without logging credentials', function (array $responseInfo): void {
     $adapter = createInternetbsAdapter(new MockHttpClient(
         function (string $method, string $url) use ($responseInfo): MockResponse {
             if (isset($responseInfo['error'])) {
@@ -45,12 +45,12 @@ test('Internetbs wraps client failures in a Registrar_Exception without logging 
     };
     $adapter->setLog($logger);
 
-    $domain = (new Registrar_Domain())->setSld('example')->setTld('.com');
+    $domain = (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com');
 
     try {
         $adapter->isDomainAvailable($domain);
-        $this->fail('Expected a Registrar_Exception');
-    } catch (Registrar_Exception $e) {
+        $this->fail('Expected a registrar exception');
+    } catch (FOSSBilling\Core\Extension\Contract\Registrar\Exception $e) {
         expect($e->getMessage())->toBe('Failed to /Domain/Check with the Internetbs registrar, check the error logs for further details');
     }
 
@@ -74,7 +74,7 @@ test('Internetbs reads French registrant names with and without leading TLD dots
         $fields[] = 'contacts_registrant_dotfrcontactentityname=' . $entityName;
     }
     $adapter = createInternetbsAdapter(new MockHttpClient(new MockResponse(implode("\n", $fields))));
-    $domain = (new Registrar_Domain())->setSld('example')->setTld($tld);
+    $domain = (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld($tld);
 
     expect($adapter->getDomainDetails($domain)->getContactRegistrar()->getName())->toBe($expectedName);
 })->with([
@@ -94,10 +94,10 @@ test('Internetbs normalizes stored phone numbers for every contact role', functi
         return new MockResponse("status=SUCCESS\nproduct_0_status=SUCCESS");
     });
     $adapter = createInternetbsAdapter($httpClient);
-    $contact = (new Registrar_Domain_Contact())
+    $contact = (new FOSSBilling\Core\Extension\Contract\Registrar\Domain\Contact())
         ->setTelCc('225')
         ->setTel("\u{202A}010 000-0000\u{202C}");
-    $domain = (new Registrar_Domain())
+    $domain = (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())
         ->setSld('example')
         ->setTld('.com')
         ->setRegistrationPeriod(1)
@@ -113,7 +113,7 @@ test('Internetbs reads expiration dates when registrant fields are missing', fun
         $response .= "\ncontacts_registrant_{$field}={$value}";
     }
     $adapter = createInternetbsAdapter(new MockHttpClient(new MockResponse($response)));
-    $domain = (new Registrar_Domain())->setSld('example')->setTld('.com');
+    $domain = (new FOSSBilling\Core\Extension\Contract\Registrar\Domain())->setSld('example')->setTld('.com');
 
     set_error_handler(static function (int $severity, string $message, string $file, int $line): never {
         throw new ErrorException($message, 0, $severity, $file, $line);
