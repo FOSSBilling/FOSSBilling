@@ -1,0 +1,23 @@
+{% block subject %}[{{ guest.system_company.name }}] Your Affiliate Account is Active{% endblock %}
+{% block content %}
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <style type="text/css">
+        body { font-family: Arial, sans-serif; font-size: 14px; color: #333333; }
+        h1 { font-size: 22px; font-weight: bold; margin: 0 0 16px; }
+        p { margin: 0 0 10px; }
+        .signature { font-style: italic; color: #999999; margin-top: 20px; border-top: 1px solid #cccccc; padding-top: 10px; }
+    </style>
+</head>
+<body>
+    <h1>Welcome to the Affiliate Program</h1>
+    <p>Hello {{ c.first_name|default('') }},</p>
+    <p>Your affiliate account is now active. Share your unique referral link below to start earning commissions:</p>
+    <p><strong>Referral URL:</strong> <a href="{{ referral_url|default('') }}">{{ referral_url|default('') }}</a></p>
+    <p>You can track your clicks, referrals, and payouts anytime from your <a href="{{ 'affiliate'|url(area: 'client') }}">Affiliate Dashboard</a>.</p>
+    <div class="signature">{{ guest.system_email.signature }}</div>
+</body>
+</html>
+{% endblock %}

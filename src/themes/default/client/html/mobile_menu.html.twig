@@ -63,6 +63,15 @@
     </li>
 {% endif %}
 
+{% if client and guest.extension_is_on({"module":"affiliate"}) and guest.affiliate_is_enabled and settings.side_menu_affiliate|default('1') != '0' %}
+    <li class="nav-item">
+        <a class="nav-link d-flex align-items-center gap-2{% if current_active_menu == 'affiliate' %} active{% endif %}" href="{{ 'affiliate'|url }}"{% if current_active_menu == 'affiliate' %} aria-current="page"{% endif %}>
+            <svg class="icon"><use href="#arrows-exchange" /></svg>
+            {{ 'Affiliates'|trans }}
+        </a>
+    </li>
+{% endif %}
+
 {% if (guest.extension_is_on({"module":"news"}) and settings.side_menu_news) %}
     <li class="nav-item">
         <a class="nav-link d-flex align-items-center gap-2{% if current_active_menu == 'news' %} active{% endif %}" href="{{ 'news'|url }}"{% if current_active_menu == 'news' %} aria-current="page"{% endif %}>

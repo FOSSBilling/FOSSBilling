@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "type": "module",
+  "id": "affiliate",
+  "name": "Affiliate Program",
+  "version": "0.8.9",
+  "description": "Manage client affiliate referrals, commissions, payouts, and promotional banners.",
+  "author": {"name": "FOSSBilling", "url": "https://fossbilling.org"},
+  "license": "Apache-2.0",
+  "homepage_url": "https://fossbilling.org",
+  "requires": {"fossbilling": ">=0.8.9", "php": ">=8.3", "modules": {}}
+}
