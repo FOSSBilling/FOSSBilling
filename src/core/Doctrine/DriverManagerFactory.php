@@ -120,9 +120,10 @@ class DriverManagerFactory
      * Connection parameter shape differs per driver: pdo_mysql and pdo_pgsql
      * both connect over host/port with a dbname, while pdo_sqlite connects to
      * a file path (or an in-memory database) and has no concept of host,
-     * port, or credentials.
+     * port, or credentials. The `ssl` block applies to pdo_mysql and pdo_pgsql.
      *
-     * @throws Exception if a key required by the configured driver is missing
+     * @throws Exception                 if a key required by the configured driver is missing
+     * @throws \InvalidArgumentException if SSL is enabled but no usable CA certificate can be found
      */
     private static function buildConnectionParams(array $dbConfig, array $driverOptions): array
     {
@@ -183,7 +184,7 @@ class DriverManagerFactory
             $params['charset'] = $dbConfig['charset'];
         }
 
-        return $params;
+        return DatabaseSsl::applyToConnectionParams($params, $dbConfig['ssl'] ?? []);
     }
 
     /**

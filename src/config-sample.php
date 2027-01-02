@@ -163,6 +163,22 @@ return [
          */
         'port' => getenv('DB_PORT') ?: '3306',
 
+        /*
+         * Encrypt the connection to the database server with SSL/TLS (pdo_mysql and pdo_pgsql).
+         *
+         * - enabled: Set to true to connect over SSL/TLS. The connection fails if the server does not support it.
+         * - ca: Absolute path to the CA certificate (PEM) that signed the database server's certificate.
+         *   Leave empty to use the system trust store, which works for servers with a publicly trusted certificate.
+         * - verify_server_cert: Verify the server certificate chain and that it matches the database hostname
+         *   (PostgreSQL sslmode=verify-full). Only disable this for testing: the connection stays encrypted
+         *   (PostgreSQL sslmode=require) but is open to man-in-the-middle attacks.
+         */
+        'ssl' => [
+            'enabled' => getenv('DB_SSL') ?: false,
+            'ca' => getenv('DB_SSL_CA') ?: '',
+            'verify_server_cert' => getenv('DB_SSL_VERIFY') !== false ? getenv('DB_SSL_VERIFY') : true,
+        ],
+
         // MySQL/MariaDB connections default to utf8mb4 and normalize utf8 to utf8mb4.
         // This sets the connection charset. Legacy utf8/utf8mb3 tables and
         // columns are converted to utf8mb4 by the update patches, except

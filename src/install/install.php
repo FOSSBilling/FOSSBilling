@@ -169,6 +169,10 @@ final class FOSSBilling_Installer
                         $this->session->set('database_name', $this->request->request->get('database_name'));
                         $this->session->set('database_username', $this->request->request->get('database_username'));
                         $this->session->set('database_password', $this->request->request->get('database_password'));
+                        $this->session->set('database_ssl_enabled', $this->isChecked($this->request->request->get('database_ssl_enabled')));
+                        $this->session->set('database_ssl_ca', trim((string) $this->request->request->get('database_ssl_ca', '')));
+                        // The form always posts this field (a hidden "0" precedes the checkbox); scripted installs that omit it keep verification on.
+                        $this->session->set('database_ssl_verify', !$this->request->request->has('database_ssl_verify') || $this->isChecked($this->request->request->get('database_ssl_verify')));
                     }
                     $this->connectDatabase();
 
@@ -234,6 +238,9 @@ final class FOSSBilling_Installer
                     'database_name' => $this->session->get('database_name'),
                     'database_username' => $this->session->get('database_username'),
                     'database_password' => $this->session->get('database_password'),
+                    'database_ssl_enabled' => (bool) $this->session->get('database_ssl_enabled'),
+                    'database_ssl_ca' => (string) $this->session->get('database_ssl_ca'),
+                    'database_ssl_verify' => $this->session->get('database_ssl_verify') ?? true,
                     'database_path' => $this->session->get('database_path') ?: Path::join(PATH_DATA, 'database.sqlite'),
                     'admin_name' => $this->session->get('admin_name'),
                     'admin_email' => $this->session->get('admin_email'),
@@ -286,7 +293,7 @@ final class FOSSBilling_Installer
         $this->connection = InstallDatabase::connect($this->getDatabaseConfig());
     }
 
-    /** @return array{driver: string, host: string, port: int, name: string, user: string, password: string}|array{driver: string, path: string} */
+    /** @return array{driver: string, host: string, port: int, name: string, user: string, password: string, ssl: array{enabled: bool, ca: string, verify_server_cert: bool}}|array{driver: string, path: string} */
     private function getDatabaseConfig(): array
     {
         $driver = Driver::from((string) ($this->session->get('database_driver') ?: Driver::PdoMysql->value));
@@ -305,6 +312,11 @@ final class FOSSBilling_Installer
             'name' => (string) $this->session->get('database_name'),
             'user' => (string) $this->session->get('database_username'),
             'password' => (string) $this->session->get('database_password'),
+            'ssl' => [
+                'enabled' => (bool) $this->session->get('database_ssl_enabled'),
+                'ca' => (string) $this->session->get('database_ssl_ca'),
+                'verify_server_cert' => (bool) ($this->session->get('database_ssl_verify') ?? true),
+            ],
         ];
     }
 
