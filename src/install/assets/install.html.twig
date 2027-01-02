@@ -142,6 +142,28 @@
                         <input type="password" id="database_password" name="database_password" value="{{ request.database_password|default(database_password) }}" placeholder="Database password" required>
                     </fieldset>
 
+                    <section id="database-ssl-fields" class="option-section">
+                        <h3>SSL/TLS Encryption</h3>
+                        <p>Encrypt the connection to the database server. Enable this when the database is on another host or in a managed cloud service.</p>
+
+                        <div class="choice-row">
+                            <input type="checkbox" id="database_ssl_enabled" name="database_ssl_enabled" value="1" {% if request.database_ssl_enabled|default(database_ssl_enabled) %} checked {% endif %}>
+                            <label for="database_ssl_enabled">Connect to the database over SSL/TLS.</label>
+                        </div>
+
+                        <fieldset>
+                            <label for="database_ssl_ca">CA Certificate Path</label>
+                            <input type="text" id="database_ssl_ca" name="database_ssl_ca" value="{{ request.database_ssl_ca|default(database_ssl_ca) }}" placeholder="/etc/ssl/certs/database-ca.pem">
+                            <small>Absolute path on this server to the CA certificate (PEM) that signed the database certificate. Leave empty to use the system trust store.</small>
+                        </fieldset>
+
+                        <div class="choice-row">
+                            <input type="hidden" name="database_ssl_verify" value="0">
+                            <input type="checkbox" id="database_ssl_verify" name="database_ssl_verify" value="1" {% if request.database_ssl_verify|default(database_ssl_verify) %} checked {% endif %}>
+                            <label for="database_ssl_verify">Verify the server certificate and hostname (recommended).</label>
+                        </div>
+                    </section>
+
                     <fieldset id="database-sqlite-fields" hidden>
                         <label for="database_path">Database File Path <span class="red">*</span></label>
                         <input type="text" id="database_path" name="database_path" value="{{ request.database_path|default(database_path) }}" placeholder="/path/to/data/database.sqlite">
@@ -326,6 +348,7 @@
             const databaseDriverSelect = document.getElementById('database_driver');
             const databaseServerFields = document.getElementById('database-server-fields');
             const databaseSqliteFields = document.getElementById('database-sqlite-fields');
+            const databaseSslFields = document.getElementById('database-ssl-fields');
             const databaseUpgradeNotice = document.getElementById('database-upgrade-notice');
             const databasePortInput = document.getElementById('database_port');
             const defaultPortByDriver = { pdo_mysql: '3306', pdo_pgsql: '5432' };
@@ -343,6 +366,7 @@
 
                 setFieldsetActive(databaseServerFields, !isSqlite);
                 setFieldsetActive(databaseSqliteFields, isSqlite);
+                databaseSslFields.hidden = isSqlite;
                 databaseUpgradeNotice.hidden = driver === 'pdo_mysql';
 
                 if (!isSqlite && defaultPortByDriver[driver] && (databasePortInput.value === '' || Object.values(defaultPortByDriver).includes(databasePortInput.value))) {

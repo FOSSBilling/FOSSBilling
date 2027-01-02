@@ -9,6 +9,7 @@ declare(strict_types=1);
  * @license http://www.apache.org/licenses/LICENSE-2.0 Apache-2.0
  */
 
+use FOSSBilling\Core\Doctrine\DatabaseSsl;
 use FOSSBilling\Core\Http\ExceptionResponseFactory;
 use FOSSBilling\Core\Http\RequestFactory;
 use FOSSBilling\Core\SentryHelper;
@@ -155,7 +156,15 @@ function hasDatabaseTables(): bool
     [$dsn, $user, $password] = $probe;
 
     try {
-        $pdo = new PDO($dsn, $user, $password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION];
+        if ($driver === 'pdo_mysql') {
+            $options += DatabaseSsl::getMysqlDriverOptions($dbConfig['ssl'] ?? []);
+        } elseif ($driver === 'pdo_pgsql') {
+            foreach (DatabaseSsl::getPgsqlParams($dbConfig['ssl'] ?? []) as $key => $value) {
+                $dsn .= ';' . $key . '=' . $value;
+            }
+        }
+        $pdo = new PDO($dsn, $user, $password, $options);
         $tableListQuery = match ($driver) {
             'pdo_mysql' => 'SHOW TABLES',
             'pdo_pgsql' => "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
@@ -279,7 +288,7 @@ function blockWhileCoreUpdateIsRunning(bool $runtimeBusy = false): void
         . ($recovery !== '' ? '<p>' . $recovery . '</p>' : '')
         . '<script>setTimeout(function () { location.reload(); }, 5000);</script>'
         . '</body></html>';
-    exit;
+    exit();
 }
 
 function reportCoreUpdateLockUnavailable(string $lockFilename, bool $rootLockSelected): never
@@ -314,7 +323,7 @@ function reportCoreUpdateLockUnavailable(string $lockFilename, bool $rootLockSel
     header('Content-Type: text/plain; charset=utf-8');
     header('Cache-Control: no-store');
     echo $message . PHP_EOL;
-    exit;
+    exit();
 }
 
 /*

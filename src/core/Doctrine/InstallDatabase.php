@@ -23,7 +23,7 @@ use Symfony\Component\Filesystem\Path;
 final class InstallDatabase
 {
     /**
-     * @param array{driver: string, host: string, port: int, name: string, user: string, password: string}|array{driver: string, path: string} $config
+     * @param array{driver: string, host: string, port: int, name: string, user: string, password: string, ssl?: array{enabled: bool, ca: string, verify_server_cert: bool}}|array{driver: string, path: string} $config
      */
     public static function connect(#[\SensitiveParameter] array $config): Connection
     {
@@ -64,7 +64,7 @@ final class InstallDatabase
         return $connection;
     }
 
-    /** @param array{driver: string, host: string, port: int, name: string, user: string, password: string} $config */
+    /** @param array{driver: string, host: string, port: int, name: string, user: string, password: string, ssl?: array{enabled: bool, ca: string, verify_server_cert: bool}} $config */
     private static function createServerDatabase(#[\SensitiveParameter] array $config, DriverException $targetFailure): void
     {
         $mysql = $config['driver'] === Driver::PdoMysql->value;
@@ -76,7 +76,8 @@ final class InstallDatabase
             'password' => $config['password'],
         ];
         // PostgreSQL requires a maintenance database; MySQL can connect without a database.
-        $maintenance = DriverManager::getConnection($params + ($mysql ? ['charset' => 'utf8mb4'] : ['dbname' => 'postgres']));
+        $params += $mysql ? ['charset' => 'utf8mb4'] : ['dbname' => 'postgres'];
+        $maintenance = DriverManager::getConnection(DatabaseSsl::applyToConnectionParams($params, $config['ssl'] ?? []));
 
         try {
             if (!$mysql) {
